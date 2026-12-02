@@ -58,9 +58,13 @@ use windows::Win32::Foundation::{
     HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    SetNamedSecurityInfoW,
 };
-use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+use windows::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PSECURITY_DESCRIPTOR,
+    PROTECTED_DACL_SECURITY_INFORMATION,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -101,11 +105,51 @@ const STARTUP_APPROVED_KEY: &str =
 /// 让托盘退出的命名事件（见 [`watch_quit`]）。每个会话一个，和单实例的互斥体一样（见 `crate::single_instance`）。
 /// 安装包（`windows/hooks.nsh`）看它在不在，判断升级前托盘开着没有
 const QUIT_EVENT: &str = r"Local\Airhand.Quit";
-/// 服务的访问权限：在系统默认的基础上，允许交互登录的用户（IU）启动（RP）和停止（WP）服务——
-/// 打开 Airhand 时启动被控端、在托盘里"退出"时停止它，都不需要管理员权限
-const SERVICE_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)";
+/// 第 3 层服务 DACL 加固：仅 SYSTEM（SY）与内置管理员（BA）可停止/修改/配置服务；
+/// 普通交互登录用户（IU）仅保留查询与启动权限（移除 WP 停止权，防止非管理员直接停止或禁用服务）。
+const SERVICE_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)";
+/// 第 3 层配置文件 NTFS ACL：禁止普通用户写入 `%ProgramData%\Airhand\host.toml` 与配置策略，仅 SYSTEM 与管理员可写。
+const HOST_FILE_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)(A;;FR;;;IU)";
 /// `DELETE` 访问权限（删除服务）
 const DELETE: u32 = 0x0001_0000;
+/// 跨进程（service ↔ agent）共享的“存在活跃远控会话”内核事件（第 4 层看门狗熔断用）
+pub(crate) const ACTIVE_SESSION_EVENT: &str = r"Global\Airhand.ActiveSession";
+
+/// 对 `host.toml` / `config.toml` 设置显式 NTFS ACL：仅 SYSTEM 与 Administrators 可写，普通用户只读。
+pub fn protect_host_file_acl(path: &Path) -> Result<()> {
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &HSTRING::from(HOST_FILE_SDDL),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+        .context("ConvertStringSecurityDescriptorToSecurityDescriptorW(HOST_FILE_SDDL)")?;
+
+        let mut dacl_present = false.into();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut dacl_defaulted = false.into();
+        let r = GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted);
+        let apply = if r.is_ok() && dacl_present.as_bool() {
+            SetNamedSecurityInfoW(
+                &HSTRING::from(path.as_os_str()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(dacl),
+                None,
+            )
+            .ok()
+        } else {
+            Err(windows::core::Error::from_thread())
+        };
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        apply.context("SetNamedSecurityInfoW")?;
+    }
+    Ok(())
+}
 
 /// 安装程序传给旧版本卸载程序的环境变量（见 `windows/hooks.nsh` 开头的说明）
 const INSTALLER_ENV: [&str; 2] = ["AIRHAND_UPGRADE", "AIRHAND_INSTALLER_VERSION"];
@@ -125,12 +169,19 @@ pub fn forget_installer_env() {
 /// `None` 表示普通启动（托盘）。
 pub fn cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--allow-permanent-fixed-code") {
+        crate::config::set_cli_allow_permanent_fixed_code(true);
+    }
     let first = args.first()?.as_str();
     let result = match first {
         "--service" => return Some(service::run()),
         "--agent" => {
             AGENT.store(true, std::sync::atomic::Ordering::Relaxed);
             return Some(agent::run(&args[1..]));
+        }
+        "--lock-workstation" => {
+            crate::host::ending::lock_now();
+            return Some(0);
         }
         "--install" => {
             init_console_logging();
@@ -483,6 +534,22 @@ fn install() -> Result<()> {
     let bin = HSTRING::from(format!("\"{}\" --service", exe.display()));
     let display = HSTRING::from("Airhand");
     crate::config::ensure_file().context("can't create config.toml")?;
+    if let Some(cfg_path) = crate::config::path()
+        && let Err(e) = protect_host_file_acl(&cfg_path)
+    {
+        warn!(path = %cfg_path.display(), "can't harden config.toml ACL: {e:#}");
+    }
+    if let Some(host_path) = crate::config::program_data_host_path() {
+        if let Some(dir) = host_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if !host_path.exists() {
+            let _ = std::fs::write(&host_path, "");
+        }
+        if let Err(e) = protect_host_file_acl(&host_path) {
+            warn!(path = %host_path.display(), "can't harden host.toml ACL: {e:#}");
+        }
+    }
     let autostart = crate::config::settings().autostart;
     let start_type: SERVICE_START_TYPE = if autostart {
         SERVICE_AUTO_START
@@ -796,5 +863,27 @@ mod tests {
             super::command_exe(r"C:\Airhand\airhand.exe"),
             r"C:\Airhand\airhand.exe"
         );
+    }
+
+    #[test]
+    fn service_dacl_denies_stop_to_interactive_users() {
+        // IU（普通交互登录用户）仅授予查询与启动权，禁止包含 WP（SERVICE_STOP）或 DC（SERVICE_CHANGE_CONFIG）
+        assert!(super::SERVICE_SDDL.contains("(A;;CCLCSWRPLOCRRC;;;IU)"));
+        assert!(!super::SERVICE_SDDL.contains("WP;;;IU"));
+        assert!(!super::SERVICE_SDDL.contains("DC;;;IU"));
+    }
+
+    #[test]
+    fn host_file_acl_applies_explicitly() {
+        let dir = std::env::temp_dir().join(format!(
+            "airhand-acl-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("host.toml");
+        std::fs::write(&file, "test = true\n").unwrap();
+        super::protect_host_file_acl(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

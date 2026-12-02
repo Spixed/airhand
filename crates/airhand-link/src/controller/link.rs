@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use airhand_proto::SessionLane;
 use airhand_proto::handshake::PublicKey;
+use airhand_proto::session::SessionPermissions;
 use anyhow::Result;
 use quinn::{Connection, SendStream};
 
@@ -20,6 +21,8 @@ pub struct Established {
     /// 被控端的公钥、安全码（见 `airhand_proto::handshake`）
     pub peer: PublicKey,
     pub safety: String,
+    /// 握手阶段获批的初始权限
+    pub permissions: SessionPermissions,
     /// 本端的控制通道（写的一半）和它的加密端（已经发出了确认，计数接着往下数）
     pub control: (SendStream, Sealer),
     /// 本端的大块通道
@@ -79,6 +82,7 @@ pub async fn establish(
         session_id,
         peer: secured.peer,
         safety: secured.safety,
+        permissions: done.permissions,
         control: (control, done.sealer),
         bulk: (bulk, secured.bulk.sealer),
         paths,

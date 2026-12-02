@@ -8,6 +8,7 @@
 //!
 //! 被控端监视服务进程，服务进程意外退出时它也退出，不会留下没人管的被控端。
 
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -32,8 +33,9 @@ use windows::Win32::System::Services::{
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW,
-    GetCurrentProcess, GetCurrentProcessId, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
-    SetEvent, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
+    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, OpenProcessToken,
+    PROCESS_INFORMATION, ResetEvent, STARTUPINFOW, SetEvent, TerminateProcess,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -205,23 +207,193 @@ impl Agent {
 }
 
 const NO_SESSION: u32 = 0xFFFF_FFFF;
+const BREAKER_WINDOW: Duration = Duration::from_secs(30);
+const BREAKER_THRESHOLD: usize = 2;
+
+/// 第 4 层双进程看门狗熔断器：活跃远控会话期间 `window`（30 秒）内异常退出 >= `threshold`（2 次）即触发熔断。
+#[derive(Debug)]
+struct CircuitBreaker {
+    window: Duration,
+    threshold: usize,
+    crashes: VecDeque<Instant>,
+}
+
+impl CircuitBreaker {
+    fn new(window: Duration, threshold: usize) -> Self {
+        Self {
+            window,
+            threshold,
+            crashes: VecDeque::new(),
+        }
+    }
+
+    /// 记录一次异常退出；若命中熔断阈值，清空计数并返回 `true`。
+    fn record_abnormal_exit(&mut self, now: Instant) -> bool {
+        while let Some(&front) = self.crashes.front() {
+            if now.saturating_duration_since(front) > self.window {
+                self.crashes.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.crashes.push_back(now);
+        if self.crashes.len() >= self.threshold {
+            self.crashes.clear();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn agent_exit_code(process: HANDLE) -> u32 {
+    let mut code = 1u32;
+    unsafe {
+        let _ = GetExitCodeProcess(process, &mut code);
+    }
+    code
+}
+
+/// 在目标控制台会话以 SYSTEM 权限触发一次 `LockWorkStation()`，保护本机桌面。
+fn lock_console_workstation(session: u32) {
+    if session == NO_SESSION || session == 0 {
+        crate::host::ending::lock_now();
+        return;
+    }
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_DUPLICATE
+                | TOKEN_QUERY
+                | TOKEN_ASSIGN_PRIMARY
+                | TOKEN_ADJUST_DEFAULT
+                | TOKEN_ADJUST_SESSIONID,
+            &mut token,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let token = Owned(token);
+        let mut primary = HANDLE::default();
+        if DuplicateTokenEx(
+            token.0,
+            TOKEN_ALL_ACCESS,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let primary = Owned(primary);
+        let _ = SetTokenInformation(
+            primary.0,
+            TokenSessionId,
+            &session as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        if let Ok(exe) = std::env::current_exe() {
+            let mut cmd: Vec<u16> = format!("\"{}\" --lock-workstation", exe.display())
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
+            let si = STARTUPINFOW {
+                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                lpDesktop: PWSTR(desktop.as_mut_ptr()),
+                ..Default::default()
+            };
+            let mut pi = PROCESS_INFORMATION::default();
+            if CreateProcessAsUserW(
+                Some(primary.0),
+                &HSTRING::from(exe.as_os_str()),
+                Some(PWSTR(cmd.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                None,
+                None,
+                &si,
+                &mut pi,
+            )
+            .is_ok()
+            {
+                let _ = CloseHandle(pi.hThread);
+                let _ = CloseHandle(pi.hProcess);
+            }
+        }
+    }
+}
 
 fn supervise(stop: &Owned, session_changed: &Owned) {
     let mut agent: Option<Agent> = None;
     let mut backoff = Duration::from_secs(1);
     let mut next_try = Instant::now();
+    let mut breaker = CircuitBreaker::new(BREAKER_WINDOW, BREAKER_THRESHOLD);
+    let active_event = unsafe {
+        CreateEventW(
+            None,
+            true,
+            false,
+            &HSTRING::from(super::ACTIVE_SESSION_EVENT),
+        )
+        .ok()
+        .map(Owned)
+    };
     loop {
         // 0xFFFFFFFF：正在切换会话；会话 0 不能显示界面
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         if let Some(a) = &agent {
             if a.exited() {
                 let ran = a.started.elapsed();
-                warn!(session = a.session, "the host exited after {:.0?}", ran);
-                if ran > Duration::from_secs(60) {
-                    backoff = Duration::from_secs(1);
+                let exit_code = agent_exit_code(a.process.0);
+                let active_session = active_event
+                    .as_ref()
+                    .is_some_and(|e| unsafe { WaitForSingleObject(e.0, 0) == WAIT_OBJECT_0 });
+                warn!(
+                    session = a.session,
+                    exit_code,
+                    active_session,
+                    "the host exited after {:.0?}",
+                    ran
+                );
+                if active_session && exit_code != 0 {
+                    if breaker.record_abnormal_exit(Instant::now()) {
+                        error!(
+                            session = a.session,
+                            "watchdog circuit breaker tripped: >=2 abnormal agent exits in 30s during active remote session"
+                        );
+                        if let Some(ev) = &active_event {
+                            unsafe {
+                                let _ = ResetEvent(ev.0);
+                            }
+                        }
+                        if crate::config::settings().lock_on_circuit_break {
+                            lock_console_workstation(if console != NO_SESSION && console != 0 {
+                                console
+                            } else {
+                                a.session
+                            });
+                        }
+                        backoff = Duration::from_secs(3);
+                        next_try = Instant::now() + backoff;
+                    } else {
+                        // 活跃会话期首次被杀/崩：立刻尝试拉起保护用户，不阻塞长退避
+                        backoff = Duration::from_secs(1);
+                        next_try = Instant::now();
+                    }
+                } else {
+                    if ran > Duration::from_secs(60) {
+                        backoff = Duration::from_secs(1);
+                    }
+                    next_try = Instant::now() + backoff;
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
                 }
-                next_try = Instant::now() + backoff;
-                backoff = (backoff * 2).min(Duration::from_secs(30));
                 agent = None;
             } else if console != NO_SESSION && console != 0 && a.session != console {
                 info!(
@@ -346,5 +518,23 @@ fn spawn_agent(session: u32) -> Result<Agent> {
             session,
             started: Instant::now(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watchdog_circuit_breaker_trips_at_two_crashes_within_30s() {
+        let mut cb = CircuitBreaker::new(BREAKER_WINDOW, BREAKER_THRESHOLD);
+        let t0 = Instant::now();
+        // 首次异常退出仅触发拉起，不触发熔断
+        assert!(!cb.record_abnormal_exit(t0));
+        // 超过 30 秒后的异常退出重新计数，不与上一次累加
+        assert!(!cb.record_abnormal_exit(t0 + Duration::from_secs(31)));
+        // 30 秒内紧接着第 2 次异常退出 -> 触发熔断并清空窗口
+        assert!(cb.record_abnormal_exit(t0 + Duration::from_secs(40)));
+        assert!(!cb.record_abnormal_exit(t0 + Duration::from_secs(41)));
     }
 }

@@ -59,8 +59,11 @@ impl Place {
     fn of(msg: &HostMsg) -> Self {
         let lane = match msg.lane() {
             SessionLane::Bulk => BULK,
-            // 画面、文件的内容不是消息，不走这里
-            SessionLane::Control | SessionLane::Video(_) | SessionLane::File => CONTROL,
+            // 画面、文件/终端流的内容不走控制队列；其余走控制通道
+            SessionLane::Control
+            | SessionLane::Video(_)
+            | SessionLane::File
+            | SessionLane::Terminal => CONTROL,
         };
         let queued = |before| Place::Queued { lane, before };
         match msg {
@@ -76,7 +79,11 @@ impl Place {
             // 麦克风、防窥模式的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
-            | HostMsg::Files(_) => queued(None),
+            | HostMsg::Files(_)
+            | HostMsg::GrantPermissions(_)
+            | HostMsg::Annotation(_)
+            | HostMsg::Fs(_)
+            | HostMsg::Term(_) => queued(None),
         }
     }
 

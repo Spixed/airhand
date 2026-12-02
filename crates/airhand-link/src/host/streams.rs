@@ -22,7 +22,7 @@ use airhand_proto::framing;
 use airhand_proto::handshake::{Confirm, PublicKey};
 use airhand_proto::session::{
     ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
-    QualitySettings, StreamView,
+    QualitySettings, SessionMode, SessionPermissions, StreamView,
 };
 use airhand_proto::{MAX_STREAMS, SessionLane};
 use anyhow::{Context, Result, anyhow};
@@ -263,8 +263,13 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
-        // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
-        ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,
+        ControllerMsg::RequestControlUpgrade => Request::RequestControlUpgrade,
+        // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；Phase 2/3 预留消息暂忽略
+        ControllerMsg::Direct(_)
+        | ControllerMsg::Files(_)
+        | ControllerMsg::Annotation(_)
+        | ControllerMsg::Fs(_)
+        | ControllerMsg::Term(_) => return None,
     })
 }
 
@@ -317,6 +322,10 @@ pub struct Admitted {
     pub view: Vec<StreamView>,
     /// 开始时要不要防窥模式（见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
+    /// 请求接入的会话模式（控制 / 仅观摩）
+    pub mode: SessionMode,
+    /// 握手阶段核算出的初始会话权限
+    pub permissions: SessionPermissions,
 }
 
 impl HostStreams {
@@ -359,6 +368,8 @@ impl HostStreams {
                 .take(MAX_STREAMS as usize)
                 .collect(),
             privacy: r.intro.privacy,
+            mode: r.intro.mode,
+            permissions: r.permissions,
         };
         info!(
             session_id,

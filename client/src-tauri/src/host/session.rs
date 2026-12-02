@@ -17,11 +17,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_link::host::{
-    Acks, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start, resolve_view, serve,
+    Acks, Admission, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start,
+    resolve_view, serve,
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, MicState, Notice, QualitySettings, StreamView, stricter_short,
+    ByeReason, DisplayInfo, HostHello, HostMsg, MicState, Notice, QualitySettings, SessionMode,
+    SessionPermissions, StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -33,7 +35,7 @@ use super::audio::{self, AudioSubscription};
 use super::capture;
 use super::cursor::SharedCursor;
 use super::ending;
-use super::gate::DesktopGate;
+use super::gate::{DesktopGate, HostSessionAction, SessionDecision};
 use super::input::InjectorThread;
 use super::mic::{self, MicInput, MicLease};
 use super::pipeline::{self, Pipeline};
@@ -172,6 +174,13 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     let ip = inc.peer.ip;
     let presence = ending::Slot::default();
     let slot = presence.clone();
+    struct SessionGuard(Arc<DesktopGate>, u64);
+    impl Drop for SessionGuard {
+        fn drop(&mut self) {
+            self.0.unregister_session(self.1);
+        }
+    }
+    let _session_guard = SessionGuard(gate.clone(), session_id);
     // 端到端握手：没配对过、又没有配对码的控制端，在这里就被拒绝了（见 gate）。
     // 握手通过就开始采集（不等控制端的确认，省一个往返），确认了才在托盘里显示它（见 Platform::confirmed）
     let result = serve(
@@ -180,7 +189,23 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         VIDEO_QUEUE,
         audio::QUEUE,
         |admitted, senders| {
-            let mut desktop = Desktop::new(session_id, senders, slot);
+            let (action_tx, action_rx) = mpsc::unbounded_channel();
+            gate.register_session(
+                session_id,
+                airhand_link::secure::hex(&admitted.key),
+                action_tx,
+            );
+            let pending_approval = gate.interactive_confirm_enabled()
+                && (gate.require_local_confirm() || admitted.admission == Admission::Paired);
+            let mut desktop = Desktop::new(
+                session_id,
+                senders,
+                slot,
+                gate.clone(),
+                admitted.permissions,
+                pending_approval,
+                action_rx,
+            );
             desktop.identity = Some((gate.clone(), ip, admitted.clone()));
             desktop
         },
@@ -195,6 +220,7 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
 /// 桌面版一个会话里的东西
 struct Desktop {
     session_id: u64,
+    gate: Arc<DesktopGate>,
     /// 认证完成后暂存，控制端确认了握手（[`Platform::confirmed`]）才发布为活动控制端。
     identity: Option<(
         Arc<DesktopGate>,
@@ -202,6 +228,15 @@ struct Desktop {
         airhand_link::host::Admitted,
     )>,
     out: Outbox,
+    /// 当前会话实际生效的细粒度权限（`admin_uac` 默认 false）
+    permissions: SessionPermissions,
+    /// 通过审批后应生效的基线权限（等待本地确认期间暂存）
+    approved_permissions: SessionPermissions,
+    /// 是否正等待本机确认（未确认前不放行输入、画面或剪贴板）
+    pending_approval: bool,
+    requested_audio: bool,
+    requested_view: Vec<StreamView>,
+    actions: mpsc::UnboundedReceiver<HostSessionAction>,
     /// 每一路画面的发送队列（第 `i` 项是第 `i` 路）
     video: Vec<mpsc::Sender<Bytes>>,
     audio: mpsc::Sender<Bytes>,
@@ -303,15 +338,37 @@ enum Tick {
     Privacy,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
+    /// 宿主机弹窗或控制台下发的会话权限/审批/断开指令
+    Action(HostSessionAction),
 }
 
 impl Desktop {
-    fn new(session_id: u64, senders: Senders, presence: ending::Slot) -> Self {
+    fn new(
+        session_id: u64,
+        senders: Senders,
+        presence: ending::Slot,
+        gate: Arc<DesktopGate>,
+        permissions: SessionPermissions,
+        pending_approval: bool,
+        actions: mpsc::UnboundedReceiver<HostSessionAction>,
+    ) -> Self {
         let screens = virtual_display::join(session_id);
+        let initial_permissions = if pending_approval {
+            SessionPermissions::none()
+        } else {
+            permissions
+        };
         Self {
             session_id,
+            gate,
             identity: None,
             out: senders.out,
+            permissions: initial_permissions,
+            approved_permissions: permissions,
+            pending_approval,
+            requested_audio: false,
+            requested_view: Vec::new(),
+            actions,
             video: senders.video,
             audio: senders.audio,
             displays: Vec::new(),
@@ -506,6 +563,34 @@ impl Desktop {
         self.sound = Some(s);
         Ok(())
     }
+
+    async fn apply_permissions(&mut self, perms: SessionPermissions) -> Result<()> {
+        let was_watch = self.permissions.watch;
+        if !perms.control {
+            self.injector.release_all();
+        }
+        self.injector.set_admin_uac(perms.admin_uac);
+        if !perms.privacy {
+            self.screens.set_privacy(false);
+        } else if self.privacy_at_start {
+            self.screens.set_privacy(true);
+        }
+        if !perms.watch {
+            self.apply_view(Vec::new()).await;
+            self.sound = None;
+        } else if !was_watch || self.pipelines.iter().all(Option::is_none) {
+            let view = resolve_view(&self.requested_view, self.displays.len(), MAX_STREAMS);
+            self.apply_view(view).await;
+            if self.requested_audio && self.sound.is_none() {
+                self.subscribe_audio()?;
+            }
+        }
+        self.permissions = perms;
+        self.out.send(&HostMsg::GrantPermissions(perms))?;
+        self.gate
+            .update_session_state(self.session_id, Some(perms), Some(false), Some(false));
+        Ok(())
+    }
 }
 
 impl Platform for Desktop {
@@ -598,11 +683,19 @@ impl Platform for Desktop {
         if self.missing != (false, false) {
             self.out.send(&notice(permission_notice(self.missing)))?;
         }
-        // 开始时的画质和看哪几个显示器在握手里：编码器一开始就按它建，不用先建一个默认的、等设置到了再重建
+        // 开始时的画质和看哪几个显示器在握手里：等待本地确认期间暂不推流与放行输入
         self.settings = start.settings;
-        self.apply_view(view).await;
-        if start.audio {
-            self.subscribe_audio()?;
+        self.requested_audio = start.audio;
+        self.requested_view = view.clone();
+        self.injector
+            .set_admin_uac(!self.pending_approval && self.permissions.admin_uac);
+        self.out
+            .send(&HostMsg::GrantPermissions(self.permissions))?;
+        if !self.pending_approval && self.permissions.watch {
+            self.apply_view(view).await;
+            if start.audio {
+                self.subscribe_audio()?;
+            }
         }
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
@@ -614,10 +707,16 @@ impl Platform for Desktop {
     /// 打开它在握手里要的防窥模式（断线重连时接着开着，见 [`virtual_display`]）
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
-            gate.admitted(self.session_id, ip, &admitted);
+            gate.admitted(
+                self.session_id,
+                ip,
+                &admitted,
+                self.pending_approval,
+                self.permissions,
+            );
         }
         self.presence.confirmed(self.session_id);
-        if self.privacy_at_start {
+        if !self.pending_approval && self.privacy_at_start && self.permissions.privacy {
             self.screens.set_privacy(true);
         }
         #[cfg(target_os = "macos")]
@@ -631,8 +730,10 @@ impl Platform for Desktop {
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(events) => {
-                let displays = self.stream_displays();
-                self.injector.handle(events, &displays);
+                if !self.pending_approval && self.permissions.control {
+                    let displays = self.stream_displays();
+                    self.injector.handle(events, &displays);
+                }
             }
             Request::Settings(s) => {
                 self.settings = s;
@@ -655,25 +756,43 @@ impl Platform for Desktop {
             }
             Request::View(view) => {
                 let view = resolve_view(&view, self.displays.len(), MAX_STREAMS);
-                if view != self.view && self.apply_view(view).await {
+                self.requested_view = view.clone();
+                if !self.pending_approval
+                    && self.permissions.watch
+                    && view != self.view
+                    && self.apply_view(view).await
+                {
                     self.out.send(&self.displays_msg())?;
                 }
             }
-            Request::Clipboard(text) => self.clip.apply(text),
+            Request::Clipboard(text) => {
+                if !self.pending_approval && self.permissions.clipboard {
+                    self.clip.apply(text);
+                }
+            }
             // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
-            Request::ClipboardFiles(offer) => self.clip.apply_files(offer),
+            Request::ClipboardFiles(offer) => {
+                if !self.pending_approval && self.permissions.clipboard && self.permissions.files {
+                    self.clip.apply_files(offer);
+                } else {
+                    offer.ready();
+                }
+            }
             Request::Audio(enabled) => {
+                self.requested_audio = enabled;
                 if !enabled {
                     self.sound = None;
-                } else if self.sound.is_none() {
+                } else if !self.pending_approval && self.permissions.watch && self.sound.is_none() {
                     self.subscribe_audio()?;
                 }
             }
             Request::Privacy(on) => {
-                // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
-                // 它结束了才会退出防窥（见 ending）
-                self.presence.confirmed(self.session_id);
-                self.screens.set_privacy(on);
+                if !self.pending_approval && self.permissions.privacy {
+                    // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
+                    // 它结束了才会退出防窥（见 ending）
+                    self.presence.confirmed(self.session_id);
+                    self.screens.set_privacy(on);
+                }
             }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
@@ -684,6 +803,12 @@ impl Platform for Desktop {
                     self.mic.lease = None;
                     let status = mic::probe(self.session_id).await;
                     self.send_mic(status)?;
+                }
+            }
+            Request::RequestControlUpgrade => {
+                if !self.pending_approval && !self.permissions.control {
+                    self.gate
+                        .update_session_state(self.session_id, None, None, Some(true));
                 }
             }
         }
@@ -705,6 +830,10 @@ impl Platform for Desktop {
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
+            action = self.actions.recv() => match action {
+                Some(a) => Tick::Action(a),
+                None => std::future::pending().await,
+            },
         }
     }
 
@@ -793,6 +922,42 @@ impl Platform for Desktop {
                     self.send_mic(status)?;
                 }
             }
+            Tick::Action(action) => match action {
+                HostSessionAction::GrantPermissions(perms) => {
+                    if self.pending_approval {
+                        self.approved_permissions = perms;
+                    } else {
+                        self.apply_permissions(perms).await?;
+                    }
+                }
+                HostSessionAction::RespondApproval(decision) => match decision {
+                    SessionDecision::Reject => {
+                        let _ = self.out.send(&HostMsg::Bye(ByeReason::Rejected));
+                        anyhow::bail!("connection rejected by host");
+                    }
+                    SessionDecision::AllowWatch => {
+                        let perms = self.approved_permissions.apply_mode(SessionMode::Watch);
+                        self.pending_approval = false;
+                        self.apply_permissions(perms).await?;
+                    }
+                    SessionDecision::AllowControl => {
+                        let perms = if self.pending_approval {
+                            self.approved_permissions.apply_mode(SessionMode::Control)
+                        } else {
+                            let mut next = self.permissions;
+                            next.watch = true;
+                            next.control = true;
+                            next
+                        };
+                        self.pending_approval = false;
+                        self.apply_permissions(perms).await?;
+                    }
+                },
+                HostSessionAction::Disconnect(reason) => {
+                    let _ = self.out.send(&HostMsg::Bye(reason));
+                    anyhow::bail!("session disconnected by host ({reason:?})");
+                }
+            },
         }
         Ok(())
     }

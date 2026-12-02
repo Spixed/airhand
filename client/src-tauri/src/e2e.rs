@@ -104,7 +104,15 @@ async fn open_session(
     req_id: u32,
 ) -> Established {
     let me = Identity::generate();
-    let intro = secure::controller_intro("e2e", "test", settings, audio, Vec::new(), false);
+    let intro = secure::controller_intro(
+        "e2e",
+        "test",
+        settings,
+        audio,
+        Vec::new(),
+        false,
+        airhand_proto::session::SessionMode::Control,
+    );
     let (initiator, init) = secure::initiate(InitiatorParams {
         code,
         me: &me,
@@ -443,6 +451,10 @@ async fn e2e_roundtrip() {
                     _ => {}
                 }
             }
+            HostMsg::GrantPermissions(_)
+            | HostMsg::Annotation(_)
+            | HostMsg::Fs(_)
+            | HostMsg::Term(_) => {}
         }
     }
     let tone_ok = tone.is_some();

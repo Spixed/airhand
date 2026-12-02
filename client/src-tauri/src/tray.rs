@@ -441,7 +441,7 @@ fn pairing_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Re
             ),
         )?)?;
     } else {
-        let p = format!("{} {}", &pairing[..3], &pairing[3..]);
+        let p = airhand_proto::format_pairing(pairing);
         menu.append(&label(
             app,
             tr!(

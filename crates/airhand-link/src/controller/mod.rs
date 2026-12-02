@@ -81,7 +81,8 @@ use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
+    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, SessionMode,
+    SessionPermissions, StreamView,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
@@ -244,6 +245,10 @@ pub enum Command {
         #[serde(default)]
         stream: u8,
     },
+    /// 观摩端请求升级控制权限
+    RequestControlUpgrade {
+        sid: u32,
+    },
     /// 断开会话（先松开所有按着的键）
     Disconnect {
         sid: u32,
@@ -266,6 +271,7 @@ impl Command {
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
             | Command::Ack { sid, .. }
+            | Command::RequestControlUpgrade { sid }
             | Command::Disconnect { sid } => *sid,
         }
     }
@@ -300,6 +306,9 @@ pub struct ConnectOptions {
     /// 开始时要不要防窥模式（见模块说明的"防窥模式"）：重连时带上界面现在的开关
     #[serde(default)]
     pub privacy: bool,
+    /// 请求接入的会话模式（控制 / 仅观摩），默认为控制
+    #[serde(default)]
+    pub mode: SessionMode,
 }
 
 #[derive(Clone)]
@@ -371,6 +380,8 @@ pub struct SessionInfo {
     pub host_key: String,
     /// 安全码（见模块说明的"端到端加密"）
     pub safety: String,
+    /// 初始会话权限
+    pub permissions: SessionPermissions,
 }
 
 impl ControllerService {
@@ -427,6 +438,7 @@ impl ControllerService {
             opts.audio,
             opts.view,
             opts.privacy,
+            opts.mode,
         );
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
@@ -483,7 +495,7 @@ impl ControllerService {
         let link = establish(&live.router, &live.conn, grant.session_id, initiator)
             .await
             .map_err(|e| Problem::from_error(e, Problem::failed))?;
-        let (peer, safety) = (link.peer, link.safety.clone());
+        let (peer, safety, permissions) = (link.peer, link.safety.clone(), link.permissions);
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
 
         let sid = self.inner.next_sid.fetch_add(1, Ordering::Relaxed) + 1;
@@ -585,6 +597,7 @@ impl ControllerService {
             resume: grant.resume,
             host_key: secure::hex(&peer),
             safety,
+            permissions,
         })
     }
 
@@ -647,6 +660,7 @@ impl ControllerService {
                 return Ok(());
             }
             Command::Ack { sid, seq, stream } => return self.ack(sid, stream, seq),
+            Command::RequestControlUpgrade { sid } => (sid, ControllerMsg::RequestControlUpgrade),
             Command::Disconnect { sid } => {
                 self.disconnect(sid);
                 return Ok(());

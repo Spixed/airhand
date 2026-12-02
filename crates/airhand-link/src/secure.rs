@@ -21,7 +21,7 @@ use airhand_proto::handshake::{
     SEAL_OVERHEAD,
 };
 use airhand_proto::minicbor::{self, Encode};
-use airhand_proto::session::{QualitySettings, StreamView};
+use airhand_proto::session::{QualitySettings, SessionMode, SessionPermissions, StreamView};
 use airhand_proto::{Role, SESSION_VERSION, SessionLane, datagram};
 use anyhow::{Context, Result, anyhow, bail};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
@@ -307,6 +307,8 @@ pub struct Secured {
     pub datagrams: LaneKeys,
     /// 剪贴板里的文件：每次取用一把密钥（见 [`FileKeys`]）
     pub files: FileKeys,
+    /// 持久远程终端 PTY（Phase 3 预留）
+    pub terminal: LaneKeys,
 }
 
 /// 剪贴板里的文件的密钥（见 `airhand_proto::files`）：每次取用一把，从每个方向一个的根按取用编号派生，计数从 0 开始、
@@ -389,6 +391,7 @@ fn label(lane: SessionLane) -> Vec<u8> {
         SessionLane::Video(stream) => format!("airhand video {stream}").into_bytes(),
         SessionLane::Bulk => b"airhand bulk".to_vec(),
         SessionLane::File => b"airhand files".to_vec(),
+        SessionLane::Terminal => b"airhand terminal".to_vec(),
     }
 }
 
@@ -433,6 +436,7 @@ impl KeyMaterial {
                     send: self.raw(true, &label(SessionLane::File)),
                     recv: self.raw(false, &label(SessionLane::File)),
                 },
+                terminal: self.keys(&label(SessionLane::Terminal), Order::Next(0)),
             },
             self.keys(&label(SessionLane::Control), Order::Next(0)),
         )
@@ -535,6 +539,8 @@ pub struct Initiated {
     pub opener: Opener,
     /// 控制通道上控制端 → 被控端的发送端（已经发出了确认，计数接着往下数）
     pub sealer: Sealer,
+    /// 被控端授予的初始权限
+    pub permissions: SessionPermissions,
 }
 
 /// 控制端怎么证明自己、怎么认被控端
@@ -553,8 +559,10 @@ pub struct InitiatorParams<'a> {
 /// 控制端发出了第一条消息、在等被控端回答的握手（见 [`initiate`]）
 pub struct Initiator {
     hs: snow::HandshakeState,
+    hs_alt: Option<snow::HandshakeState>,
     pattern: Pattern,
     pake: Option<Spake2<Ed25519Group>>,
+    pake_alt: Option<Spake2<Ed25519Group>>,
     /// 介绍（CBOR），`Noise_XX` 时放在第 3 条里
     intro: Vec<u8>,
     version: u16,
@@ -568,26 +576,33 @@ pub fn initiate(p: InitiatorParams<'_>) -> Result<(Initiator, Vec<u8>)> {
         (None, Some(_)) => Pattern::Known,
         (None, None) => Pattern::First,
     };
-    let pake = p.pairing.map(|code| {
+    let start_spake = |code: &str| {
         Spake2::<Ed25519Group>::start_a(
             &Password::new(handshake::pake_password(p.code, code)),
             &PakeId::new(PAKE_CONTROLLER),
             &PakeId::new(PAKE_HOST),
         )
-    });
+    };
+    let pake = p.pairing.map(start_spake);
+    let pake_alt = p.pairing.map(start_spake);
     let mut init = HandshakeInit {
         pattern,
         pake: pake.as_ref().map(|(_, msg)| msg.clone()),
         noise: Vec::new(),
+        pake_alt: pake_alt.as_ref().map(|(_, msg)| msg.clone()),
+        noise_alt: None,
     };
     let prologue = handshake::prologue(&init);
-    let mut builder = snow::Builder::new(noise(pattern)?)
-        .local_private_key(p.me.private())?
-        .prologue(&prologue)?;
-    if let (Pattern::Known, Some(k)) = (pattern, &p.host_key) {
-        builder = builder.remote_public_key(k)?;
-    }
-    let mut hs = builder.build_initiator()?;
+    let build_hs = |key: Option<&PublicKey>| -> Result<snow::HandshakeState> {
+        let mut builder = snow::Builder::new(noise(pattern)?)
+            .local_private_key(p.me.private())?
+            .prologue(&prologue)?;
+        if let (Pattern::Known, Some(k)) = (pattern, key) {
+            builder = builder.remote_public_key(k)?;
+        }
+        Ok(builder.build_initiator()?)
+    };
+    let mut hs = build_hs(p.host_key.as_ref())?;
     let intro = framing::to_vec(p.intro);
     let mut msg = noise_buf();
     // IK：介绍放在第 1 条里（加密、认证过）；XX：第 1 条什么都不能带
@@ -599,13 +614,26 @@ pub fn initiate(p: InitiatorParams<'_>) -> Result<(Initiator, Vec<u8>)> {
     let n = hs.write_message(first, &mut msg)?;
     msg.truncate(n);
     init.noise = msg;
+
+    let hs_alt = if pattern == Pattern::Pairing {
+        let mut hs2 = build_hs(None)?;
+        let mut msg2 = noise_buf();
+        let n2 = hs2.write_message(&[], &mut msg2)?;
+        msg2.truncate(n2);
+        init.noise_alt = Some(msg2);
+        Some(hs2)
+    } else {
+        None
+    };
     let init = framing::to_vec(&init);
     anyhow::ensure!(init.len() <= MAX_MSG, "the handshake message is too large");
     Ok((
         Initiator {
             hs,
+            hs_alt,
             pattern,
             pake: pake.map(|(s, _)| s),
+            pake_alt: pake_alt.map(|(s, _)| s),
             intro,
             version: p.intro.version,
         },
@@ -623,8 +651,10 @@ impl Initiator {
     {
         let Self {
             mut hs,
+            mut hs_alt,
             pattern,
             pake,
+            pake_alt,
             intro,
             version,
         } = self;
@@ -659,28 +689,68 @@ impl Initiator {
                 }
             })?;
 
-        let verdict = if pattern == Pattern::Known {
-            reply.verdict
+        // 若主机在 Both 模式下同时下发了备用轨道握手响应，则同步完成 hs_alt 以便第 3 步任选其一校验
+        let mut alt_ready = false;
+        if let (Some(spake2), Some(hs2), Some(pake2), Some(msg2_alt)) = (
+            pake_alt,
+            hs_alt.as_mut(),
+            reply.pake_alt.as_deref(),
+            reply.noise_alt.as_deref(),
+        ) {
+            let psk2 = spake2
+                .finish(pake2)
+                .map_err(|_| anyhow!("bad alt pairing message from the host"))?;
+            hs2.set_psk(3, &psk2)?;
+            hs2.read_message(msg2_alt, &mut payload)
+                .map_err(|_| anyhow!("the host's alt handshake message failed authentication"))?;
+            alt_ready = true;
+        }
+
+        let (verdict, alt_used) = if pattern == Pattern::Known {
+            (reply.verdict, false)
         } else {
             // First：之前不认识它；Pairing：配对码认的是它，换过身份也没关系
             let n = hs.write_message(&intro, &mut payload)?;
             payload.truncate(n);
-            send_step(send, &HandshakeFinish { noise: payload }).await?;
+            let noise_alt = if alt_ready {
+                let hs2 = hs_alt.as_mut().expect("alt_ready checked");
+                let mut alt_buf = noise_buf();
+                let n2 = hs2.write_message(&intro, &mut alt_buf)?;
+                alt_buf.truncate(n2);
+                Some(alt_buf)
+            } else {
+                None
+            };
+            send_step(
+                send,
+                &HandshakeFinish {
+                    noise: payload,
+                    noise_alt,
+                },
+            )
+            .await?;
             read_step(recv, &mut buf).await?;
             let reply: HandshakeReply = framing::decode_known(&buf)?;
             if let Some(e) = reply.error {
                 return Err(handshake_problem(e, pattern).into());
             }
-            reply.verdict
+            (reply.verdict, reply.alt_used)
         };
-        anyhow::ensure!(hs.is_handshake_finished(), "the handshake didn't finish");
+        let chosen = if alt_used {
+            hs_alt
+                .as_mut()
+                .context("host selected alt handshake track when none was active")?
+        } else {
+            &mut hs
+        };
+        anyhow::ensure!(chosen.is_handshake_finished(), "the handshake didn't finish");
         let (
             secured,
             LaneKeys {
                 mut opener,
                 mut sealer,
             },
-        ) = KeyMaterial::new(Role::Controller, &mut hs)?.split();
+        ) = KeyMaterial::new(Role::Controller, chosen)?.split();
         let mut verdict = verdict.context("the host sent no verdict")?;
         opener.open(&mut verdict)?;
         let verdict: HostVerdict = framing::decode_known(&verdict)?;
@@ -694,19 +764,23 @@ impl Initiator {
         match verdict.refused {
             None => {}
             Some(Refusal::PairingRequired) => return Err(Problem::PairingRequired.into()),
+            Some(Refusal::Disabled) => return Err(Problem::RemoteAssistDisabled.into()),
+            Some(Refusal::Rejected) => return Err(Problem::ConnectionRejected.into()),
             Some(r) => bail!("the host refused the connection ({r:?})"),
         }
+        let permissions = verdict.permissions.unwrap_or_default();
         // 确认（见 airhand_proto::handshake 的"确认"）：被控端解开它才算本机进来了，重放的握手消息走不到这一步
         let mut confirm = framing::encode_with_spare(&Confirm::default(), SEAL_OVERHEAD);
         sealer.seal_frame(&mut confirm)?;
         tokio::time::timeout(STEP_TIMEOUT, send.write_all(&confirm))
             .await
             .context("the handshake confirmation writer timed out")??;
-        debug!(?pattern, version, safety = %secured.safety, "end-to-end handshake done");
+        debug!(?pattern, version, safety = %secured.safety, ?permissions, "end-to-end handshake done");
         Ok(Initiated {
             secured,
             opener,
             sealer,
+            permissions,
         })
     }
 }
@@ -716,6 +790,7 @@ fn handshake_problem(e: HandshakeError, pattern: Pattern) -> Problem {
         HandshakeError::UnknownKey if pattern == Pattern::Known => Problem::HostKeyChanged,
         HandshakeError::PairingFailed => Problem::PairingFailed,
         HandshakeError::PairingUnavailable => Problem::PairingUnavailable,
+        HandshakeError::Disabled => Problem::RemoteAssistDisabled,
         e => Problem::failed(format!("end-to-end handshake failed: {e:?}")),
     }
 }
@@ -724,6 +799,10 @@ fn handshake_problem(e: HandshakeError, pattern: Pattern) -> Problem {
 /// 丢弃（包括超时、取消、格式错误）算一次未成功尝试。换配对码后旧尝试不能提交。
 pub trait PairingAttempt: Send {
     fn code(&self) -> &str;
+    /// 双轨并行（`AuthMode::Both`）下的备用轨道口令（轨道 B 固定密码）。
+    fn alt_code(&self) -> Option<&str> {
+        None
+    }
     /// 在本机同一把锁下检查代际并记住控制端，成功才返回 true。
     fn complete(self: Box<Self>, key: PublicKey, name: &str) -> bool;
 }
@@ -734,12 +813,22 @@ pub trait PairingAttempt: Send {
 /// 也没有"请本机用户同意"
 pub trait Gate: Send + Sync + 'static {
     fn identity(&self) -> Identity;
+    /// 是否开启“允许他人远程协助”总开关；关闭时立即拒绝新连接且不消耗配对次数。
+    fn remote_assist_allowed(&self) -> bool {
+        true
+    }
     /// 原子地占一个配对名额；None 表示现在不接受配对（暂停了、预算已用完）。
     fn begin_pairing(&self) -> Option<Box<dyn PairingAttempt + '_>> {
         None
     }
     /// 这个控制端配对过
     fn is_known(&self, key: &PublicKey) -> bool;
+    /// 返回该已配对设备配置的细粒度权限（默认标准控制，不含 `admin_uac`）。
+    fn permissions_for(&self, _key: &PublicKey) -> SessionPermissions {
+        SessionPermissions::standard_control()
+    }
+    /// 连接握手接纳后更新最后连接时间等元信息。
+    fn record_connected(&self, _key: &PublicKey) {}
 }
 
 /// 被控端为什么让这个控制端进来
@@ -761,6 +850,8 @@ pub struct Responded {
     pub opener: Opener,
     pub intro: ControllerIntro,
     pub admission: Admission,
+    /// 本次握手按设备表与会话模式核算出的初始权限
+    pub permissions: SessionPermissions,
 }
 
 pub struct ResponderParams<'a> {
@@ -802,40 +893,70 @@ where
         fail(send, HandshakeError::Unsupported).await;
         bail!("unsupported end-to-end handshake pattern {pattern:?}");
     }
+    let assist_allowed = p.gate.remote_assist_allowed();
+    if !assist_allowed && pattern != Pattern::Known {
+        fail(send, HandshakeError::Disabled).await;
+        bail!("remote assistance is disabled on this host");
+    }
     let me = p.gate.identity();
     let mut reply = HandshakeReply::default();
     let mut psk = None;
+    let mut psk_alt = None;
     let mut pairing = None;
     if pattern == Pattern::Pairing {
         let Some(attempt) = p.gate.begin_pairing() else {
             fail(send, HandshakeError::PairingUnavailable).await;
             bail!("a controller tried to pair, but pairing is off");
         };
-        let password = handshake::pake_password(p.code, attempt.code());
-        pairing = Some(attempt);
-        let (spake, msg_b) = Spake2::<Ed25519Group>::start_b(
-            &Password::new(password),
-            &PakeId::new(PAKE_CONTROLLER),
-            &PakeId::new(PAKE_HOST),
-        );
+        let run_spake_b = |secret: &str, theirs: &[u8]| -> Result<(Vec<u8>, Vec<u8>)> {
+            let password = handshake::pake_password(p.code, secret);
+            let (spake, msg_b) = Spake2::<Ed25519Group>::start_b(
+                &Password::new(password),
+                &PakeId::new(PAKE_CONTROLLER),
+                &PakeId::new(PAKE_HOST),
+            );
+            let k = spake
+                .finish(theirs)
+                .map_err(|_| anyhow!("bad pairing message"))?;
+            Ok((k, msg_b))
+        };
         let theirs = init.pake.as_deref().unwrap_or_default();
-        match spake.finish(theirs) {
-            Ok(k) => psk = Some(k),
+        match run_spake_b(attempt.code(), theirs) {
+            Ok((k, msg_b)) => {
+                psk = Some(k);
+                reply.pake = Some(msg_b);
+            }
             Err(_) => {
                 fail(send, HandshakeError::Malformed).await;
                 bail!("bad pairing message");
             }
         }
-        reply.pake = Some(msg_b);
+        if let (Some(alt), Some(theirs_alt)) = (attempt.alt_code(), init.pake_alt.as_deref()) {
+            match run_spake_b(alt, theirs_alt) {
+                Ok((k2, msg_b2)) => {
+                    psk_alt = Some(k2);
+                    reply.pake_alt = Some(msg_b2);
+                }
+                Err(_) => {
+                    fail(send, HandshakeError::Malformed).await;
+                    bail!("bad alt pairing message");
+                }
+            }
+        }
+        pairing = Some(attempt);
     }
     let prologue = handshake::prologue(&init);
-    let mut hs = snow::Builder::new(noise(pattern)?)
-        .local_private_key(me.private())?
-        .prologue(&prologue)?
-        .build_responder()?;
-    if let Some(psk) = &psk {
-        hs.set_psk(3, psk)?;
-    }
+    let build_responder = |psk_opt: Option<&[u8]>| -> Result<snow::HandshakeState> {
+        let mut hs = snow::Builder::new(noise(pattern)?)
+            .local_private_key(me.private())?
+            .prologue(&prologue)?
+            .build_responder()?;
+        if let Some(psk_val) = psk_opt {
+            hs.set_psk(3, psk_val)?;
+        }
+        Ok(hs)
+    };
+    let mut hs = build_responder(psk.as_deref())?;
     let mut payload = noise_buf();
     let n = match hs.read_message(&init.noise, &mut payload) {
         Ok(n) => n,
@@ -855,8 +976,24 @@ where
     msg.truncate(m);
     reply.noise = Some(msg);
 
-    let (n, stream) = if pattern == Pattern::Known {
-        (n, None)
+    let mut hs_alt = if let (Some(psk2), Some(noise2)) = (psk_alt.as_deref(), init.noise_alt.as_deref()) {
+        let mut alt = build_responder(Some(psk2))?;
+        let mut p2 = noise_buf();
+        if alt.read_message(noise2, &mut p2).is_err() {
+            fail(send, HandshakeError::Malformed).await;
+            bail!("the controller's alt first handshake message failed authentication");
+        }
+        let mut m2_buf = noise_buf();
+        let m2 = alt.write_message(&[], &mut m2_buf)?;
+        m2_buf.truncate(m2);
+        reply.noise_alt = Some(m2_buf);
+        Some(alt)
+    } else {
+        None
+    };
+
+    let (n, stream, alt_used) = if pattern == Pattern::Known {
+        (n, None, false)
     } else {
         send_step(send, &reply).await?;
         reply = HandshakeReply::default();
@@ -864,20 +1001,36 @@ where
         let mut buf = Vec::new();
         read_step(&mut r, &mut buf).await?;
         let finish: HandshakeFinish = framing::decode_known(&buf)?;
-        match hs.read_message(&finish.noise, &mut payload) {
-            Ok(n) => (n, Some(r)),
-            Err(_) if pattern == Pattern::Pairing => {
-                drop(pairing.take());
-                fail(send, HandshakeError::PairingFailed).await;
-                bail!("a controller entered a wrong pairing code");
+        if let Ok(n1) = hs.read_message(&finish.noise, &mut payload) {
+            (n1, Some(r), false)
+        } else if let (Some(alt), Some(noise_alt)) = (hs_alt.as_mut(), finish.noise_alt.as_deref()) {
+            match alt.read_message(noise_alt, &mut payload) {
+                Ok(n2) => (n2, Some(r), true),
+                Err(_) if pattern == Pattern::Pairing => {
+                    drop(pairing.take());
+                    fail(send, HandshakeError::PairingFailed).await;
+                    bail!("a controller entered a wrong pairing code");
+                }
+                Err(_) => {
+                    fail(send, HandshakeError::Malformed).await;
+                    bail!("the controller's last alt handshake message failed authentication");
+                }
             }
-            Err(_) => {
-                fail(send, HandshakeError::Malformed).await;
-                bail!("the controller's last handshake message failed authentication");
-            }
+        } else if pattern == Pattern::Pairing {
+            drop(pairing.take());
+            fail(send, HandshakeError::PairingFailed).await;
+            bail!("a controller entered a wrong pairing code");
+        } else {
+            fail(send, HandshakeError::Malformed).await;
+            bail!("the controller's last handshake message failed authentication");
         }
     };
-    anyhow::ensure!(hs.is_handshake_finished(), "the handshake didn't finish");
+    let chosen = if alt_used {
+        hs_alt.as_mut().expect("alt_used checked above")
+    } else {
+        &mut hs
+    };
+    anyhow::ensure!(chosen.is_handshake_finished(), "the handshake didn't finish");
     let intro: ControllerIntro = match framing::decode_known(&payload[..n]) {
         Ok(i) => i,
         Err(e) => {
@@ -885,11 +1038,11 @@ where
             return Err(e.into());
         }
     };
-    let (secured, LaneKeys { opener, mut sealer }) = KeyMaterial::new(Role::Host, &mut hs)?.split();
+    let (secured, LaneKeys { opener, mut sealer }) = KeyMaterial::new(Role::Host, chosen)?.split();
 
-    // 先校验版本，只有同一会话格式才可能被接纳。
+    // 先校验总开关与版本，只有同一会话格式才可能被接纳。
     let compatible = intro.version == SESSION_VERSION;
-    let admission = if !compatible {
+    let admission = if !assist_allowed || !compatible {
         None
     } else if pattern == Pattern::Pairing {
         Some(Admission::Paired)
@@ -898,7 +1051,9 @@ where
     } else {
         None
     };
-    let refused = if !compatible {
+    let refused = if !assist_allowed {
+        Some(Refusal::Disabled)
+    } else if !compatible {
         Some(Refusal::Incompatible)
     } else if admission.is_none() {
         Some(Refusal::PairingRequired)
@@ -913,11 +1068,20 @@ where
             bail!("pairing was revoked during the handshake");
         }
         info!(name = %intro.name, key = %hex(&secured.peer), "a controller paired with this host");
+    } else if refused.is_none() {
+        p.gate.record_connected(&secured.peer);
     }
+    let permissions = if refused.is_none() {
+        p.gate.permissions_for(&secured.peer).apply_mode(intro.mode)
+    } else {
+        SessionPermissions::none()
+    };
     let verdict = HostVerdict {
         version: SESSION_VERSION,
         refused,
+        permissions: refused.is_none().then_some(permissions),
     };
+    reply.alt_used = alt_used;
     reply.verdict = Some(sealer.seal(&framing::to_vec(&verdict))?);
     send_step(send, &reply).await?;
     if let Some(r) = refused {
@@ -930,6 +1094,7 @@ where
             opener,
             intro,
             admission: admission.expect("checked above"),
+            permissions,
         },
         stream,
     ))
@@ -947,7 +1112,7 @@ async fn fail<W: AsyncWrite + Unpin>(send: &mut W, e: HandshakeError) {
     .await;
 }
 
-/// 本端的介绍（控制端）：名称、系统，开始时的画质、要不要声音、看哪几个显示器、要不要防窥模式
+/// 本端的介绍（控制端）：名称、系统，开始时的画质、要不要声音、看哪几个显示器、要不要防窥模式与会话模式
 pub fn controller_intro(
     name: &str,
     os: &str,
@@ -955,6 +1120,7 @@ pub fn controller_intro(
     audio: bool,
     view: Vec<StreamView>,
     privacy: bool,
+    mode: SessionMode,
 ) -> ControllerIntro {
     ControllerIntro {
         version: SESSION_VERSION,
@@ -964,6 +1130,7 @@ pub fn controller_intro(
         audio,
         view,
         privacy,
+        mode,
     }
 }
 
@@ -977,6 +1144,8 @@ mod tests {
     struct TestGate {
         me: Identity,
         code: Mutex<Option<String>>,
+        alt_code: Mutex<Option<String>>,
+        assist_allowed: std::sync::atomic::AtomicBool,
         failures: AtomicU32,
         known: Mutex<HashSet<PublicKey>>,
     }
@@ -986,6 +1155,8 @@ mod tests {
             Self {
                 me: Identity::generate(),
                 code: Mutex::new(code.map(Into::into)),
+                alt_code: Mutex::new(None),
+                assist_allowed: std::sync::atomic::AtomicBool::new(true),
                 failures: AtomicU32::new(0),
                 known: Mutex::default(),
             }
@@ -996,10 +1167,14 @@ mod tests {
         fn identity(&self) -> Identity {
             self.me.clone()
         }
+        fn remote_assist_allowed(&self) -> bool {
+            self.assist_allowed.load(Ordering::Relaxed)
+        }
         fn begin_pairing(&self) -> Option<Box<dyn PairingAttempt + '_>> {
             Some(Box::new(TestAttempt {
                 gate: self,
                 code: self.code.lock().unwrap().clone()?,
+                alt_code: self.alt_code.lock().unwrap().clone(),
                 completed: false,
             }))
         }
@@ -1011,11 +1186,15 @@ mod tests {
     struct TestAttempt<'a> {
         gate: &'a TestGate,
         code: String,
+        alt_code: Option<String>,
         completed: bool,
     }
     impl PairingAttempt for TestAttempt<'_> {
         fn code(&self) -> &str {
             &self.code
+        }
+        fn alt_code(&self) -> Option<&str> {
+            self.alt_code.as_deref()
         }
         fn complete(mut self: Box<Self>, key: PublicKey, _: &str) -> bool {
             self.gate.known.lock().unwrap().insert(key);
@@ -1105,6 +1284,7 @@ mod tests {
             true,
             vec![StreamView::display(1)],
             false,
+            SessionMode::Control,
         )
     }
 
@@ -1222,6 +1402,38 @@ mod tests {
         assert_eq!(problem(c), Problem::PairingUnavailable);
     }
 
+    #[tokio::test]
+    async fn dual_track_auth_both_and_master_switch_rejects() {
+        let gate = TestGate::new(Some("Ab234CdE"));
+        *gate.alt_code.lock().unwrap() = Some("Pass1234".into());
+
+        // 轨道 A 与轨道 B 在 Both 模式下均可完成配对
+        let c1 = Identity::generate();
+        let (r1, h1) = run(&gate, &c1, None, Some("Ab234CdE")).await;
+        assert!(r1.is_ok() && h1.is_ok());
+        assert!(gate.is_known(c1.public()));
+
+        let c2 = Identity::generate();
+        let (r2, h2) = run(&gate, &c2, None, Some("Pass1234")).await;
+        assert!(r2.is_ok() && h2.is_ok());
+        assert!(gate.is_known(c2.public()));
+
+        let c3 = Identity::generate();
+        let (r3, h3) = run(&gate, &c3, None, Some("Wrong999")).await;
+        assert_eq!(problem(r3), Problem::PairingFailed);
+        assert!(h3.is_err());
+
+        // 关闭被控总开关后，新设备与已配对设备均被拒绝
+        gate.assist_allowed.store(false, Ordering::Relaxed);
+        let (rk, hk) = run(&gate, &c1, Some(*gate.me.public()), None).await;
+        assert_eq!(problem(rk), Problem::RemoteAssistDisabled);
+        assert!(hk.is_err());
+
+        let (rn, hn) = run(&gate, &c3, None, Some("Ab234CdE")).await;
+        assert_eq!(problem(rn), Problem::RemoteAssistDisabled);
+        assert!(hn.is_err());
+    }
+
     /// 中转把录下来的 IK 第 1 条消息重放给被控端：被控端照样回答（它分不出来），但重放的一方拿不出确认，
     /// 被控端不会当成那个配对过的控制端进来了（不显示、不提醒本机用户）
     #[tokio::test]
@@ -1294,6 +1506,8 @@ mod tests {
             pattern: Pattern::Unknown(7),
             pake: None,
             noise: vec![1, 2, 3],
+            pake_alt: None,
+            noise_alt: None,
         });
         let h = respond(&init, &mut hw, async { Ok(hr) }, responder(&gate)).await;
         assert!(h.is_err());

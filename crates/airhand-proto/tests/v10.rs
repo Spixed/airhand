@@ -23,10 +23,10 @@ fn golden<T: Encode<()> + for<'b> Decode<'b, ()>>(value: T, expected: &str) {
 fn signal_and_handshake_layout() {
     golden(
         ClientHello::new(Role::Host, "PC".into(), "W".into()),
-        "840a006250436157",
+        "840b006250436157",
     );
-    golden(ServerHello::new(None), "810a");
-    golden(ServerHello::new(Some(0)), "820a00");
+    golden(ServerHello::new(None), "810b");
+    golden(ServerHello::new(Some(0)), "820b00");
     golden(
         ClientMsg::Register {
             reclaim: None,
@@ -53,6 +53,8 @@ fn signal_and_handshake_layout() {
             pattern: Pattern::Known,
             pake: None,
             noise: vec![1, 2, 3],
+            pake_alt: None,
+            noise_alt: None,
         },
         "a200000243010203",
     );
@@ -65,8 +67,9 @@ fn signal_and_handshake_layout() {
             audio: true,
             view: vec![],
             privacy: false,
+            mode: SessionMode::Control,
         },
-        "8601625043615785181e190fa0190438f500f580",
+        "860b625043615785181e190fa0190438f500f580",
     );
     // 防窥模式：开着才写，数组多一项
     golden(
@@ -78,22 +81,25 @@ fn signal_and_handshake_layout() {
             audio: true,
             view: vec![],
             privacy: true,
+            mode: SessionMode::Control,
         },
-        "8701625043615785181e190fa0190438f500f580f5",
+        "870b625043615785181e190fa0190438f500f580f5",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: None,
+            permissions: None,
         },
-        "8101",
+        "810b",
     );
     golden(
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::PairingRequired),
+            permissions: None,
         },
-        "820101",
+        "820b01",
     );
     golden(Confirm::default(), "a0");
 }
@@ -387,5 +393,56 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
     assert_eq!(
         hex(&framing::to_vec(&ControllerMsg::Settings(cursor))),
         "82038186181e190fa0190438f500f5"
+    );
+}
+
+#[test]
+fn v11_permissions_lanes_and_reserved_messages() {
+    let perms = SessionPermissions::standard_control();
+    assert!(!perms.admin_uac);
+    let round: SessionPermissions =
+        framing::decode_known(&framing::to_vec(&perms)).unwrap();
+    assert_eq!(round, perms);
+
+    let grant = HostMsg::GrantPermissions(perms);
+    assert_eq!(grant.lane(), SessionLane::Control);
+    assert!(matches!(
+        framing::decode_known::<HostMsg>(&framing::to_vec(&grant)).unwrap(),
+        HostMsg::GrantPermissions(p) if p == perms
+    ));
+
+    let upgrade = ControllerMsg::RequestControlUpgrade;
+    assert_eq!(upgrade.lane(), SessionLane::Control);
+    assert!(matches!(
+        framing::decode_known::<ControllerMsg>(&framing::to_vec(&upgrade)).unwrap(),
+        ControllerMsg::RequestControlUpgrade
+    ));
+
+    let ann = HostMsg::Annotation(Some(AnnotationMsg::Stroke {
+        id: 1,
+        stream: 0,
+        color: 0xff0000ff,
+        width: 2.5,
+        points: vec![0.1, 0.2, 0.3, 0.4],
+    }));
+    assert_eq!(ann.lane(), SessionLane::Control);
+
+    let fs_msg = ControllerMsg::Fs(Some(FsMsg::ListReq {
+        req_id: 42,
+        path: "/tmp".into(),
+    }));
+    assert_eq!(fs_msg.lane(), SessionLane::File);
+
+    let term_msg = HostMsg::Term(Some(TermMsg::Output {
+        term_id: 7,
+        data: b"ok\n".to_vec(),
+    }));
+    assert_eq!(term_msg.lane(), SessionLane::Terminal);
+
+    let th = SessionHeader::new(0x0102_0304_0506_0708, SessionLane::Terminal);
+    assert_eq!(hex(&th.encode()), "080706050403020107");
+    assert_eq!(
+        SessionHeader::decode(&th.encode()).unwrap().lane,
+        SessionLane::Terminal
     );
 }

@@ -401,6 +401,8 @@ const en: Record<MsgKey, Msg> = {
   "problem.pairingRequired": "First connection to this device: enter its pairing code, shown on that device (in the Airhand tray menu on a computer, under Share screen in Airhand on a phone)",
   "problem.pairingFailed": "Wrong pairing code, check the one shown on the remote device",
   "problem.pairingUnavailable": "The remote device paused pairing (too many wrong codes): ask its user to pick a new pairing code",
+  "problem.remoteAssistDisabled": "The remote device has disabled remote assistance",
+  "problem.connectionRejected": "The remote user rejected this connection request",
   "problem.peerIncompatible": (p) =>
     Number(p.peer) > Number(p.ours)
       ? "Incompatible with the remote computer: it's newer, please update Airhand on this computer"

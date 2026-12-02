@@ -97,6 +97,8 @@ export type Problem =
   | { kind: "pairingFailed" }
   /** 对方暂停了配对（有人多次输错配对码） */
   | { kind: "pairingUnavailable" }
+  | { kind: "remoteAssistDisabled" }
+  | { kind: "connectionRejected" }
   /** 与对方的会话版本不兼容：peer 比 ours 大要更新本机，否则对方更新 */
   | { kind: "peerIncompatible"; peer: number; ours: number }
   // 会话
@@ -403,6 +405,7 @@ export type InputEvent =
   /** 触摸点（只发给能接收触摸的被控端；控制台用鼠标，不发） */
   | { type: "touch"; id: number; phase: TouchPhase; x: number; y: number }
   | { type: "system"; action: SystemAction }
+  | { type: "syncLocks"; capsLock: boolean }
   | { type: "releaseAll" };
 
 /** 对会话的操作，与 airhand_link::controller::Command 对应（JSON 以 cmd 区分） */

@@ -59,6 +59,10 @@ pub enum Problem {
     PairingFailed,
     /// 对方现在不接受配对（有人多次输错了配对码，要对方的用户换一个配对码）
     PairingUnavailable,
+    /// 对方未开启“允许他人远程协助”总开关
+    RemoteAssistDisabled,
+    /// 对方主机拒绝了本次远程连接请求
+    ConnectionRejected,
     /// 和对方的协议不兼容（会话版本，或者对方不会本机用的端到端握手模式）。`peer` 比 `ours` 大：要更新本机的 Airhand；
     /// 否则要对方更新。数字只用来比较（会话版本或者握手模式的编号）
     PeerIncompatible { peer: u16, ours: u16 },
@@ -118,6 +122,8 @@ impl Problem {
                 | Problem::PairingRequired
                 | Problem::PairingFailed
                 | Problem::PairingUnavailable
+                | Problem::RemoteAssistDisabled
+                | Problem::ConnectionRejected
                 | Problem::PeerIncompatible { .. }
         )
     }
@@ -153,6 +159,12 @@ impl fmt::Display for Problem {
             Problem::PairingFailed => f.write_str("wrong pairing code"),
             Problem::PairingUnavailable => {
                 f.write_str("the host doesn't accept pairing right now (too many wrong codes)")
+            }
+            Problem::RemoteAssistDisabled => {
+                f.write_str("the host has disabled remote assistance")
+            }
+            Problem::ConnectionRejected => {
+                f.write_str("the remote user rejected this connection request")
             }
             Problem::PeerIncompatible { peer, ours } => write!(
                 f,
@@ -191,8 +203,9 @@ impl From<ConnectError> for Problem {
 impl From<ByeReason> for Problem {
     fn from(r: ByeReason) -> Self {
         match r {
-            ByeReason::Kicked => Problem::Kicked,
+            ByeReason::Kicked | ByeReason::Revoked => Problem::Kicked,
             ByeReason::CodeChanged => Problem::CodeChanged,
+            ByeReason::Rejected => Problem::ConnectionRejected,
             // 对方版本新增的原因：会话照样结束
             ByeReason::Unknown(_) => Problem::HostEnded,
         }

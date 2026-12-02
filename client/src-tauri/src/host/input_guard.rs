@@ -1,0 +1,188 @@
+//! 第 2 层防反控自保：OS 内核物理输入来源校验（`LLMHF_INJECTED` / `LLKHF_INJECTED`）。
+//!
+//! 当存在活跃远控会话时，宿主机触发敏感安全操作（设置/清除固定密码、开启 `admin_uac`、
+//! 撤销或修改安全策略、在控制浮窗点击“允许控制”/升级控制权）前校验最近输入事件，
+//! 若检测到注入来源则拒绝执行，确保敏感授权只能由本机物理键鼠操作触发。
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use airhand_link::Problem;
+
+/// 注入输入之后的冷却窗口（毫秒）：只要在该窗口内出现过未跟随物理输入的注入事件，
+/// 就禁止触发敏感安全操作。
+pub const INJECTED_COOLDOWN_MS: u64 = 1500;
+
+static LAST_PHYSICAL_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_INJECTED_MS: AtomicU64 = AtomicU64::new(0);
+static HOOK_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// 纯函数判定输入来源是否允许执行敏感动作，方便单元测试覆盖所有边界条件。
+pub fn verify_provenance(
+    last_physical_ms: u64,
+    last_injected_ms: u64,
+    now: u64,
+    active_remote_sessions: usize,
+) -> Result<(), &'static str> {
+    if last_injected_ms > last_physical_ms
+        && now.saturating_sub(last_injected_ms) <= INJECTED_COOLDOWN_MS
+    {
+        return Err("recent input was injected (LLMHF_INJECTED / LLKHF_INJECTED)");
+    }
+    if active_remote_sessions > 0 && last_injected_ms > 0 && last_physical_ms < last_injected_ms {
+        return Err("no subsequent physical input observed after remote injection");
+    }
+    Ok(())
+}
+
+/// 标记收到过来自远端或程序的注入输入（供注入层双保险同步记录）。
+#[allow(dead_code)]
+pub fn note_injected_input() {
+    LAST_INJECTED_MS.store(now_ms(), Ordering::Release);
+}
+
+/// 标记确认的物理输入时间戳（调试或底层钩子回调使用）。
+#[allow(dead_code)]
+pub fn note_physical_input() {
+    LAST_PHYSICAL_MS.store(now_ms(), Ordering::Release);
+}
+
+/// 在桌面 UI 进程启动底层输入来源钩子（Windows 使用 `WH_MOUSE_LL` + `WH_KEYBOARD_LL`）。
+pub fn start() {
+    if HOOK_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    #[cfg(windows)]
+    imp::spawn_hook_thread();
+}
+
+/// 敏感安全操作准入检查。
+pub fn require_physical_input(
+    action: &str,
+    active_remote_sessions: usize,
+) -> Result<(), Problem> {
+    let phys = LAST_PHYSICAL_MS.load(Ordering::Acquire);
+    let inj = LAST_INJECTED_MS.load(Ordering::Acquire);
+    verify_provenance(phys, inj, now_ms(), active_remote_sessions).map_err(|reason| {
+        tracing::warn!(action, phys, inj, active_remote_sessions, reason, "blocked sensitive host action");
+        Problem::failed(format!(
+            "blocked {action}: sensitive host security action requires local physical input ({reason})"
+        ))
+    })
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::{LAST_INJECTED_MS, LAST_PHYSICAL_MS, now_ms};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG,
+        MSLLHOOKSTRUCT, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+        WH_MOUSE_LL,
+    };
+
+    const LLMHF_INJECTED: u32 = 0x0000_0001;
+    const LLMHF_LOWER_IL_INJECTED: u32 = 0x0000_0002;
+    const LLKHF_INJECTED: u32 = 0x0000_0010;
+    const LLKHF_LOWER_IL_INJECTED: u32 = 0x0000_0002;
+
+    pub(crate) fn is_mouse_injected(flags: u32, extra: usize) -> bool {
+        (flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0
+            || extra == crate::host::input::INJECTED
+    }
+
+    pub(crate) fn is_key_injected(flags: u32, extra: usize) -> bool {
+        (flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0
+            || extra == crate::host::input::INJECTED
+    }
+
+    unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && lparam.0 != 0 {
+            let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            let t = now_ms();
+            if is_mouse_injected(info.flags, info.dwExtraInfo) {
+                LAST_INJECTED_MS.store(t, std::sync::atomic::Ordering::Release);
+            } else {
+                LAST_PHYSICAL_MS.store(t, std::sync::atomic::Ordering::Release);
+            }
+        }
+        unsafe { CallNextHookEx(Some(HHOOK::default()), code, wparam, lparam) }
+    }
+
+    unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && lparam.0 != 0 {
+            let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            let t = now_ms();
+            if is_key_injected(info.flags.0, info.dwExtraInfo) {
+                LAST_INJECTED_MS.store(t, std::sync::atomic::Ordering::Release);
+            } else {
+                LAST_PHYSICAL_MS.store(t, std::sync::atomic::Ordering::Release);
+            }
+        }
+        unsafe { CallNextHookEx(Some(HHOOK::default()), code, wparam, lparam) }
+    }
+
+    pub fn spawn_hook_thread() {
+        let _ = std::thread::Builder::new()
+            .name("airhand-input-guard".into())
+            .spawn(|| unsafe {
+                let hmod = GetModuleHandleW(None).ok().map(|h| h.into());
+                let hm = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hmod, 0);
+                let hk = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), hmod, 0);
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if let Ok(h) = hm {
+                    let _ = UnhookWindowsHookEx(h);
+                }
+                if let Ok(h) = hk {
+                    let _ = UnhookWindowsHookEx(h);
+                }
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provenance_blocks_injected_input_and_allows_newer_physical_input() {
+        // 无注入记录时放行
+        assert!(verify_provenance(1_000, 0, 2_000, 1).is_ok());
+
+        // 冷却窗口内且无更新的物理输入 -> 拒绝
+        assert!(verify_provenance(1_000, 1_500, 2_000, 1).is_err());
+
+        // 冷却窗口内但紧接着出现了更新的物理点击 -> 放行
+        assert!(verify_provenance(2_100, 1_500, 2_200, 1).is_ok());
+
+        // 即使超过冷却时间，只要活跃会话期间自最后一次注入后从未有过物理输入 -> 拒绝
+        assert!(verify_provenance(1_000, 2_000, 10_000, 1).is_err());
+
+        // 会话全部断开且冷却期已过 -> 放行本地配置
+        assert!(verify_provenance(1_000, 2_000, 10_000, 0).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_injected_flags_detection() {
+        assert!(imp::is_mouse_injected(0x01, 0));
+        assert!(imp::is_mouse_injected(0x02, 0));
+        assert!(imp::is_mouse_injected(0, crate::host::input::INJECTED));
+        assert!(!imp::is_mouse_injected(0, 0));
+
+        assert!(imp::is_key_injected(0x10, 0));
+        assert!(imp::is_key_injected(0x02, 0));
+        assert!(imp::is_key_injected(0, crate::host::input::INJECTED));
+        assert!(!imp::is_key_injected(0, 0));
+    }
+}

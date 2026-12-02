@@ -11,7 +11,8 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::{
-    CreateMutexW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForMultipleObjects,
+    CreateEventW, CreateMutexW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, ResetEvent, SetEvent,
+    WaitForMultipleObjects,
 };
 use windows::core::w;
 
@@ -63,8 +64,49 @@ pub fn run(args: &[String]) -> i32 {
         warn!("can't create config.toml: {e:#}");
     }
     config::keep_file();
+    if let Some(p) = config::path()
+        && let Err(e) = super::protect_host_file_acl(&p)
+    {
+        warn!(path = %p.display(), "can't harden config.toml ACL: {e:#}");
+    }
+    if let Some(hp) = config::program_data_host_path() {
+        if let Some(dir) = hp.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if !hp.exists() {
+            let _ = std::fs::write(&hp, "");
+        }
+        if let Err(e) = super::protect_host_file_acl(&hp) {
+            warn!(path = %hp.display(), "can't harden host.toml ACL: {e:#}");
+        }
+    }
     let hub = status::new_hub();
+    let active_session_ev = unsafe {
+        CreateEventW(
+            None,
+            true,
+            false,
+            &windows::core::HSTRING::from(super::ACTIVE_SESSION_EVENT),
+        )
+        .ok()
+    };
+    let mut active_watch = hub.subscribe();
+    let active_ev_raw = active_session_ev.map(|h| h.0 as usize);
+    tauri::async_runtime::spawn(async move {
+        let Some(raw) = active_ev_raw else { return };
+        loop {
+            let active = !active_watch.borrow_and_update().host.controllers.is_empty();
+            unsafe {
+                let h = HANDLE(raw as *mut core::ffi::c_void);
+                let _ = if active { SetEvent(h) } else { ResetEvent(h) };
+            }
+            if active_watch.changed().await.is_err() {
+                break;
+            }
+        }
+    });
     let host = HostService::start(hub.clone(), HostCode::default());
+    host.gate().enable_interactive_confirm(true);
     let agent = super::ipc::Agent {
         cmds: host.commands(),
         autostart: Arc::new(watch::Sender::new(config::settings().autostart)),
@@ -90,6 +132,12 @@ pub fn run(args: &[String]) -> i32 {
     crate::host::ending::shutdown();
     // 虚拟显示器恢复原样：停用它，防窥撤下的本机显示器放回去（服务最多等 5 秒，这里最多等 5 秒）
     crate::host::virtual_display::shutdown();
+    if let Some(ev) = active_session_ev {
+        unsafe {
+            let _ = ResetEvent(ev);
+            let _ = CloseHandle(ev);
+        }
+    }
     std::thread::sleep(Duration::from_millis(300));
     for h in handles {
         unsafe {

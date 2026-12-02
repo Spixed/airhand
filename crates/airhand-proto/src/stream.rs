@@ -17,14 +17,17 @@ pub enum SessionLane {
     Bulk,
     /// 每帧一条流，第几路小于 [`MAX_STREAMS`]。
     Video(u8),
-    /// 每次文件取用一条流。
+    /// 每次文件取用一条流（剪贴板文件及 Phase 3 双向文件树/传输流）。
     File,
+    /// 持久远程终端 PTY 流（Phase 3 预留）。
+    Terminal,
 }
 
 impl SessionLane {
     const VIDEO_START: u8 = 2;
     const FILE: u8 = Self::VIDEO_START + MAX_STREAMS;
-    pub const COUNT: usize = Self::FILE as usize + 1;
+    const TERMINAL: u8 = Self::FILE + 1;
+    pub const COUNT: usize = Self::TERMINAL as usize + 1;
 
     pub const fn number(self) -> u8 {
         match self {
@@ -35,6 +38,7 @@ impl SessionLane {
                 Self::VIDEO_START + stream
             }
             Self::File => Self::FILE,
+            Self::Terminal => Self::TERMINAL,
         }
     }
 
@@ -43,6 +47,7 @@ impl SessionLane {
             0 => Some(Self::Control),
             1 => Some(Self::Bulk),
             Self::FILE => Some(Self::File),
+            Self::TERMINAL => Some(Self::Terminal),
             n if n < Self::FILE => Some(Self::Video(n - Self::VIDEO_START)),
             _ => None,
         }
@@ -51,17 +56,18 @@ impl SessionLane {
     /// 一帧负载的上限，含加密开销，不含长度前缀。
     pub const fn max_frame_size(self) -> usize {
         match self {
-            Self::Control => MAX_CONTROL_MSG,
+            Self::Control | Self::Terminal => MAX_CONTROL_MSG,
             Self::Bulk => MAX_BULK_MSG,
             Self::Video(_) => media::MAX_VIDEO_PACKET + handshake::SEAL_OVERHEAD,
             Self::File => files::CHUNK + handshake::SEAL_OVERHEAD,
         }
     }
 
-    /// QUIC 发送优先级：控制不等画面，文件使用剩余带宽。
+    /// QUIC 发送优先级：控制不等画面，终端优先于媒体，文件使用剩余带宽。
     pub const fn priority(self) -> i32 {
         match self {
             Self::Control => 10,
+            Self::Terminal => 5,
             Self::Bulk | Self::Video(_) => 1,
             Self::File => 0,
         }

@@ -105,7 +105,7 @@ const NO_SERVER_RETRY_MS = 5_000;
  */
 const GIVE_UP = new Set<Problem["kind"]>([
   "codeNotFound", "rateLimited", "invalidCode", "kicked",
-  "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+  "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "remoteAssistDisabled", "connectionRejected", "peerIncompatible",
 ]);
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */
 const NO_SERVER = new Set<Problem["kind"]>(["notConnected", "serverLost", "serverUnreachable", "consoleLost"]);

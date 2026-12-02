@@ -209,6 +209,7 @@ impl Platform for Phone {
             Request::Mic(_) => {}
             // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
             Request::Privacy(_) => {}
+            Request::RequestControlUpgrade => {}
         }
         Ok(())
     }
@@ -361,6 +362,8 @@ mod tests {
                 audio: false,
                 view: Vec::new(),
                 privacy: false,
+                mode: airhand_proto::session::SessionMode::Control,
+                permissions: airhand_proto::session::SessionPermissions::standard_control(),
             },
         ));
         let lists = |host: &Host| -> Vec<serde_json::Value> {

@@ -414,6 +414,8 @@ export default {
   "problem.pairingRequired": "第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页",
   "problem.pairingFailed": "配对码不对，请核对对方显示的配对码",
   "problem.pairingUnavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
+  "problem.remoteAssistDisabled": "对方未开启“允许他人远程协助”",
+  "problem.connectionRejected": "对方拒绝了本次连接请求",
   "problem.peerIncompatible": (p) =>
     Number(p.peer) > Number(p.ours) ? "与对方电脑的版本不兼容：对方较新，请更新本机的 Airhand" : "与对方电脑的版本不兼容：对方较旧，请对方更新 Airhand",
   // 会话
