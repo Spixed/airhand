@@ -77,8 +77,10 @@ const DECODED: usize = 1024;
 /// 还没量到往返时延时按这么多算（毫秒）
 const DEFAULT_RTT_MS: f64 = 100.0;
 /// 帧流上一帧读到一半、别的帧流照样在来的时候停了这么久（后面的帧又先到了），算是等重传卡住过
-/// （见模块说明的“报告”和 [`Ticks`]）。
-pub const STALL: Duration = Duration::from_millis(15);
+/// （见模块说明的“报告”和 [`Ticks`]）。按当前往返时延动态计算，避免大帧正常分片抖动误报丢包。
+pub fn stall_threshold(rtt_ms: f64) -> Duration {
+    Duration::from_secs_f64((rtt_ms * 0.6).clamp(25.0, 120.0) / 1000.0)
+}
 
 /// 缺着下一帧、后面的帧到了，等多久才报告等不到了：一个半往返再加 30 ms（60 ms 到 800 ms 之间）。
 ///
@@ -227,6 +229,8 @@ struct HeldVideo {
     direct: bool,
     seq: u32,
     dep: Dep,
+    /// 收到时前面有缺帧，曾进入乱序滞留等待
+    reordered: bool,
 }
 
 /// 画面的合并（不碰 IO，测试直接用）
@@ -285,9 +289,16 @@ impl VideoCore {
         us + now.saturating_duration_since(at).as_micros() as u64
     }
 
-    /// 交出第 `c` 帧时它的到达时刻（见模块说明的"到达时刻"）：它开始到达、前一帧交出去，两个里晚的那个
+    /// 交出第 `c` 帧时它的到达时刻（见模块说明的"到达时刻"）：
+    /// 正常顺序到达且没有发生缺帧等待重传时，直接使用帧自身首字节到达时刻 `h.arrived`，
+    /// 避免把上一帧大帧完整读完的耗时算进下一帧的排队时延；
+    /// 仅当存在缺帧等重传/乱序阻塞时，才取 `h.arrived.max(self.handed)` 把等待重传时间计入拥塞信号。
     fn hand_over(&mut self, h: &HeldVideo, now: Instant) -> u64 {
-        let arrived = h.arrived.max(self.handed);
+        let arrived = if self.waiting.is_some() || h.reordered {
+            h.arrived.max(self.handed)
+        } else {
+            h.arrived
+        };
         self.handed = self.clock_us(now);
         arrived
     }
@@ -325,8 +336,11 @@ impl VideoCore {
             (false, Some(r)) => Dep::Ref(r),
             (false, None) => Dep::Prev,
         };
+        let reordered = c > self.next
+            && self.held.range(self.next..c).count() != (c - self.next) as usize;
         let overtaken = self.held.keys().next_back().is_some_and(|&l| l > c);
-        self.stats.record(gap >= STALL && overtaken);
+        self.stats
+            .record(gap >= stall_threshold(self.rtt_ms) && overtaken);
         self.held_bytes += data.len();
         self.held.insert(
             c,
@@ -336,6 +350,7 @@ impl VideoCore {
                 direct,
                 seq: h.seq,
                 dep,
+                reordered,
             },
         );
         Ok(())
@@ -503,7 +518,7 @@ static READERS: AtomicU64 = AtomicU64::new(0);
 
 /// 帧流上最近读到数据的时刻（所有的帧流，最近 [`Ticks::KEEP`] 的）。一条帧流读到一半停住了：是等重传
 /// （丢了包，QUIC 只按顺序交出数据：这条流后面的数据到了也读不出来，别的流照样在来），还是整条连接都停了
-/// （拥塞窗口满了，谁都发不出去；画面停了，没什么可发）？只有前一种算卡住（[`STALL`]），要看停住的这段时间里
+/// （拥塞窗口满了，谁都发不出去；画面停了，没什么可发）？只有前一种算卡住（[`stall_threshold`]），要看停住的这段时间里
 /// 别的帧流有没有在来，而且来了有一阵：拥塞窗口一开，停住的和别的同时接着来
 #[derive(Default)]
 struct Ticks(VecDeque<Instant>);
@@ -1292,8 +1307,9 @@ mod tests {
         let f: Vec<Vec<u8>> = (0..7)
             .map(|i| frame(&mut s, i, i == 0, (i > 0).then(|| i - 1)))
             .collect();
-        let stalled = STALL * 2;
-        let short = STALL / 2;
+        let threshold = stall_threshold(DEFAULT_RTT_MS);
+        let stalled = threshold * 2;
+        let short = threshold / 2;
         m.receive(false, f[0].clone(), 0, stalled).unwrap();
         m.receive(false, f[2].clone(), 0, short).unwrap();
         // 停了很久、第 2 帧先到了
@@ -1323,5 +1339,52 @@ mod tests {
             panic!()
         };
         assert_eq!((f.data.len(), f.arrived), (HEADER_LEN + 1, 7));
+    }
+
+    /// 上一帧大帧读完耗时长，只要下一帧正常顺序到达且没有缺帧阻塞，就不该把大帧读完时刻算进下一帧排队时延
+    #[test]
+    fn large_in_order_frame_does_not_inflate_next_frame_arrival() {
+        let (mut s, o) = test_lane(false);
+        let mut m = VideoCore::new(o);
+        let t0 = Instant::now();
+        let base = m.clock_us(t0);
+        let ms = Duration::from_millis;
+        let f1 = frame(&mut s, 1, true, None);
+        let f2 = frame(&mut s, 2, false, Some(1));
+        m.push(false, f1, base + 1_000).unwrap();
+        let Some(Video::Frame(got1)) = m.pop(t0 + ms(45)) else {
+            panic!()
+        };
+        assert_eq!(got1.arrived, base + 1_000);
+        // 下一帧在上一帧读完前已开始到达，且顺序到达、无缺帧等待
+        m.push(false, f2, base + 35_000).unwrap();
+        let Some(Video::Frame(got2)) = m.pop(t0 + ms(46)) else {
+            panic!()
+        };
+        assert_eq!(got2.arrived, base + 35_000);
+    }
+
+    /// STALL 阈值随 RTT 动态缩放并受上下限约束，避免大帧正常分片被误计为 stalled
+    #[test]
+    fn stall_threshold_scales_with_rtt_and_clamps() {
+        assert_eq!(stall_threshold(10.0), Duration::from_millis(25));
+        assert_eq!(stall_threshold(100.0), Duration::from_millis(60));
+        assert_eq!(stall_threshold(500.0), Duration::from_millis(120));
+
+        let (mut s, o) = test_lane(false);
+        let mut m = VideoCore::new(o);
+        m.rtt_ms = 100.0;
+        let t0 = Instant::now();
+        let f: Vec<Vec<u8>> = (0..4)
+            .map(|i| frame(&mut s, i, i == 0, (i > 0).then(|| i - 1)))
+            .collect();
+        m.receive(false, f[0].clone(), 0, Duration::ZERO).unwrap();
+        m.receive(false, f[2].clone(), 0, Duration::ZERO).unwrap();
+        // 20 ms 超过旧阈值 15 ms，但低于动态阈值 60 ms，不应误报为 stalled
+        m.receive(false, f[1].clone(), 0, Duration::from_millis(20))
+            .unwrap();
+        assert_eq!(drain(&mut m, t0).len(), 3);
+        let r = m.stats.take();
+        assert_eq!((r.frames, r.stalled), (3, 0));
     }
 }

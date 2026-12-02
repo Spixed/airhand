@@ -17,14 +17,17 @@ use anyhow::{Context, Result, anyhow, bail};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR};
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
 
-use super::{EncodedFrame, LtrControl, LtrReport, VideoEncoder, annexb_nal_types};
-use crate::host::capture::{D3dSource, GpuFrame};
+use super::{
+    EncodedFrame, EncoderDetails, LtrControl, LtrReport, VideoEncoder, annexb_nal_types,
+};
+use crate::host::capture::{D3dSource, GpuFrame, create_device, with_high_performance_gpu};
 
 fn subtype(c: Codec) -> GUID {
     match c {
@@ -99,7 +102,225 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
 }
 
 pub fn has_hardware(codec: Codec) -> bool {
-    !enum_hardware(codec).is_empty()
+    let list = enum_hardware(codec);
+    if list.is_empty() {
+        return false;
+    }
+    match codec {
+        Codec::H264 => true,
+        // 对 HEVC / AV1 启动前做一次最小冒烟验证，拦截驱动假列举（如 Intel 12 代核显 AV1 黑屏/异常输出），
+        // 并保证在双显卡下使用 with_high_performance_gpu 正确激活独显 MFT。
+        Codec::H265 | Codec::AV1 | Codec::Unknown(_) => {
+            MfEncoder::open_any(codec, 640, 360, 30, 2000, None).is_ok()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GpuVendor {
+    Nvidia,
+    Amd,
+    Intel,
+    Other,
+}
+
+impl GpuVendor {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Nvidia => "Nvidia",
+            Self::Amd => "Amd",
+            Self::Intel => "Intel",
+            Self::Other => "Other",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EncoderPath {
+    ZeroCopy,
+    CrossGpu,
+    CpuMem,
+}
+
+impl EncoderPath {
+    fn label(self) -> &'static str {
+        match self {
+            Self::ZeroCopy => "zero_copy",
+            Self::CrossGpu => "cross_gpu",
+            Self::CpuMem => "cpu_mem",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EncoderPrefer {
+    Auto,
+    Nvidia,
+    Intel,
+    Amd,
+}
+
+fn parse_encoder_prefer(raw: Option<&str>) -> EncoderPrefer {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("nvidia") => EncoderPrefer::Nvidia,
+        Some("intel") => EncoderPrefer::Intel,
+        Some("amd") => EncoderPrefer::Amd,
+        _ => EncoderPrefer::Auto,
+    }
+}
+
+fn encoder_prefer() -> EncoderPrefer {
+    let raw = std::env::var("AIRHAND_ENCODER_PREFER").ok();
+    parse_encoder_prefer(raw.as_deref())
+}
+
+fn vendor_from_id(id: u32) -> GpuVendor {
+    match id {
+        0x10DE => GpuVendor::Nvidia,
+        0x1002 => GpuVendor::Amd,
+        0x8086 => GpuVendor::Intel,
+        _ => GpuVendor::Other,
+    }
+}
+
+fn classify_vendor(name: &str, vendor_id: Option<u32>) -> GpuVendor {
+    if let Some(id) = vendor_id {
+        let v = vendor_from_id(id);
+        if v != GpuVendor::Other {
+            return v;
+        }
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("nvidia") || lower.contains("nvenc") {
+        GpuVendor::Nvidia
+    } else if lower.contains("amd") || lower.contains("radeon") || lower.contains("amf") {
+        GpuVendor::Amd
+    } else if lower.contains("intel") || lower.contains("quick sync") || lower.contains("qsv") {
+        GpuVendor::Intel
+    } else {
+        GpuVendor::Other
+    }
+}
+
+fn find_adapter_by_luid(target_luid: u64) -> Option<(IDXGIAdapter1, u32)> {
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut i = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(i) {
+            i += 1;
+            let Ok(desc) = adapter.GetDesc1() else {
+                continue;
+            };
+            let l = desc.AdapterLuid;
+            let luid = ((l.HighPart as u32 as u64) << 32) | l.LowPart as u64;
+            if luid == target_luid {
+                return Some((adapter, desc.VendorId));
+            }
+        }
+    }
+    None
+}
+
+fn find_adapter_by_vendor(target: GpuVendor) -> Option<(IDXGIAdapter1, u32)> {
+    if target == GpuVendor::Other {
+        return None;
+    }
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut i = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(i) {
+            i += 1;
+            let Ok(desc) = adapter.GetDesc1() else {
+                continue;
+            };
+            if vendor_from_id(desc.VendorId) == target {
+                return Some((adapter, desc.VendorId));
+            }
+        }
+    }
+    None
+}
+
+fn maybe_high_perf<T>(vendor: GpuVendor, f: impl FnOnce() -> T) -> T {
+    if vendor == GpuVendor::Nvidia {
+        with_high_performance_gpu(f)
+    } else {
+        f()
+    }
+}
+
+fn quality_vs_speed(vendor: GpuVendor) -> u32 {
+    match vendor {
+        GpuVendor::Amd => 0,
+        GpuVendor::Intel => 15,
+        GpuVendor::Nvidia | GpuVendor::Other => 25,
+    }
+}
+
+unsafe fn set_rate_control(api: &ICodecAPI, vendor: GpuVendor) -> &'static str {
+    let candidates: &[(eAVEncCommonRateControlMode, &'static str)] = match vendor {
+        // AMD AMF 不兼容 LowDelayVBR（触发 0x4 并退化为固定填充 CBR）
+        GpuVendor::Amd => &[
+            (
+                eAVEncCommonRateControlMode_PeakConstrainedVBR,
+                "PeakConstrainedVBR",
+            ),
+            (
+                eAVEncCommonRateControlMode_UnconstrainedVBR,
+                "UnconstrainedVBR",
+            ),
+            (eAVEncCommonRateControlMode_CBR, "CBR"),
+        ],
+        GpuVendor::Intel | GpuVendor::Nvidia | GpuVendor::Other => &[
+            (eAVEncCommonRateControlMode_LowDelayVBR, "LowDelayVBR"),
+            (
+                eAVEncCommonRateControlMode_PeakConstrainedVBR,
+                "PeakConstrainedVBR",
+            ),
+            (eAVEncCommonRateControlMode_CBR, "CBR"),
+        ],
+    };
+    for &(mode, label) in candidates {
+        if unsafe {
+            api.SetValue(
+                &CODECAPI_AVEncCommonRateControlMode,
+                &VARIANT::from(mode.0 as u32),
+            )
+        }
+        .is_ok()
+        {
+            return label;
+        }
+    }
+    "default"
+}
+
+fn max_bitrate(bps: u32, vendor: GpuVendor) -> u32 {
+    match vendor {
+        GpuVendor::Amd => bps.saturating_mul(6) / 5,
+        GpuVendor::Intel | GpuVendor::Nvidia | GpuVendor::Other => bps.saturating_mul(3) / 2,
+    }
+}
+
+fn rank_candidate(
+    prefer: EncoderPrefer,
+    vendor: GpuVendor,
+    same_gpu: bool,
+    idx: usize,
+) -> (u8, bool, u8, usize) {
+    let prefer_tier = match prefer {
+        EncoderPrefer::Auto => 0,
+        EncoderPrefer::Nvidia => u8::from(vendor != GpuVendor::Nvidia),
+        EncoderPrefer::Intel => u8::from(vendor != GpuVendor::Intel),
+        EncoderPrefer::Amd => u8::from(vendor != GpuVendor::Amd),
+    };
+    let vendor_rank = match vendor {
+        GpuVendor::Nvidia => 0,
+        GpuVendor::Intel => 1,
+        GpuVendor::Amd => 2,
+        GpuVendor::Other => 3,
+    };
+    (prefer_tier, !same_gpu, vendor_rank, idx)
 }
 
 /// Windows 被标记成了 Windows To Go：`HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0。
@@ -201,8 +422,8 @@ impl GpuInput {
                 OutputFrameRate: rate,
                 OutputWidth: w,
                 OutputHeight: h,
-                // 缩一帧画面在显卡上不到 1 毫秒，要质量好一点的缩放（驱动支持的话）
-                Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
+                // 使用速度优先，减少核显在高分屏缩放与色彩转换时的阻塞
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
             };
             let proc_enum = video_device
                 .CreateVideoProcessorEnumerator(&desc)
@@ -337,7 +558,7 @@ impl GpuInput {
     }
 
     /// 把 `g` 缩放、转换进下一个 NV12 纹理（只是排进显卡的命令队列，编码器在同一个设备上按顺序执行）
-    pub(crate) fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
+    fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
         if g.source() != self.source {
             bail!("the frame comes from another capture device");
         }
@@ -412,17 +633,249 @@ fn nv12_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D
     tex.ok_or_else(|| anyhow!("the NV12 texture is null"))
 }
 
+fn staging_nv12(device: &ID3D11Device, w: u32, h: u32, write: bool) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_NV12,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: if write {
+            D3D11_CPU_ACCESS_WRITE.0 as u32
+        } else {
+            D3D11_CPU_ACCESS_READ.0 as u32
+        },
+        MiscFlags: 0,
+    };
+    let mut tex = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }
+        .context("CreateTexture2D(staging NV12)")?;
+    tex.ok_or_else(|| anyhow!("the staging NV12 texture is null"))
+}
+
+struct MappedTexture<'a> {
+    ctx: &'a ID3D11DeviceContext,
+    tex: &'a ID3D11Texture2D,
+    mapped: D3D11_MAPPED_SUBRESOURCE,
+}
+
+impl<'a> MappedTexture<'a> {
+    unsafe fn map(
+        ctx: &'a ID3D11DeviceContext,
+        tex: &'a ID3D11Texture2D,
+        kind: D3D11_MAP,
+    ) -> Result<Self> {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe { ctx.Map(tex, 0, kind, 0, Some(&mut mapped)) }.context("ID3D11DeviceContext::Map")?;
+        Ok(Self { ctx, tex, mapped })
+    }
+}
+
+impl Drop for MappedTexture<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.ctx.Unmap(self.tex, 0);
+        }
+    }
+}
+
+/// 跨卡硬件编码输入：采集卡（通常为核显）用 VideoProcessor 完成缩放、旋转与 NV12 转换后，
+/// 仅将紧凑的 NV12 平面经 staging 纹理上传至编码卡（通常为独显）独立 D3D11 设备的 NV12 纹理池。
+struct CrossGpuInput {
+    src: GpuInput,
+    src_ctx: ID3D11DeviceContext,
+    src_staging: ID3D11Texture2D,
+    enc_ctx: ID3D11DeviceContext,
+    enc_staging: ID3D11Texture2D,
+    manager: IMFDXGIDeviceManager,
+    targets: Vec<ID3D11Texture2D>,
+    next: usize,
+    w: u32,
+    h: u32,
+}
+
+impl CrossGpuInput {
+    fn new(
+        g: &GpuFrame,
+        enc_adapter: &IDXGIAdapter1,
+        vendor: GpuVendor,
+        w: u32,
+        h: u32,
+        fps: u8,
+    ) -> Result<Self> {
+        let src = GpuInput::new(g, w, h, fps)?;
+        let src_device = g.d3d().device().clone();
+        let src_ctx = g.d3d().context().clone();
+        let src_staging = staging_nv12(&src_device, w, h, false)?;
+
+        let (enc_device, enc_ctx, has_video) = maybe_high_perf(vendor, || {
+            create_device(enc_adapter).context("create cross-GPU D3D11 device")
+        })?;
+        let enc_desc = unsafe { enc_adapter.GetDesc1() }.ok();
+        let enc_name = enc_desc
+            .as_ref()
+            .map(|d| {
+                String::from_utf16_lossy(&d.Description)
+                    .trim_end_matches('\0')
+                    .to_string()
+            })
+            .unwrap_or_default();
+        tracing::debug!(
+            %enc_name,
+            has_video,
+            ?vendor,
+            w,
+            h,
+            "created cross-GPU D3D11 device"
+        );
+        unsafe {
+            if let Ok(mt) = enc_ctx.cast::<ID3D11Multithread>() {
+                let _ = mt.SetMultithreadProtected(true);
+            }
+        }
+        let enc_staging = staging_nv12(&enc_device, w, h, true)?;
+        let mut targets = Vec::with_capacity(GPU_TARGETS);
+        for _ in 0..GPU_TARGETS {
+            targets.push(nv12_texture(&enc_device, w, h)?);
+        }
+
+        let manager = maybe_high_perf(vendor, || -> Result<IMFDXGIDeviceManager> {
+            let mut token = 0u32;
+            let mut manager = None;
+            unsafe {
+                MFCreateDXGIDeviceManager(&mut token, &mut manager)
+                    .context("MFCreateDXGIDeviceManager")?;
+                let manager = manager.ok_or_else(|| anyhow!("the device manager is null"))?;
+                manager
+                    .ResetDevice(&enc_device, token)
+                    .context("IMFDXGIDeviceManager::ResetDevice")?;
+                Ok(manager)
+            }
+        })?;
+
+        Ok(Self {
+            src,
+            src_ctx,
+            src_staging,
+            enc_ctx,
+            enc_staging,
+            manager,
+            targets,
+            next: 0,
+            w,
+            h,
+        })
+    }
+
+    fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
+        let src_tex = self.src.convert(g)?;
+        let dst_tex = self.targets[self.next].clone();
+        self.next = (self.next + 1) % self.targets.len();
+        unsafe {
+            self.src_ctx.CopyResource(&self.src_staging, &src_tex);
+            let src_map = MappedTexture::map(&self.src_ctx, &self.src_staging, D3D11_MAP_READ)?;
+            let dst_map = MappedTexture::map(&self.enc_ctx, &self.enc_staging, D3D11_MAP_WRITE)?;
+            let src_pitch = src_map.mapped.RowPitch as usize;
+            let dst_pitch = dst_map.mapped.RowPitch as usize;
+            let src_base = src_map.mapped.pData as *const u8;
+            let dst_base = dst_map.mapped.pData as *mut u8;
+            let rows = (self.h + self.h / 2) as usize;
+            let row_bytes = self.w as usize;
+            if src_pitch == dst_pitch && src_pitch >= row_bytes {
+                std::ptr::copy_nonoverlapping(src_base, dst_base, src_pitch * rows);
+            } else {
+                for y in 0..rows {
+                    std::ptr::copy_nonoverlapping(
+                        src_base.add(y * src_pitch),
+                        dst_base.add(y * dst_pitch),
+                        row_bytes,
+                    );
+                }
+            }
+            drop(dst_map);
+            drop(src_map);
+            self.enc_ctx.CopyResource(&dst_tex, &self.enc_staging);
+        }
+        Ok(dst_tex)
+    }
+}
+
+enum GpuEncoderInput {
+    ZeroCopy(GpuInput),
+    CrossGpu(CrossGpuInput),
+}
+
+impl GpuEncoderInput {
+    fn manager(&self) -> &IMFDXGIDeviceManager {
+        match self {
+            Self::ZeroCopy(g) => &g.manager,
+            Self::CrossGpu(g) => &g.manager,
+        }
+    }
+
+    fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
+        match self {
+            Self::ZeroCopy(inp) => inp.convert(g),
+            Self::CrossGpu(inp) => inp.convert(g),
+        }
+    }
+
+    fn path(&self) -> EncoderPath {
+        match self {
+            Self::ZeroCopy(_) => EncoderPath::ZeroCopy,
+            Self::CrossGpu(_) => EncoderPath::CrossGpu,
+        }
+    }
+}
+
 // ───────────────────────────── 编码器 ─────────────────────────────
 
 /// 长期参考帧要几个槽位（见 `airhand_link::refs`）：一个是控制端确认收到了的，另一个轮流标最近的帧
 const LTR_SLOTS: u8 = 2;
+
+/// 超过该提交间隔视为从桌面静止恢复，改用按 1/fps 步进的虚拟时间戳以防 VBV 空桶突发
+const IDLE_PTS_GAP: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Default)]
+struct PtsClock {
+    last_submit: Option<Instant>,
+    last_pts_hns: i64,
+}
+
+impl PtsClock {
+    fn next(&mut self, now: Instant, fps: u8) -> (i64, i64) {
+        let dur = 10_000_000i64 / fps.max(1) as i64;
+        let pts = match self.last_submit {
+            None => 0,
+            Some(prev) => {
+                let dt = now.saturating_duration_since(prev);
+                if dt > IDLE_PTS_GAP {
+                    self.last_pts_hns + dur
+                } else {
+                    self.last_pts_hns + (dt.as_nanos() as i64 / 100).max(1)
+                }
+            }
+        };
+        self.last_submit = Some(now);
+        self.last_pts_hns = pts;
+        (pts, dur)
+    }
+}
 
 pub struct MfEncoder {
     activate: IMFActivate,
     transform: IMFTransform,
     events: Option<IMFMediaEventGenerator>,
     codec_api: Option<ICodecAPI>,
+    vendor: GpuVendor,
     info: EncoderInfo,
+    details: EncoderDetails,
     seq_header: Vec<u8>,
     need_input: u32,
     have_output: u32,
@@ -430,9 +883,9 @@ pub struct MfEncoder {
     out_size: u32,
     kbps: u32,
     fps: u8,
-    epoch: Instant,
-    /// GPU 零拷贝（编码器关掉之后才释放，见 Drop）
-    gpu: Option<GpuInput>,
+    pts: PtsClock,
+    /// GPU 输入（同卡零拷贝或跨卡独立设备上传，编码器关掉之后才释放，见 Drop）
+    gpu: Option<GpuEncoderInput>,
     /// 长期参考帧的槽位数：编码器认了 `CODECAPI_AVEncVideoLTRBufferControl`、输出的样本上又带着
     /// `MFSampleExtension_LongTermReferenceFrameInfo`（说明它真的在控制）才不是 0
     ltr_slots: u8,
@@ -441,7 +894,7 @@ pub struct MfEncoder {
 }
 
 impl MfEncoder {
-    /// `gpu`：采集的画面在 GPU 上时，先试 GPU 零拷贝（同一块显卡上的编码器），不行再用内存里的画面
+    /// `gpu`：采集的画面在 GPU 上时，先按候选策略尝试 GPU 编码（同卡零拷贝或跨卡上传），不行再用内存里的画面
     pub fn new(
         codec: Codec,
         w: u32,
@@ -457,7 +910,7 @@ impl MfEncoder {
                 Err(e) => {
                     tracing::warn!(
                         ?codec,
-                        "GPU zero-copy unavailable, encoding frames from memory: {e:#}"
+                        "GPU encoder path unavailable, encoding frames from memory: {e:#}"
                     )
                 }
             }
@@ -473,30 +926,104 @@ impl MfEncoder {
         kbps: u32,
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
+        let prefer = encoder_prefer();
+        let capture_vendor = gpu
+            .and_then(|g| find_adapter_by_luid(g.d3d().luid()))
+            .map(|(_, vid)| vendor_from_id(vid));
+
+        struct Candidate {
+            activate: IMFActivate,
+            name: String,
+            luid: Option<u64>,
+            adapter: Option<IDXGIAdapter1>,
+            vendor: GpuVendor,
+            same_gpu: bool,
+            idx: usize,
+        }
+
+        let mut candidates: Vec<Candidate> = enum_hardware(codec)
+            .into_iter()
+            .enumerate()
+            .map(|(idx, activate)| {
+                let name = friendly_name(&activate);
+                let luid = unsafe { activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }.ok();
+                let mut adapter_info = luid.and_then(find_adapter_by_luid);
+                let vendor =
+                    classify_vendor(&name, adapter_info.as_ref().map(|&(_, vid)| vid));
+                if adapter_info.is_none() {
+                    adapter_info = find_adapter_by_vendor(vendor);
+                }
+                let same_gpu = match (gpu, luid) {
+                    (Some(g), Some(l)) => l == g.d3d().luid(),
+                    // 部分 MFT（如 NVIDIA NVENC）不填 MFT_ENUM_ADAPTER_LUID，按厂商判定是否同卡
+                    (Some(_), None) => capture_vendor == Some(vendor),
+                    (None, _) => false,
+                };
+                Candidate {
+                    activate,
+                    name,
+                    luid,
+                    adapter: adapter_info.map(|(a, _)| a),
+                    vendor,
+                    same_gpu,
+                    idx,
+                }
+            })
+            .collect();
+
+        candidates.sort_by_key(|c| rank_candidate(prefer, c.vendor, c.same_gpu, c.idx));
+
         let mut last_err = anyhow!("no hardware encoder available");
-        for activate in enum_hardware(codec) {
-            let name = friendly_name(&activate);
-            // GPU 零拷贝只能用同一块显卡上的编码器（不知道在哪块显卡上的也试试）
-            if let Some(g) = gpu
-                && let Ok(luid) = unsafe { activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }
-                && luid != g.d3d().luid()
-            {
-                last_err = anyhow!("{name} is on another GPU");
-                continue;
-            }
-            let input = match gpu.map(|g| GpuInput::new(g, w, h, fps)).transpose() {
-                Ok(i) => i,
-                // 视频处理器不行，换哪个编码器都一样
-                Err(e) => return Err(e.context("the GPU can't scale and convert the frames")),
+        for c in candidates {
+            let input = match gpu {
+                None => None,
+                Some(g) if c.same_gpu || (c.luid.is_none() && c.vendor == GpuVendor::Other) => {
+                    match GpuInput::new(g, w, h, fps) {
+                        Ok(inp) => Some(GpuEncoderInput::ZeroCopy(inp)),
+                        Err(e) => {
+                            last_err = e.context("the GPU can't scale and convert the frames");
+                            continue;
+                        }
+                    }
+                }
+                Some(g) => {
+                    let Some(adapter) = c.adapter.as_ref() else {
+                        last_err = anyhow!("{} adapter for cross-GPU not found", c.name);
+                        continue;
+                    };
+                    match CrossGpuInput::new(g, adapter, c.vendor, w, h, fps) {
+                        Ok(inp) => Some(GpuEncoderInput::CrossGpu(inp)),
+                        Err(e) => {
+                            tracing::warn!(
+                                encoder = %c.name,
+                                "cross-GPU input unavailable, trying next candidate: {e:#}"
+                            );
+                            last_err = e.context(c.name);
+                            continue;
+                        }
+                    }
+                }
             };
-            match unsafe { Self::open(activate.clone(), &name, codec, w, h, fps, kbps, input, gpu) }
-            {
+
+            match unsafe {
+                Self::open(
+                    c.activate.clone(),
+                    &c.name,
+                    codec,
+                    w,
+                    h,
+                    fps,
+                    kbps,
+                    input,
+                    gpu,
+                )
+            } {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     unsafe {
-                        let _ = activate.ShutdownObject();
+                        let _ = maybe_high_perf(c.vendor, || c.activate.ShutdownObject());
                     }
-                    last_err = e.context(name);
+                    last_err = e.context(c.name);
                 }
             }
         }
@@ -512,11 +1039,19 @@ impl MfEncoder {
         h: u32,
         fps: u8,
         kbps: u32,
-        gpu: Option<GpuInput>,
+        gpu: Option<GpuEncoderInput>,
         first: Option<&GpuFrame>,
     ) -> Result<Self> {
         unsafe {
-            let transform: IMFTransform = activate.ActivateObject().context("ActivateObject")?;
+            let luid = activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID).ok();
+            let vendor_id = luid.and_then(find_adapter_by_luid).map(|(_, vid)| vid);
+            let vendor = classify_vendor(name, vendor_id);
+            let path = gpu
+                .as_ref()
+                .map_or(EncoderPath::CpuMem, GpuEncoderInput::path);
+
+            let transform: IMFTransform =
+                maybe_high_perf(vendor, || activate.ActivateObject()).context("ActivateObject")?;
             let attrs = transform.GetAttributes().context("GetAttributes")?;
             let is_async = attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0;
             if is_async {
@@ -525,41 +1060,39 @@ impl MfEncoder {
                     .context("ASYNC_UNLOCK")?;
             }
             let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
-            // GPU 零拷贝：编码器和采集共用一个设备（要在设置媒体类型之前）
+            // GPU 输入：编码器绑定同一块设备（同卡零拷贝或跨卡独立 D3D11 设备）
             if let Some(input) = &gpu {
                 if attrs.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
                     bail!("the encoder can't take Direct3D 11 textures");
                 }
                 transform
-                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, input.manager.as_raw() as usize)
+                    .ProcessMessage(
+                        MFT_MESSAGE_SET_D3D_MANAGER,
+                        input.manager().as_raw() as usize,
+                    )
                     .context("MFT_MESSAGE_SET_D3D_MANAGER")?;
             }
 
             let codec_api: Option<ICodecAPI> = transform.cast().ok();
             let bps = kbps.saturating_mul(1000);
             let mut ltr_slots = 0;
+            let qvs = quality_vs_speed(vendor);
+            let mut rate_control = "default";
             if let Some(api) = &codec_api {
                 let set = |k: &GUID, v: VARIANT| api.SetValue(k, &v).is_ok();
                 set(&CODECAPI_AVLowLatencyMode, VARIANT::from(true));
-                if !set(
-                    &CODECAPI_AVEncCommonRateControlMode,
-                    VARIANT::from(eAVEncCommonRateControlMode_LowDelayVBR.0 as u32),
-                ) {
-                    set(
-                        &CODECAPI_AVEncCommonRateControlMode,
-                        VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
-                    );
-                }
+                rate_control = set_rate_control(api, vendor);
                 set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bps));
                 set(
                     &CODECAPI_AVEncCommonMaxBitRate,
-                    VARIANT::from(bps.saturating_mul(3) / 2),
+                    VARIANT::from(max_bitrate(bps, vendor)),
                 );
+                set(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(bps / 4));
                 set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
                 // 超长 GOP：画面静止时不编码，关键帧只在控制端请求或分辨率变化时产生
                 set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps as u32 * 600));
-                // 偏向速度（0=速度 100=质量）
-                set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(60u32));
+                // 0=最快速度 100=最高画质，按厂商设定低延迟实时档位
+                set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(qvs));
                 // 长期参考帧（丢了帧时从控制端确认收到的那一帧接着编，不用编关键帧，见 airhand_link::refs）：
                 // 静态属性，要在设置媒体类型之前。低 16 位是槽位数，高 16 位是信任模式（1：一直可用，直到用
                 // CODECAPI_AVEncVideoUseLTRFrame 说明只用哪些）。编码器真的支持与否看输出（见下面的冒烟测试）。
@@ -635,6 +1168,7 @@ impl MfEncoder {
                 transform,
                 events,
                 codec_api,
+                vendor,
                 info: EncoderInfo {
                     codec,
                     name: name.to_string(),
@@ -644,6 +1178,14 @@ impl MfEncoder {
                     // 第几路画面由编码管线填（见 pipeline）
                     stream: 0,
                 },
+                details: EncoderDetails {
+                    vendor: vendor.label(),
+                    path: path.label(),
+                    rate_control,
+                    quality_vs_speed: qvs,
+                    ltr_slots,
+                    smoke_ms: 0,
+                },
                 seq_header,
                 need_input: 0,
                 have_output: 0,
@@ -651,12 +1193,12 @@ impl MfEncoder {
                 out_size: osi.cbSize.max(w * h * 3 / 2),
                 kbps,
                 fps,
-                epoch: Instant::now(),
+                pts: PtsClock::default(),
                 gpu,
                 ltr_slots,
                 next_ltr: LtrControl::default(),
             };
-            // 冒烟测试：编码一帧（GPU 零拷贝时就用第一帧画面，整条路都走一遍），确保这个编码器在当前参数下真的能工作
+            // 冒烟测试：编码一帧（GPU 路径时用第一帧画面，整条路都走一遍），严格校验必须输出非空关键帧
             let gpu_first = first.filter(|_| enc.gpu.is_some());
             let black = vec![
                 0u8;
@@ -670,7 +1212,19 @@ impl MfEncoder {
                 Some(g) => enc.encode_gpu(g, key),
                 None => enc.encode(&black, key),
             };
-            test(&mut enc, true).context("test encode failed")?;
+            let smoke_start = Instant::now();
+            let smoke = test(&mut enc, true).context("test encode failed")?;
+            match smoke {
+                Some(f) if !f.data.is_empty() && f.key => {}
+                Some(f) => bail!(
+                    "smoke test did not produce a valid keyframe (key={}, bytes={})",
+                    f.key,
+                    f.data.len()
+                ),
+                None => bail!("smoke test produced no output"),
+            }
+            let smoke_ms = smoke_start.elapsed().as_millis() as u64;
+            enc.details.smoke_ms = smoke_ms;
             // 长期参考帧：标一帧、再只参考它编一帧，编码器报告的要和要求的一样才用（有的编码器认了属性却不照做，
             // 例如 Intel 的 AV1 编码器每一帧都说自己标进了 0 号槽位）。之后的第一帧总是关键帧，这几帧不会发出去
             if enc.ltr_slots > 0 {
@@ -707,8 +1261,20 @@ impl MfEncoder {
                         "the encoder doesn't follow long-term reference frame controls, not using them"
                     );
                     enc.ltr_slots = 0;
+                    enc.details.ltr_slots = 0;
                 }
             }
+            tracing::info!(
+                encoder = name,
+                ?codec,
+                vendor = enc.details.vendor,
+                path = enc.details.path,
+                rate_control = enc.details.rate_control,
+                quality_vs_speed = enc.details.quality_vs_speed,
+                ltr_slots = enc.details.ltr_slots,
+                smoke_ms = enc.details.smoke_ms,
+                "Media Foundation encoder initialized"
+            );
             Ok(enc)
         }
     }
@@ -733,7 +1299,7 @@ impl MfEncoder {
         }
     }
 
-    fn pump(&mut self, deadline: Instant) -> Result<()> {
+    fn pump(&mut self, wait_start: Instant, deadline: Instant) -> Result<()> {
         let ev = self.events.as_ref().expect("async");
         match unsafe { ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
             Ok(e) => {
@@ -750,10 +1316,16 @@ impl MfEncoder {
                 Ok(())
             }
             Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                if Instant::now() > deadline {
+                let now = Instant::now();
+                if now > deadline {
                     bail!("the hardware encoder didn't respond in time");
                 }
-                std::thread::sleep(Duration::from_micros(250));
+                // 配合管线里的 timeBeginPeriod(1)：前 1 ms 内极短让出时间片以便亚毫秒返回，随后 1 ms 睡眠退避
+                if now.saturating_duration_since(wait_start) < Duration::from_millis(1) {
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 Ok(())
             }
             Err(e) => Err(anyhow!("GetEvent: {e}")),
@@ -761,19 +1333,19 @@ impl MfEncoder {
     }
 
     /// 带上时间戳的输入样本
-    fn sample(&self, buf: &IMFMediaBuffer) -> Result<IMFSample> {
+    fn sample(&mut self, buf: &IMFMediaBuffer) -> Result<IMFSample> {
         unsafe {
             let sample = MFCreateSample()?;
             sample.AddBuffer(buf)?;
-            let dur = 10_000_000i64 / self.fps.max(1) as i64;
-            sample.SetSampleTime(self.epoch.elapsed().as_nanos() as i64 / 100)?;
+            let (pts, dur) = self.pts.next(Instant::now(), self.fps);
+            sample.SetSampleTime(pts)?;
             sample.SetSampleDuration(dur)?;
             Ok(sample)
         }
     }
 
     /// GPU 上的 NV12 纹理（不复制，编码器直接读）
-    fn texture_input(&self, tex: &ID3D11Texture2D) -> Result<IMFSample> {
+    fn texture_input(&mut self, tex: &ID3D11Texture2D) -> Result<IMFSample> {
         unsafe {
             let buf = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, tex, 0, false)
                 .context("MFCreateDXGISurfaceBuffer")?;
@@ -787,7 +1359,7 @@ impl MfEncoder {
         }
     }
 
-    fn make_input(&self, bgra: &[u8]) -> Result<IMFSample> {
+    fn make_input(&mut self, bgra: &[u8]) -> Result<IMFSample> {
         let (w, h) = (self.info.width, self.info.height);
         let y_len = (w * h) as usize;
         let len = y_len + y_len / 2;
@@ -849,15 +1421,17 @@ impl MfEncoder {
         }
 
         let deadline = Instant::now() + Duration::from_millis(1500);
+        let input_wait = Instant::now();
         while self.need_input == 0 {
-            self.pump(deadline)?;
+            self.pump(input_wait, deadline)?;
         }
         unsafe { self.transform.ProcessInput(0, &sample, 0) }.context("ProcessInput")?;
         self.need_input -= 1;
         // 低延迟模式下每输入一帧都会立即输出一帧
         loop {
+            let output_wait = Instant::now();
             while self.have_output == 0 {
-                self.pump(deadline)?;
+                self.pump(output_wait, deadline)?;
             }
             self.have_output -= 1;
             if let Some(f) = self.pull()? {
@@ -962,6 +1536,10 @@ impl VideoEncoder for MfEncoder {
         &self.info
     }
 
+    fn details(&self) -> Option<EncoderDetails> {
+        Some(self.details)
+    }
+
     fn ltr_slots(&self) -> u8 {
         self.ltr_slots
     }
@@ -981,8 +1559,9 @@ impl VideoEncoder for MfEncoder {
                 let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bps));
                 let _ = api.SetValue(
                     &CODECAPI_AVEncCommonMaxBitRate,
-                    &VARIANT::from(bps.saturating_mul(3) / 2),
+                    &VARIANT::from(max_bitrate(bps, self.vendor)),
                 );
+                let _ = api.SetValue(&CODECAPI_AVEncCommonBufferSize, &VARIANT::from(bps / 4));
             }
         }
     }
@@ -1012,6 +1591,8 @@ impl VideoEncoder for MfEncoder {
 
 impl Drop for MfEncoder {
     fn drop(&mut self) {
+        self.events.take();
+        self.codec_api.take();
         unsafe {
             let _ = self
                 .transform
@@ -1409,5 +1990,74 @@ mod tests {
             any || !hw,
             "there's a hardware H.264 encoder but GPU zero-copy didn't work"
         );
+    }
+
+    #[test]
+    fn pts_clock_clamps_long_idle_gaps() {
+        let mut pts = PtsClock::default();
+        let t0 = Instant::now();
+        let (p0, dur) = pts.next(t0, 60);
+        assert_eq!(p0, 0);
+        assert_eq!(dur, 166_666);
+        let (p1, _) = pts.next(t0 + Duration::from_millis(16), 60);
+        assert_eq!(p1, 160_000);
+        // 桌面静止 5 秒后恢复，按 1/fps 步进而不是跳变 5 秒
+        let (p2, _) = pts.next(t0 + Duration::from_secs(5), 60);
+        assert_eq!(p2, p1 + dur);
+        let (p3, _) = pts.next(t0 + Duration::from_secs(5) + Duration::from_millis(16), 60);
+        assert_eq!(p3, p2 + 160_000);
+    }
+
+    #[test]
+    fn vendor_classification_and_candidate_ranking() {
+        assert_eq!(classify_vendor("Unknown", Some(0x10DE)), GpuVendor::Nvidia);
+        assert_eq!(classify_vendor("Unknown", Some(0x1002)), GpuVendor::Amd);
+        assert_eq!(classify_vendor("Unknown", Some(0x8086)), GpuVendor::Intel);
+        assert_eq!(
+            classify_vendor("NVIDIA H.264 Encoder MFT", None),
+            GpuVendor::Nvidia
+        );
+        assert_eq!(classify_vendor("AMDh264Encoder", None), GpuVendor::Amd);
+        assert_eq!(
+            classify_vendor("Intel(R) Quick Sync Video H.264 Encoder MFT", None),
+            GpuVendor::Intel
+        );
+        assert_eq!(quality_vs_speed(GpuVendor::Amd), 0);
+        assert_eq!(quality_vs_speed(GpuVendor::Intel), 15);
+        assert_eq!(quality_vs_speed(GpuVendor::Nvidia), 25);
+
+        assert_eq!(parse_encoder_prefer(None), EncoderPrefer::Auto);
+        assert_eq!(parse_encoder_prefer(Some("NVIDIA")), EncoderPrefer::Nvidia);
+        assert_eq!(parse_encoder_prefer(Some("amd")), EncoderPrefer::Amd);
+        assert_eq!(parse_encoder_prefer(Some("Intel")), EncoderPrefer::Intel);
+
+        assert_eq!(max_bitrate(10_000_000, GpuVendor::Amd), 12_000_000);
+        assert_eq!(max_bitrate(10_000_000, GpuVendor::Intel), 15_000_000);
+        assert_eq!(max_bitrate(10_000_000, GpuVendor::Nvidia), 15_000_000);
+
+        // 默认 auto 下：同卡 zero_copy 严格优先于跨卡 cross_gpu（即使跨卡是 NVIDIA）
+        let nv_cross = rank_candidate(EncoderPrefer::Auto, GpuVendor::Nvidia, false, 1);
+        let amd_same = rank_candidate(EncoderPrefer::Auto, GpuVendor::Amd, true, 0);
+        assert!(amd_same < nv_cross);
+        let intel_same = rank_candidate(EncoderPrefer::Auto, GpuVendor::Intel, true, 0);
+        assert!(intel_same < nv_cross);
+        let nv_same = rank_candidate(EncoderPrefer::Auto, GpuVendor::Nvidia, true, 1);
+        assert!(nv_same < amd_same);
+
+        // 显式指定 AIRHAND_ENCODER_PREFER=nvidia 时，NVIDIA 优先于 AMD 同卡
+        let nv_pref = rank_candidate(EncoderPrefer::Nvidia, GpuVendor::Nvidia, false, 1);
+        let amd_pref_nv = rank_candidate(EncoderPrefer::Nvidia, GpuVendor::Amd, true, 0);
+        assert!(nv_pref < amd_pref_nv);
+
+        // 显式指定 AIRHAND_ENCODER_PREFER=amd 时，AMD 优先于 NVIDIA
+        let nv_pref_amd = rank_candidate(EncoderPrefer::Amd, GpuVendor::Nvidia, false, 1);
+        let amd_pref_amd = rank_candidate(EncoderPrefer::Amd, GpuVendor::Amd, true, 0);
+        assert!(amd_pref_amd < nv_pref_amd);
+
+        // 均不可同卡零拷贝时（如 cross_gpu AV1 或 cpu_mem）：NVIDIA > Intel > AMD
+        let intel_cross = rank_candidate(EncoderPrefer::Auto, GpuVendor::Intel, false, 0);
+        let amd_cross = rank_candidate(EncoderPrefer::Auto, GpuVendor::Amd, false, 1);
+        assert!(nv_cross < intel_cross);
+        assert!(intel_cross < amd_cross);
     }
 }

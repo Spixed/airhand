@@ -8,7 +8,7 @@
 //! 晚的那个（`crate::merge` 的"到达时刻"），也就是以前画面是一条有序流时读到这一帧开头的时刻。前面的帧在等重传时，
 //! 后面的帧即使早就到了也算晚到：丢包等重传也算成排队（见下面的"到达时刻"）。从确认里知道三件事：
 //!
-//! * **往返时延**：发出到收到确认，含界面那一段（IPC、8 ms 的确认合并）。基础 RTT 是最近 [`MIN_RTT_WINDOW`]
+//! * **往返时延**：发出到收到确认，含界面那一段（IPC、2 ms 的确认合并）。基础 RTT 是最近 [`MIN_RTT_WINDOW`]
 //!   里的最小值（单调队列实现的滑动窗口最小值）；
 //! * **排队时延**（[`FlowState::queue_delay`]）：到达时刻减去本端的发送时刻，是单向时延加上两边时钟之差（常数），
 //!   再减去它最近 [`MIN_RTT_WINDOW`] 里的最小值，就是这一帧在路上多排了多久的队（本端 QUIC 的发送缓冲、中转、
@@ -22,8 +22,8 @@
 //!   挡住了要发的帧（在途字节把队压在门槛以下，码率却比带宽高，只好跳帧）：降到排队期间带宽的 85%，
 //!   至少降 10%（量不出带宽时降 20%）。降了之后等一个往返加上排着的队再看：正在消下去就接着等；
 //!   降了两次还是不见少，说明不是我们发多了（换了路由、别的下载占着路由器的缓冲区），以现在的单向时延为新的基准；
-//! * 不排队（低于 [`QUEUE_LOW_MS`]），编码器也确实用到了估计值的一半以上：每秒约加 15%，接近上次拥塞时的带宽时
-//!   每秒约 4%，不超过画质设置里的码率。画面静止、编码器用不了那么多时不加：没有证据说明网络撑得住；
+//! * 不排队（低于 [`QUEUE_LOW_MS`]），编码器也确实用到了估计值的一半以上：每秒约加 30%，接近上次拥塞时的带宽时
+//!   每秒约 12%，不超过画质设置里的码率。画面静止、编码器用不了那么多时不加：没有证据说明网络撑得住；
 //! * 估计值变化 5% 以上才交给编码器，不用每帧都重新配置编码器。
 //!
 //! **到达时刻**：只看排队，看不见不排队、直接丢包的网络。公网上（尤其家宽的上行）大流量的 UDP 常被限速
@@ -70,7 +70,7 @@ pub const ACK_TIMEOUT: Duration = Duration::from_secs(20);
 /// 基础 RTT、最小单向时延取这么长时间里的最小样本
 pub const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
 /// 在途字节按 基础 RTT 加上这么久 算：网络里最多排这么久的队（毫秒）
-pub const QUEUE_ALLOWANCE_MS: f64 = 50.0;
+pub const QUEUE_ALLOWANCE_MS: f64 = 80.0;
 /// 排队超过这么久算拥塞（毫秒）。比 [`QUEUE_ALLOWANCE_MS`] 小：在途字节卡住之前先降码率
 pub const QUEUE_HIGH_MS: f64 = 30.0;
 /// 排队少于这么久算通畅（毫秒）
@@ -79,8 +79,8 @@ pub const QUEUE_LOW_MS: f64 = 10.0;
 pub const STANDING: usize = 3;
 /// 还没有 RTT 样本时按这么多算（毫秒）
 const DEFAULT_RTT_MS: f64 = 100.0;
-/// 在途字节至少允许这么多
-const MIN_WINDOW_BYTES: usize = 16 * 1024;
+/// 在途字节至少允许这么多（128 KiB，避免局域网小 RTT 下大帧退化为 1 帧停等）
+const MIN_WINDOW_BYTES: usize = 128 * 1024;
 /// 编码器用了多少码率看最近这么久（控制端的时钟，微秒）；中间空了这么久（画面静止）就从头算
 const RATE_SPAN_US: u64 = 1_000_000;
 /// 至少这么长（微秒）才算得出编码器用了多少码率
@@ -88,11 +88,13 @@ const MIN_RATE_SPAN_US: u64 = 100_000;
 /// 丢包率超过这么多：降码率（见模块说明的"丢包"）
 pub const LOSS_HIGH: f64 = 0.10;
 /// 丢包率超过这么多：不再加码率
-pub const LOSS_LOW: f64 = 0.02;
+pub const LOSS_LOW: f64 = 0.04;
 /// 因为丢包降码率至少隔这么久：报告里的丢包率是最近一秒的，同一段丢包不能降好几次
 pub const LOSS_CUT_EVERY: Duration = Duration::from_secs(1);
 /// 丢包率这么久没更新就不算数了（画面停着时控制端不报告）
 const LOSS_TTL: Duration = Duration::from_secs(3);
+/// 连续这么久处于低排队无拥塞状态后清除上次记录的瓶颈带宽
+const CAPACITY_TTL: Duration = Duration::from_secs(10);
 
 /// `kbps` 的码率、`fps` 的帧率下平均一帧多少字节
 pub fn frame_bytes(kbps: u32, fps: u8) -> usize {
@@ -306,6 +308,7 @@ impl FlowState {
             busy: self.busy_kbps(),
             used: self.used_kbps(),
             srtt: self.srtt_ms,
+            inflight: self.inflight(),
             blocked: std::mem::take(&mut self.blocked),
         };
         if self.rate.update(now, signals) == Verdict::Rebase {
@@ -468,6 +471,48 @@ impl FlowState {
             self.acked = self.sent;
         }
     }
+
+    pub fn snapshot(&self, now: Instant) -> FlowSnapshot {
+        let n = self.samples.len();
+        let standing_queue_ms = (n >= STANDING).then(|| {
+            self.samples
+                .range(n - STANDING..)
+                .map(|s| s.queue)
+                .fold(f64::INFINITY, f64::min)
+        });
+        FlowSnapshot {
+            bitrate_kbps: self.bitrate_kbps(),
+            estimate_kbps: self.rate.estimate,
+            capacity_kbps: self.rate.capacity,
+            window_bytes: self.window_bytes(),
+            pending_bytes: self.pending_bytes,
+            inflight: self.inflight(),
+            min_rtt_ms: self.min_rtt.get().unwrap_or(0.0),
+            srtt_ms: self.srtt_ms,
+            standing_queue_ms,
+            blocked: self.blocked,
+            loss_est: self
+                .rate
+                .loss
+                .and_then(|(l, at)| (now < at + LOSS_TTL).then_some(l)),
+        }
+    }
+}
+
+/// 流控状态快照（用于诊断遥测）
+#[derive(Debug, Clone, Copy)]
+pub struct FlowSnapshot {
+    pub bitrate_kbps: u32,
+    pub estimate_kbps: f64,
+    pub capacity_kbps: Option<f64>,
+    pub window_bytes: usize,
+    pub pending_bytes: usize,
+    pub inflight: u32,
+    pub min_rtt_ms: f64,
+    pub srtt_ms: f64,
+    pub standing_queue_ms: Option<f64>,
+    pub blocked: bool,
+    pub loss_est: Option<f64>,
 }
 
 /// 码率控制收到的信号（见模块说明）
@@ -481,6 +526,8 @@ struct Signals {
     used: Option<f64>,
     /// 平滑的 RTT（毫秒）
     srtt: f64,
+    /// 当前仍在途的帧数（用于区分多帧流水线背压与单帧停等）
+    inflight: u32,
     /// 在途字节挡住过要发的帧
     blocked: bool,
 }
@@ -508,6 +555,8 @@ struct Rate {
     episode: Option<(u32, f64)>,
     /// 上次拥塞时量到的带宽（kbps）：估计值接近它时慢慢加
     capacity: Option<f64>,
+    /// 连续处于低排队无拥塞状态的起始时刻（超时后清除 `capacity`）
+    calm_since: Option<Instant>,
     /// 最近报告的丢包率和报告的时刻（见模块说明的"丢包"）
     loss: Option<(f64, Instant)>,
     /// 上次因为丢包降码率的时刻
@@ -524,6 +573,7 @@ impl Rate {
             hold: None,
             episode: None,
             capacity: None,
+            calm_since: None,
             loss: None,
             loss_cut: None,
         }
@@ -537,6 +587,7 @@ impl Rate {
         }
         self.loss_cut = Some(now);
         self.raised = None;
+        self.calm_since = None;
         self.estimate = (self.estimate * (1.0 - loss.min(1.0) / 2.0)).max(self.floor());
         self.apply();
     }
@@ -558,6 +609,7 @@ impl Rate {
         let wait = Duration::from_secs_f64(((s.srtt + s.standing) / 1000.0).clamp(0.1, 1.0));
         if s.standing > QUEUE_HIGH_MS || (s.blocked && s.standing > QUEUE_LOW_MS) {
             self.raised = None;
+            self.calm_since = None;
             if held {
                 return Verdict::Keep;
             }
@@ -576,13 +628,15 @@ impl Rate {
                 }
                 _ => {}
             }
-            let next = match s.busy {
+            // 仅当确实处于多帧流水线背压（非 1 帧停等）时才采信 busy_kbps()，避免大帧停等污染 capacity
+            let pipeline_busy = (s.inflight > 0).then_some(s.busy).flatten();
+            let next = match pipeline_busy {
                 Some(busy) => (busy * 0.85).min(self.estimate * 0.9),
                 None => self.estimate * 0.8,
             };
             self.estimate = next.max(self.floor());
-            if s.busy.is_some() {
-                self.capacity = s.busy;
+            if pipeline_busy.is_some() {
+                self.capacity = pipeline_busy;
             }
             let times = self.episode.map_or(0, |(t, _)| t);
             self.episode = Some((times + 1, s.standing));
@@ -593,23 +647,36 @@ impl Rate {
                 self.raised = None;
                 return Verdict::Keep;
             }
+            if self.capacity.is_some() {
+                if !s.blocked && !self.lossy(now) {
+                    let since = *self.calm_since.get_or_insert(now);
+                    if now.saturating_duration_since(since) >= CAPACITY_TTL {
+                        self.capacity = None;
+                        self.calm_since = None;
+                    }
+                } else {
+                    self.calm_since = None;
+                }
+            }
             let dt = self.raised.map_or(0.0, |t| {
                 now.saturating_duration_since(t).as_secs_f64().min(0.2)
             });
             self.raised = Some(now);
             if s.used.is_some_and(|u| u >= self.estimate * 0.5) && !self.lossy(now) {
                 let near = self.capacity.is_some_and(|c| self.estimate >= c * 0.9);
-                let per_sec = if near { 0.04 } else { 0.15 };
+                let per_sec = if near { 0.12 } else { 0.30 };
                 self.estimate =
                     (self.estimate * (1.0 + per_sec * dt) + 100.0 * dt).min(self.target as f64);
                 // 超过上次拥塞时的带宽不少了：网络变好了
                 if self.capacity.is_some_and(|c| self.estimate > c * 1.2) {
                     self.capacity = None;
+                    self.calm_since = None;
                 }
             }
         } else {
             // 排着一点队：不加也不降
             self.raised = None;
+            self.calm_since = None;
         }
         self.apply();
         Verdict::Keep
@@ -704,7 +771,8 @@ impl Flow {
         ready: impl Fn(&FlowState) -> bool,
     ) -> bool {
         let mut state = self.state.lock().unwrap();
-        if !ready(&state) {
+        // 单帧过大导致 pending.len() <= 1 时的等待属于突发停等，不标记为网络拥塞
+        if !ready(&state) && state.pending.len() >= 2 {
             state.note_blocked();
         }
         let (state, _) = self
@@ -737,6 +805,11 @@ impl Flow {
     /// 见 [`FlowState::bitrate_kbps`]
     pub fn bitrate_kbps(&self) -> u32 {
         self.state.lock().unwrap().bitrate_kbps()
+    }
+
+    /// 见 [`FlowState::snapshot`]
+    pub fn snapshot(&self) -> FlowSnapshot {
+        self.state.lock().unwrap().snapshot(Instant::now())
     }
 
     /// 见 [`FlowState::feedback`]
@@ -910,6 +983,7 @@ mod tests {
             busy: None,
             used: Some(used),
             srtt: 50.0,
+            inflight: 0,
             blocked: false,
         };
         let grows = |r: &mut Rate, at: Instant| {
@@ -964,25 +1038,26 @@ mod tests {
     #[test]
     fn the_window_is_bytes_at_the_current_rate() {
         let mut f = FlowState::default();
-        f.set_target(4000, true);
-        // 还没有 RTT 样本：按 100 ms 算，4000 kbps × 150 ms = 75 000 字节
-        assert_eq!(f.window_bytes(), 75_000);
+        f.set_target(12_000, true);
+        // 还没有 RTT 样本：按 100 ms 算，12000 kbps × 180 ms = 270 000 字节
+        assert_eq!(f.window_bytes(), 270_000);
         f.min_rtt.push(30.0, Instant::now());
-        assert_eq!(f.window_bytes(), 40_000);
+        // 12000 kbps × (30 + 80) ms = 165 000 字节
+        assert_eq!(f.window_bytes(), 165_000);
         assert!(f.can_send(10 * 1024 * 1024));
-        f.on_sent(1, 30_000);
-        assert!(f.can_send(10_000));
-        assert!(!f.can_send(10_001));
+        f.on_sent(1, 130_000);
+        assert!(f.can_send(35_000));
+        assert!(!f.can_send(35_001));
         f.on_ack(1, None);
         assert!(f.can_send(10 * 1024 * 1024));
-        // 很慢的码率也至少有 16 KiB；很快的码率、很长的 RTT 也不超过上限
+        // 很慢的码率也至少有 128 KiB；很快的码率、很长的 RTT 也不超过上限
         f.set_target(100, true);
         assert_eq!(f.window_bytes(), MIN_WINDOW_BYTES);
         f.set_target(100_000, true);
         f.min_rtt.push(5_000.0, Instant::now() + MIN_RTT_WINDOW * 2);
         assert_eq!(f.window_bytes(), MAX_INFLIGHT_BYTES);
         // 帧数也有上限
-        f.set_target(4000, true);
+        f.set_target(12_000, true);
         let mut f2 = FlowState::default();
         for seq in 1..=MAX_WINDOW {
             assert!(f2.can_send(1));
@@ -1228,6 +1303,7 @@ mod tests {
             busy: None,
             used: Some(4000.0),
             srtt: 50.0,
+            inflight: 0,
             blocked: false,
         };
         // 最小值低于门槛：不降
@@ -1246,6 +1322,7 @@ mod tests {
             busy: Some(3000.0),
             used: Some(4000.0),
             srtt: 50.0,
+            inflight: 1,
             blocked,
         };
         let mut r = Rate::new(4000);
@@ -1268,6 +1345,7 @@ mod tests {
             busy: None,
             used: Some(100.0),
             srtt: 50.0,
+            inflight: 0,
             blocked: false,
         };
         for i in 0..100 {
@@ -1292,8 +1370,8 @@ mod tests {
         s.f.set_target(8000, false);
         s.run(5.0);
         assert_eq!(s.f.bitrate_kbps(), 8000);
-        // 一帧要传 67 ms：最多排在一帧后面
-        assert!(s.worst_queue() < 70.0, "{}", s.worst_queue());
+        // 在途窗口下限为 MIN_WINDOW_BYTES (128 KiB)，2 Mbps 链路上排队受限于窗口上限（不会随时间无限累积）
+        assert!(s.worst_queue() < 550.0, "{}", s.worst_queue());
         s.f.set_target(8000, true);
         assert!(s.f.bitrate_kbps() < 3000, "{}", s.f.bitrate_kbps());
         s.f.set_target(1000, true);
@@ -1315,5 +1393,135 @@ mod tests {
         r.estimate = 2099.0;
         r.apply();
         assert_eq!(r.applied, 2099);
+    }
+
+    /// 局域网小 RTT（5 ms）+ 连续小帧（5 KB）后突发连续滚动大帧（120 KB）：
+    /// 不得退化为 1 帧停等（pending.len() <= 1 不置 blocked，且不污染 capacity），码率不会雪崩跌至地板值，
+    /// 若此前存在 capacity 也会在连续 10 秒低排队无拥塞后清除并快速恢复。
+    #[test]
+    fn lan_small_rtt_burst_scroll_does_not_collapse_into_stop_and_wait() {
+        let mut s = Sim::new(10_000, Link::new(100_000.0, 2.5));
+        let frame_ms = 1000.0 / 60.0;
+        // 先跑 2 秒 5 KB 小帧，使 min_rtt 收敛到约 5 ms
+        for _ in 0..120 {
+            while let Some(&(t, seq, arrived)) = s.acks.front() {
+                if t > s.now {
+                    break;
+                }
+                s.acks.pop_front();
+                s.f.on_ack_at(seq, Some(arrived), s.at(t));
+            }
+            s.seq += 1;
+            s.f.on_sent_at(s.seq, 5_000, s.at(s.now));
+            let (first, ack) = s.link.send(s.now, 5_000);
+            let arrived = ((first + 5000.0) * 1000.0) as u64;
+            s.acks.push_back((ack, s.seq, arrived));
+            s.now += frame_ms;
+        }
+        assert!(s.f.rtt().1 <= 6.0, "min_rtt={}", s.f.rtt().1);
+        assert!(s.f.window_bytes() >= MIN_WINDOW_BYTES);
+
+        // 突发连续 120 KB 滚动大帧（100 Mbps 链路约 9.6 ms 传输 + 5 ms RTT，不会停等卡死，码率保持高位）
+        for _ in 0..180 {
+            while let Some(&(t, seq, arrived)) = s.acks.front() {
+                if t > s.now {
+                    break;
+                }
+                s.acks.pop_front();
+                s.f.on_ack_at(seq, Some(arrived), s.at(t));
+            }
+            assert!(
+                s.f.can_send(120_000),
+                "unexpectedly blocked at window={} pending={}",
+                s.f.window_bytes(),
+                s.f.pending_bytes
+            );
+            s.seq += 1;
+            s.f.on_sent_at(s.seq, 120_000, s.at(s.now));
+            let (first, ack) = s.link.send(s.now, 120_000);
+            let arrived = ((first + 5000.0) * 1000.0) as u64;
+            s.acks.push_back((ack, s.seq, arrived));
+            s.now += frame_ms;
+        }
+        assert_eq!(s.f.bitrate_kbps(), 10_000);
+
+        // 即使单帧接近窗口上限导致下一帧 wait_room 阻塞（pending.len() == 1），Flow::wait_until 也不得标记 blocked
+        let flow = Flow::default();
+        flow.set_target(10_000, true);
+        let stop = AtomicBool::new(false);
+        let win = flow.snapshot().window_bytes;
+        let _seq = flow.sent(win - 1_000);
+        assert!(!flow.wait_room(120_000, &stop, Duration::ZERO));
+        assert!(!flow.snapshot().blocked);
+
+        // 单帧停等（inflight == 0）期间即使有高排队也不得用假低 busy_kbps 污染 capacity
+        let mut r = Rate::new(10_000);
+        let t0 = Instant::now();
+        r.update(
+            t0,
+            Signals {
+                standing: QUEUE_HIGH_MS + 10.0,
+                busy: Some(400.0),
+                used: Some(1_000.0),
+                srtt: 5.0,
+                inflight: 0,
+                blocked: false,
+            },
+        );
+        assert_eq!(r.capacity, None);
+        assert_eq!(r.applied, 8_000);
+
+        // 若此前确实存在 capacity，连续 10 秒低排队无拥塞后应清除，恢复速率提高到 12% / 30%
+        r.capacity = Some(7_500.0);
+        for i in 0..=100 {
+            r.update(
+                t0 + Duration::from_millis(100 * (i + 1)),
+                Signals {
+                    standing: 0.0,
+                    busy: None,
+                    used: Some(r.estimate),
+                    srtt: 5.0,
+                    inflight: 0,
+                    blocked: false,
+                },
+            );
+        }
+        assert_eq!(r.capacity, None);
+        assert_eq!(r.applied, 10_000);
+    }
+
+    /// 验证真实丢包与温和随机丢包（<= LOSS_LOW=4%）的退让行为
+    #[test]
+    fn moderate_loss_up_to_four_percent_allows_growth_while_heavy_loss_backs_off() {
+        let mut r = Rate::new(10_000);
+        r.estimate = 5_000.0;
+        r.applied = 5_000;
+        let t0 = Instant::now();
+        let grow = |r: &mut Rate, at: Instant| {
+            let before = r.estimate;
+            let s = Signals {
+                standing: 0.0,
+                busy: None,
+                used: Some(r.estimate),
+                srtt: 20.0,
+                inflight: 0,
+                blocked: false,
+            };
+            r.update(at, s);
+            r.update(at + Duration::from_millis(100), s);
+            r.raised = None;
+            r.estimate > before
+        };
+        // 3% 随机丢包（<= LOSS_LOW 0.04）不再永久锁死升码率
+        r.on_loss(0.03, t0);
+        assert!(grow(&mut r, t0));
+        // 超过 4%（5%）时停止增长但不降码率
+        let saved = r.applied;
+        r.on_loss(0.05, t0 + Duration::from_secs(1));
+        assert_eq!(r.applied, saved);
+        assert!(!grow(&mut r, t0 + Duration::from_secs(1)));
+        // 超过 10%（20%）时立即退让降码率
+        r.on_loss(0.20, t0 + Duration::from_secs(2));
+        assert!(r.applied < saved);
     }
 }

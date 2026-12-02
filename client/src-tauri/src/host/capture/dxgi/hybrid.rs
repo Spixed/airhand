@@ -24,22 +24,50 @@
 //! * 这是没有公开的系统接口，以后的 Windows 可能改掉。函数不在、开头不是预期的系统调用代码（别的软件已经改过、
 //!   不是 x64）时什么也不做，和以前一样。
 
+use std::cell::Cell;
+
 use anyhow::{Context, Result, bail};
 use tracing::{info, warn};
 
+/// `D3DKMT_GPU_PREFERENCE_STATE_HIGH_PERFORMANCE`（d3dkmthk.h 的 `D3DKMT_GPU_PREFERENCE_QUERY_STATE`）
+pub(crate) const HIGH_PERFORMANCE: i32 = 1;
 /// `D3DKMT_GPU_PREFERENCE_STATE_UNSPECIFIED`（d3dkmthk.h 的 `D3DKMT_GPU_PREFERENCE_QUERY_STATE`）
 const UNSPECIFIED: i32 = 3;
 
 const STATUS_SUCCESS: i32 = 0;
 const STATUS_INVALID_PARAMETER: i32 = 0xC000_000D_u32 as i32;
 
-/// 替换 `NtGdiDdDDIGetCachedHybridQueryValue(D3DKMT_GPU_PREFERENCE_QUERY_STATE*)`：总是"没有偏好"。
+thread_local! {
+    /// 当前线程的临时显卡偏好覆盖；`None` 表示返回 `UNSPECIFIED`
+    static PREFERENCE_OVERRIDE: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
+struct PreferenceGuard(Option<i32>);
+
+impl Drop for PreferenceGuard {
+    fn drop(&mut self) {
+        PREFERENCE_OVERRIDE.with(|c| c.set(self.0));
+    }
+}
+
+/// 在闭包执行期间将当前线程的显卡偏好临时切换为 `HIGH_PERFORMANCE`（支持嵌套，panic 也能恢复），
+/// 用于激活 NVIDIA 独显编码器 MFT；其他线程（如 DXGI 桌面复制线程）不受影响。
+pub fn with_high_performance_gpu<T>(f: impl FnOnce() -> T) -> T {
+    ignore_gpu_preference();
+    let prev = PREFERENCE_OVERRIDE.with(|c| c.replace(Some(HIGH_PERFORMANCE)));
+    let _guard = PreferenceGuard(prev);
+    f()
+}
+
+/// 替换 `NtGdiDdDDIGetCachedHybridQueryValue(D3DKMT_GPU_PREFERENCE_QUERY_STATE*)`：
+/// 默认回答"没有偏好"，仅在 [`with_high_performance_gpu`] 作用域内的当前线程返回高性能。
 /// 参数为空时和真的系统调用一样返回 `STATUS_INVALID_PARAMETER`
 unsafe extern "system" fn no_preference(state: *mut i32) -> i32 {
     if state.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    unsafe { state.write(UNSPECIFIED) };
+    let pref = PREFERENCE_OVERRIDE.with(Cell::get).unwrap_or(UNSPECIFIED);
+    unsafe { state.write(pref) };
     STATUS_SUCCESS
 }
 
@@ -135,6 +163,49 @@ mod tests {
                 assert_eq!(state, super::UNSPECIFIED);
             }
         }
+    }
+
+    #[test]
+    fn high_performance_scope_is_thread_local_and_restores() {
+        super::ignore_gpu_preference();
+        type QueryFn = unsafe extern "system" fn(*mut i32) -> i32;
+        let query = || unsafe {
+            let win32u = LoadLibraryW(w!("win32u.dll")).unwrap();
+            let Some(f) = GetProcAddress(win32u, s!("NtGdiDdDDIGetCachedHybridQueryValue")) else {
+                return None;
+            };
+            let f: QueryFn = std::mem::transmute(f);
+            let mut state = 0;
+            assert_eq!(f(&mut state), super::STATUS_SUCCESS);
+            Some(state)
+        };
+        if query().is_none() {
+            println!("no NtGdiDdDDIGetCachedHybridQueryValue on this system");
+            return;
+        }
+        assert_eq!(query(), Some(super::UNSPECIFIED));
+
+        super::with_high_performance_gpu(|| {
+            assert_eq!(query(), Some(super::HIGH_PERFORMANCE));
+            // 嵌套作用域与子线程互不干扰
+            super::with_high_performance_gpu(|| {
+                assert_eq!(query(), Some(super::HIGH_PERFORMANCE));
+            });
+            assert_eq!(query(), Some(super::HIGH_PERFORMANCE));
+            let child = std::thread::spawn(query).join().unwrap();
+            assert_eq!(child, Some(super::UNSPECIFIED));
+        });
+        assert_eq!(query(), Some(super::UNSPECIFIED));
+
+        // 闭包 panic 时也必须恢复默认 UNSPECIFIED
+        let res = std::panic::catch_unwind(|| {
+            super::with_high_performance_gpu(|| -> () {
+                assert_eq!(query(), Some(super::HIGH_PERFORMANCE));
+                panic!("simulated panic");
+            });
+        });
+        assert!(res.is_err());
+        assert_eq!(query(), Some(super::UNSPECIFIED));
     }
 
     /// 每块显卡下面的每个显示器都能桌面复制。双显卡电脑上先在"设置 → 系统 → 屏幕 → 显示卡"里给测试程序
