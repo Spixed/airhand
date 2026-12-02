@@ -79,8 +79,11 @@ pub const QUEUE_LOW_MS: f64 = 10.0;
 pub const STANDING: usize = 3;
 /// 还没有 RTT 样本时按这么多算（毫秒）
 const DEFAULT_RTT_MS: f64 = 100.0;
-/// 在途字节至少允许这么多（128 KiB，避免局域网小 RTT 下大帧退化为 1 帧停等）
-const MIN_WINDOW_BYTES: usize = 128 * 1024;
+/// 动态窗口下限的区间（字节）：<= 2.5 Mbps 极弱网收缩到 32 KiB 防止排队积压，>= 5 Mbps 中高速/局域网给满 128 KiB 避免大帧停等
+const MIN_WINDOW_FLOOR_BYTES: usize = 32 * 1024;
+const MIN_WINDOW_CEIL_BYTES: usize = 128 * 1024;
+const MIN_WINDOW_LOW_KBPS: f64 = 2500.0;
+const MIN_WINDOW_HIGH_KBPS: f64 = 5000.0;
 /// 编码器用了多少码率看最近这么久（控制端的时钟，微秒）；中间空了这么久（画面静止）就从头算
 const RATE_SPAN_US: u64 = 1_000_000;
 /// 至少这么长（微秒）才算得出编码器用了多少码率
@@ -397,12 +400,17 @@ impl FlowState {
             .is_some_and(|f| f.at.elapsed() > ACK_TIMEOUT)
     }
 
-    /// 在途字节的上限：码率 × (基础 RTT + [`QUEUE_ALLOWANCE_MS`])
+    /// 在途字节的上限：码率 × (基础 RTT + [`QUEUE_ALLOWANCE_MS`])，下限随当前估算码率在 32~128 KiB 间平滑缩放
     pub fn window_bytes(&self) -> usize {
         let rtt = self.min_rtt.get().unwrap_or(DEFAULT_RTT_MS);
         // kbps × ms / 8 = 字节
         let bytes = self.rate.estimate * (rtt + QUEUE_ALLOWANCE_MS) / 8.0;
-        (bytes as usize).clamp(MIN_WINDOW_BYTES, MAX_INFLIGHT_BYTES)
+        let t = ((self.rate.estimate - MIN_WINDOW_LOW_KBPS)
+            / (MIN_WINDOW_HIGH_KBPS - MIN_WINDOW_LOW_KBPS))
+            .clamp(0.0, 1.0);
+        let min_window = MIN_WINDOW_FLOOR_BYTES
+            + ((MIN_WINDOW_CEIL_BYTES - MIN_WINDOW_FLOOR_BYTES) as f64 * t).round() as usize;
+        (bytes as usize).clamp(min_window, MAX_INFLIGHT_BYTES)
     }
 
     /// 在途字节挡住了要发的帧（编码器得等、这个会话跳过一帧）：码率控制把它算作拥塞的迹象（见模块说明）
@@ -1050,9 +1058,14 @@ mod tests {
         assert!(!f.can_send(35_001));
         f.on_ack(1, None);
         assert!(f.can_send(10 * 1024 * 1024));
-        // 很慢的码率也至少有 128 KiB；很快的码率、很长的 RTT 也不超过上限
+        // 极弱网收缩到 32 KiB，中高速给满 128 KiB；很快的码率、很长的 RTT 也不超过上限
         f.set_target(100, true);
-        assert_eq!(f.window_bytes(), MIN_WINDOW_BYTES);
+        assert_eq!(f.window_bytes(), MIN_WINDOW_FLOOR_BYTES);
+        f.set_target(2_000, true);
+        assert_eq!(f.window_bytes(), MIN_WINDOW_FLOOR_BYTES);
+        f.set_target(12_000, true);
+        f.min_rtt.push(5.0, Instant::now() + MIN_RTT_WINDOW);
+        assert_eq!(f.window_bytes(), MIN_WINDOW_CEIL_BYTES);
         f.set_target(100_000, true);
         f.min_rtt.push(5_000.0, Instant::now() + MIN_RTT_WINDOW * 2);
         assert_eq!(f.window_bytes(), MAX_INFLIGHT_BYTES);
@@ -1370,7 +1383,7 @@ mod tests {
         s.f.set_target(8000, false);
         s.run(5.0);
         assert_eq!(s.f.bitrate_kbps(), 8000);
-        // 在途窗口下限为 MIN_WINDOW_BYTES (128 KiB)，2 Mbps 链路上排队受限于窗口上限（不会随时间无限累积）
+        // 2 Mbps 链路上动态窗口下限收缩到 32 KiB，排队受限于窗口上限（不会随时间无限累积）
         assert!(s.worst_queue() < 550.0, "{}", s.worst_queue());
         s.f.set_target(8000, true);
         assert!(s.f.bitrate_kbps() < 3000, "{}", s.f.bitrate_kbps());
@@ -1419,7 +1432,7 @@ mod tests {
             s.now += frame_ms;
         }
         assert!(s.f.rtt().1 <= 6.0, "min_rtt={}", s.f.rtt().1);
-        assert!(s.f.window_bytes() >= MIN_WINDOW_BYTES);
+        assert!(s.f.window_bytes() >= 120_000);
 
         // 突发连续 120 KB 滚动大帧（100 Mbps 链路约 9.6 ms 传输 + 5 ms RTT，不会停等卡死，码率保持高位）
         for _ in 0..180 {
