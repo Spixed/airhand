@@ -1,34 +1,26 @@
-# 发布：推送 vX.Y.Z 或 vX.Y.Z-rc.N 的 tag 时编译所有平台，发布到 GitHub Releases。
+# 发布与手动构建工作流：
 #
-#   git tag -a v0.4.0-rc.1 -m "版本 0.4.0-rc.1" && git push origin v0.4.0-rc.1   → Pre-release
-#   git tag -a v0.4.0      -m "版本 0.4.0"      && git push origin v0.4.0        → 正式版（标为 Latest）
+# 1. 自动发布（推送 tag 时编译所有平台，发布到 GitHub Releases）：
+#    git tag -a v0.4.1-rc.1 -m "版本 0.4.1-rc.1" && git push origin v0.4.1-rc.1   → Pre-release
+#    git tag -a v0.4.1      -m "版本 0.4.1"      && git push origin v0.4.1        → 正式版（标为 Latest）
 #
-# 版本号以 tag 为准：编译前用 .github/scripts/set-version.mjs 写进各端的清单文件（不提交）。
-# Android 的 versionCode 由版本号算出（0.4.0-rc.1 → 40001，0.4.0 → 40099，见 android/app/build.gradle.kts）。
+# 2. 手动按平台测试构建（GitHub Actions 页面点击 Run workflow）：
+#    可自由勾选只编译部分平台，产物上传到本次 Actions Run 的 Artifacts，不创建 GitHub Release。
 #
-# 自动更新：发布的客户端都编译进 AIRHAND_UPDATE_REPO = 这个仓库，从它的 Releases 检查更新：正式版通道只看标成 Latest 的，
-# 预发布版通道也看 Pre-release。客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
-# 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt）。
-# Android 的自动更新要求每次用同一个密钥签名（配置下面的 ANDROID_KEYSTORE_*），否则系统装不上。
+# 改进点（相对上游原版）：
+# - 单个平台（如 macOS / iOS）失败或超时不再阻塞其他平台发布到 GitHub Releases，Release Notes 自动只列出成功产物；
+# - 全平台接入 Swatinem/rust-cache@v2 缓存，大幅缩短二次编译与 LTO 耗时；
+# - macOS / iOS 缩短超时至 40 分钟，避免挂起白烧额度；安全探测 Xcode 版本，避免镜像小版本升级后路径失效；
+# - macOS 启用 tauri build --verbose，避免链接/打包阶段长时间无日志输出像卡死。
 #
 # 需要在仓库 Settings → Secrets and variables → Actions 里配置：
 #   Variables（必需）：AIRHAND_SERVER     中转服务器地址，如 relay.example.com:4433
 #                      AIRHAND_SERVER_FP  服务器证书的 SHA-256 指纹（64 位十六进制）
-#   Secrets（可选，Android 发布签名；不配置时用一次性的调试密钥签名，装不上覆盖旧版本）：
-#                      ANDROID_KEYSTORE_BASE64    keystore 文件的 base64（base64 -w0 release.jks）
-#                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
-#                      ANDROID_KEY_ALIAS          密钥别名
-#                      ANDROID_KEY_PASSWORD       密钥密码（和 keystore 密码相同可以不填）
-#
-# 发布的文件（V = 版本号，如 0.4.0-rc.1）：
-#   Airhand_V_windows-x64-setup.exe      Windows 安装包（NSIS）
-#   Airhand_V_linux-x64.deb              Linux x64
-#   Airhand_V_linux-arm64.deb            Linux arm64
-#   Airhand_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
-#   airhand-server_V_linux-x64.tar.gz    中转服务器
-#   airhand-server_V_linux-arm64.tar.gz
-#   airhand-server_V_windows-x64.zip
-#   SHA256SUMS.txt
+#   Secrets（可选，Android 发布签名；不配置时用一次性调试密钥签名）：
+#                      ANDROID_KEYSTORE_BASE64
+#                      ANDROID_KEYSTORE_PASSWORD
+#                      ANDROID_KEY_ALIAS
+#                      ANDROID_KEY_PASSWORD
 name: Release
 
 on:
@@ -36,6 +28,37 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "可选构建版本号（留空则读取 tauri.conf.json 中的版本）"
+        required: false
+        default: ""
+        type: string
+      build_windows:
+        description: "编译 Windows x64 客户端"
+        default: true
+        type: boolean
+      build_linux:
+        description: "编译 Linux (x64 / arm64) 客户端"
+        default: true
+        type: boolean
+      build_macos:
+        description: "编译 macOS (arm64 / x64) 客户端"
+        default: true
+        type: boolean
+      build_android:
+        description: "编译 Android APK"
+        default: true
+        type: boolean
+      build_ios:
+        description: "编译 iOS IPA (unsigned)"
+        default: true
+        type: boolean
+      build_server:
+        description: "编译中转服务器 (Linux / Windows)"
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -47,9 +70,11 @@ concurrency:
 env:
   AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
-  # 自动更新从这个仓库的 Releases 取新版本（见文件开头）
+  # 自动更新从当前仓库的 Releases 检查新版本
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
   CARGO_TERM_COLOR: always
+  # 优先选择的 Xcode 版本（不存在时自动回退到 runner 默认 Xcode）
+  XCODE_VERSION: "27.2"
 
 defaults:
   run:
@@ -63,27 +88,57 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      publish: ${{ steps.meta.outputs.publish }}
+      run_windows: ${{ steps.meta.outputs.run_windows }}
+      run_linux: ${{ steps.meta.outputs.run_linux }}
+      run_macos: ${{ steps.meta.outputs.run_macos }}
+      run_android: ${{ steps.meta.outputs.run_android }}
+      run_ios: ${{ steps.meta.outputs.run_ios }}
+      run_server: ${{ steps.meta.outputs.run_server }}
     steps:
       - uses: actions/checkout@v6
 
-      - name: Parse tag, check variables
+      - name: Parse tag or dispatch inputs, check variables
         id: meta
         run: |
-          tag="$GITHUB_REF_NAME"
-          # 只认 rc：Android 的 versionCode 按这个规则算（android/app/build.gradle.kts）
-          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
-            echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.4.0, v0.4.0-rc.1)"
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag="$GITHUB_REF_NAME"
+            if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
+              echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.4.1, v0.4.1-rc.1)"
+              exit 1
+            fi
+            version="${tag#v}"
+            base="${BASH_REMATCH[1]}"
+            if [ -n "${BASH_REMATCH[2]}" ]; then prerelease=true; else prerelease=false; fi
+            publish=true
+            run_windows=true
+            run_linux=true
+            run_macos=true
+            run_android=true
+            run_ios=true
+            run_server=true
+          else
+            input_ver="${{ inputs.version }}"
+            if [ -n "$input_ver" ]; then
+              version="${input_ver#v}"
+            else
+              version="$(node -p 'require("./client/src-tauri/tauri.conf.json").version')"
+            fi
+            base="${version%%-*}"
+            prerelease=true
+            publish=false
+            run_windows="${{ inputs.build_windows }}"
+            run_linux="${{ inputs.build_linux }}"
+            run_macos="${{ inputs.build_macos }}"
+            run_android="${{ inputs.build_android }}"
+            run_ios="${{ inputs.build_ios }}"
+            run_server="${{ inputs.build_server }}"
           fi
-          version="${tag#v}"
-          base="${BASH_REMATCH[1]}"
-          if [ -n "${BASH_REMATCH[2]}" ]; then prerelease=true; else prerelease=false; fi
 
           if [ -z "$AIRHAND_SERVER" ]; then
             echo "::error::Repository variable AIRHAND_SERVER is not set (Settings → Secrets and variables → Actions → Variables)"
             exit 1
           fi
-          # 与客户端编译时的检查相同：64 位十六进制，允许 ':' 和空白
           fp_digits="$(printf '%s' "$AIRHAND_SERVER_FP" | tr -d ' :\t\r\n')"
           if [[ ! "$fp_digits" =~ ^[0-9A-Fa-f]{64}$ ]]; then
             echo "::error::Repository variable AIRHAND_SERVER_FP must be the server certificate's SHA-256 fingerprint (64 hex digits)"
@@ -92,14 +147,25 @@ jobs:
 
           src="$(node -p 'require("./client/src-tauri/tauri.conf.json").version')"
           if [ "$src" != "$version" ] && [ "$src" != "$base" ]; then
-            echo "::warning::The source still says version $src; this release is built as $version (taken from the tag)"
+            echo "::warning::The source still says version $src; this build uses version $version"
           fi
 
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           {
-            echo "### Airhand $version"
-            echo "- Pre-release: $prerelease"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "publish=$publish"
+            echo "run_windows=$run_windows"
+            echo "run_linux=$run_linux"
+            echo "run_macos=$run_macos"
+            echo "run_android=$run_android"
+            echo "run_ios=$run_ios"
+            echo "run_server=$run_server"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Build $version"
+            echo "- Event: \`$GITHUB_EVENT_NAME\` (Publish Release: \`$publish\`)"
+            echo "- Pre-release: \`$prerelease\`"
             echo "- Server: \`$AIRHAND_SERVER\`"
             echo "- Updates from: \`$AIRHAND_UPDATE_REPO\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -109,8 +175,9 @@ jobs:
   windows:
     name: Windows x64
     needs: prepare
+    if: needs.prepare.outputs.run_windows == 'true'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -124,7 +191,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # OpenH264 的 x86 汇编优化（软件编码回退时用）；装不上只是少了汇编，不影响构建
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri -> target
+          key: windows-x64
+
       - name: Install NASM
         run: |
           if choco install nasm -y --no-progress; then
@@ -157,6 +228,7 @@ jobs:
   linux:
     name: Linux ${{ matrix.arch }}
     needs: prepare
+    if: needs.prepare.outputs.run_linux == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -166,10 +238,8 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # 在 Debian 12 里编译（glibc 2.36、PipeWire 0.3.65）：装得上 Debian 12+、Ubuntu 24.04+。
-    # Ubuntu 22.04 的 PipeWire 是 0.3.48，低于要求的 0.3.49，本来就不支持
     container: debian:bookworm
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       DEBIAN_FRONTEND: noninteractive
@@ -192,6 +262,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri -> target
+          key: linux-${{ matrix.arch }}
+
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
@@ -213,13 +288,81 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  macos:
+    name: macOS ${{ matrix.arch }}
+    needs: prepare
+    if: needs.prepare.outputs.run_macos == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    runs-on: xcode-27
+    # 缩短超时，防止 hdiutil 或链接阶段异常挂起白烧 macOS Runner 额度
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Select Xcode
+        run: |
+          if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          else
+            echo "::warning::/Applications/Xcode_${XCODE_VERSION}.app not found; using runner default Xcode"
+            ls -d /Applications/Xcode*.app || true
+          fi
+          xcodebuild -version
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri -> target
+          key: macos-${{ matrix.arch }}
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # 启用 --verbose 避免 LTO/DMG 阶段长时间无日志输出像卡死
+      - name: Build
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build --target ${{ matrix.target }} --verbose
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-${{ matrix.arch }}.dmg"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
   # ───────────── 手机 ─────────────
 
   android:
     name: Android
     needs: prepare
+    if: needs.prepare.outputs.run_android == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 50
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -234,8 +377,16 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/native -> target
+          key: android-ndk
+
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
 
       - name: Install Android SDK packages
         run: |
@@ -264,8 +415,6 @@ jobs:
           AIRHAND_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           AIRHAND_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           AIRHAND_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        # Kotlin 在 Gradle 进程里编译：不另开 Kotlin 守护进程（CI 只构建一次，用不上），也就没有它启动时的误报
-        # “e: The daemon has terminated unexpectedly ... Kotlin compile daemon is ready”
         run: ./gradlew assembleRelease -Pkotlin.compiler.execution.strategy=in-process
 
       - name: Collect
@@ -281,11 +430,68 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  ios:
+    name: iOS
+    needs: prepare
+    if: needs.prepare.outputs.run_ios == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Select Xcode
+        run: |
+          if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          else
+            echo "::warning::/Applications/Xcode_${XCODE_VERSION}.app not found; using runner default Xcode"
+            ls -d /Applications/Xcode*.app || true
+          fi
+          xcodebuild -version
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ios/native -> target
+          key: ios-arm64
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # 注：ios/scripts/build-ipa.sh 原版会用 grep 过滤 xcodebuild 输出，
+      # 建议同步把 build-ipa.sh 第 54 行在 CI=true 时放开日志以便观察实时进度
+      - name: Build
+        run: ios/scripts/build-ipa.sh
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp ios/build/Airhand.ipa "dist/Airhand_${VERSION}_ios-unsigned.ipa"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          path: dist/*
+          if-no-files-found: error
+
   # ───────────── 中转服务器 ─────────────
 
   server-linux:
     name: Server linux-${{ matrix.arch }}
     needs: prepare
+    if: needs.prepare.outputs.run_server == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -295,9 +501,8 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # 在 Ubuntu 20.04 里编译（glibc 2.31）：能在 Ubuntu 20.04+、Debian 11+、RHEL 9+ 上运行
     container: ubuntu:20.04
-    timeout-minutes: 45
+    timeout-minutes: 40
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       DEBIAN_FRONTEND: noninteractive
@@ -310,6 +515,10 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server-linux-${{ matrix.arch }}
 
       - name: Build
         run: cargo build --release -p airhand-server
@@ -331,16 +540,20 @@ jobs:
   server-windows:
     name: Server windows-x64
     needs: prepare
+    if: needs.prepare.outputs.run_server == 'true'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      # 静态链接 C 运行时：没装 VC++ 运行库的 Windows Server 上也能直接运行
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server-windows-x64
 
       - name: Build
         run: cargo build --release -p airhand-server
@@ -359,11 +572,13 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # ───────────── 发布 ─────────────
+  # ───────────── 发布（允许单平台失败，不连坐已成功产物） ─────────────
 
   release:
     name: Publish
-    needs: [prepare, windows, linux, android, server-linux, server-windows]
+    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows]
+    # 只要是 tag 触发、prepare 成功且未手动取消，即使某个平台失败/超时也照常发布其余成功产物
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -380,39 +595,65 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Checksums
-        working-directory: dist
+      - name: Verify artifacts and compute checksums
         run: |
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          if [ ! -d dist ] || [ -z "$(ls -A dist 2>/dev/null)" ]; then
+            echo "::error::No build artifacts were produced by any platform job"
+            exit 1
+          fi
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Release notes
         run: |
           v="$VERSION"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
-          link() { echo "[$1]($url/$1)"; }
-          cat > notes.md <<EOF
-          ## Downloads
-
-          | Platform | File |
-          |---|---|
-          | Windows 10 / 11 (x64) | $(link "Airhand_${v}_windows-x64-setup.exe") |
-          | Linux x64 (Debian 12+ / Ubuntu 24.04+) | $(link "Airhand_${v}_linux-x64.deb") |
-          | Linux arm64 (Debian 12+ / Ubuntu 24.04+) | $(link "Airhand_${v}_linux-arm64.deb") |
-          | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Airhand_${v}_android.apk") |
-          | Relay server, Linux x64 | $(link "airhand-server_${v}_linux-x64.tar.gz") |
-          | Relay server, Linux arm64 | $(link "airhand-server_${v}_linux-arm64.tar.gz") |
-          | Relay server, Windows x64 | $(link "airhand-server_${v}_windows-x64.zip") |
-
-          - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
-          - **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\` (pulls in the tray, audio and GStreamer dependencies)
-          - **Relay server**: keeps its certificate and database in \`data/\` next to the program; see [Deployment](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#relay-server). The Linux builds need glibc 2.31+
-          - Checksums: $(link SHA256SUMS.txt)
-
-          EOF
+          row() {
+            local label="$1"
+            local file="$2"
+            if [ -f "dist/$file" ]; then
+              echo "| $label | [$file]($url/$file) |"
+            else
+              echo "| $label | *(build failed or skipped)* |"
+            fi
+          }
+          {
+            echo "## Downloads"
+            echo ""
+            echo "| Platform | File |"
+            echo "|---|---|"
+            row "Windows 10 / 11 (x64)" "Airhand_${v}_windows-x64-setup.exe"
+            row "macOS 13+ (Apple silicon)" "Airhand_${v}_macos-arm64.dmg"
+            row "macOS 13+ (Intel)" "Airhand_${v}_macos-x64.dmg"
+            row "Linux x64 (Debian 12+ / Ubuntu 24.04+)" "Airhand_${v}_linux-x64.deb"
+            row "Linux arm64 (Debian 12+ / Ubuntu 24.04+)" "Airhand_${v}_linux-arm64.deb"
+            row "Android 7+ (phones, tablets, Android TV / Google TV)" "Airhand_${v}_android.apk"
+            row "iOS / iPadOS 17+ (unsigned)" "Airhand_${v}_ios-unsigned.ipa"
+            row "Relay server, Linux x64" "airhand-server_${v}_linux-x64.tar.gz"
+            row "Relay server, Linux arm64" "airhand-server_${v}_linux-arm64.tar.gz"
+            row "Relay server, Windows x64" "airhand-server_${v}_windows-x64.zip"
+            echo ""
+            echo "- **macOS**: ad-hoc signed, not notarized. After dragging Airhand into Applications, run once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`"
+            echo "- **Android TV / Google TV**: same APK; sideload via \`adb install\`"
+            echo "- **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\`"
+            echo "- **iOS**: unsigned IPA; re-sign with Sideloadly, AltStore, or your own certificate before installing"
+            echo "- **Relay server**: keeps its certificate and database in \`data/\` next to the binary; Linux builds need glibc 2.31+"
+            echo "- Checksums: [SHA256SUMS.txt]($url/SHA256SUMS.txt)"
+          } > notes.md
           cat notes.md
 
-      # 先建草稿、传完文件再公开，订阅者不会看到缺文件的 Release；重新运行时覆盖已有的文件
+      - name: Job status summary
+        run: |
+          {
+            echo "### Build Matrix Results"
+            echo "- Windows: \`${{ needs.windows.result }}\`"
+            echo "- Linux: \`${{ needs.linux.result }}\`"
+            echo "- macOS: \`${{ needs.macos.result }}\`"
+            echo "- Android: \`${{ needs.android.result }}\`"
+            echo "- iOS: \`${{ needs.ios.result }}\`"
+            echo "- Server Linux: \`${{ needs.server-linux.result }}\`"
+            echo "- Server Windows: \`${{ needs.server-windows.result }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Publish
         run: |
           if ! gh release view "$TAG" > /dev/null 2>&1; then
