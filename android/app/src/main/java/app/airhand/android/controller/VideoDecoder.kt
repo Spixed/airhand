@@ -86,6 +86,11 @@ class VideoDecoder(
         handler.post {
             if (surface === s) return@post
             surface = s
+            if (s != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    s.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                }
+            }
             pending.forEach { it.ack() }
             pending.clear()
             releaseCodec()
@@ -235,6 +240,10 @@ class VideoDecoder(
         val lowLatency = basic().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+                setInteger(MediaFormat.KEY_FRAME_RATE, 120)
+            }
             // 各家芯片自己的低延迟开关（不认识的键会被忽略），与 Moonlight 相同
             setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
             setInteger("vendor.qti-ext-dec-picture-order.enable", 1)

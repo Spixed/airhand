@@ -128,10 +128,10 @@ struct GameEditor: View {
     private func guideLines(_ size: CGSize) -> some View {
         ZStack {
             if let x = guides.x {
-                Rectangle().fill(Theme.c3).frame(width: 1, height: size.height).position(x: x, y: size.height / 2)
+                Rectangle().fill(Theme.accent).frame(width: 1, height: size.height).position(x: x, y: size.height / 2)
             }
             if let y = guides.y {
-                Rectangle().fill(Theme.c3).frame(width: size.width, height: 1).position(x: size.width / 2, y: y)
+                Rectangle().fill(Theme.accent).frame(width: size.width, height: 1).position(x: size.width / 2, y: y)
             }
         }
         .allowsHitTesting(false)
@@ -142,7 +142,7 @@ struct GameEditor: View {
         let d = item.size
         return ZStack {
             Circle().fill(item.kind == .stick ? Color.white.opacity(0.10) : Color.black.opacity(0.55))
-            Circle().stroke(isSel ? Theme.c3 : Color.white.opacity(0.45), lineWidth: isSel ? 3 : 1.5)
+            Circle().stroke(isSel ? Theme.accent : Color.white.opacity(0.45), lineWidth: isSel ? 3 : 1.5)
             if item.kind == .stick {
                 Circle().fill(Color.white.opacity(0.7)).frame(width: d * 0.4, height: d * 0.4)
             }
@@ -219,7 +219,7 @@ struct GameEditor: View {
             }
             .font(.subheadline.weight(.bold)).foregroundStyle(.white)
             .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Theme.gradient, in: Capsule())
+            .background(Theme.accent, in: Capsule())
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(.ultraThinMaterial, in: Capsule())
@@ -439,7 +439,7 @@ struct KeyPicker: View {
                 Text(GameItem.keyLabel(k, os: os)).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                     .lineLimit(1).minimumScaleFactor(0.6)
                     .frame(maxWidth: .infinity, minHeight: 42)
-                    .background(i != nil ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(i != nil ? Theme.accent : Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke))
                 if let i {
                     Text("\(i + 1)").font(.caption2.weight(.bold)).foregroundStyle(Theme.bg).frame(width: 16, height: 16)

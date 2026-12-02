@@ -31,8 +31,8 @@ enum L {
         "setup_server_title": "先设置服务器", "setup_server_body": "Airhand 通过你自己部署的中转服务器连接设备。在“设置”里填上服务器地址就能开始使用。",
         "go_settings": "去设置",
         // 配对
-        "pairing_title": "输入配对码", "pairing_hint": "对方显示的 6 位配对码（电脑在 Airhand 托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台设备，下次不用再输",
-        "pairing_label": "配对码", "session_safety": "安全码 %@",
+        "pairing_title": "输入验证密码", "pairing_hint": "输入对方显示的 8 位临时验证码或对方设置的固定密码。配对之后对方记住这台设备，下次不用再输",
+        "pairing_label": "验证码 / 固定密码", "pairing_placeholder": "Ab23-Cd45", "session_safety": "安全码 %@",
         // 共享本机
         "share_intro_title": "让别人远程查看这台设备", "share_intro_body": "开始共享后，对方在 Airhand 里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台设备的屏幕和声音。只把这两个码告诉信任的人。",
         "share_view_only": "iOS 不允许其他应用操作本机，所以对方只能看、不能操作。",
@@ -93,6 +93,12 @@ enum L {
         "preset_smooth": "流畅", "preset_smooth_desc": "1080p · 60 fps · 8 Mbps",
         "preset_hd": "高清", "preset_hd_desc": "1440p · 60 fps · 16 Mbps",
         "preset_native": "原画", "preset_native_desc": "原始分辨率 · 60 fps · 30 Mbps",
+        "preset_ultra": "极速高刷", "preset_ultra_desc": "原始分辨率 · 120 fps · 40 Mbps",
+        "preset_custom": "自定义",
+        "quality_resolution": "分辨率", "quality_native": "原始", "quality_fps": "帧率",
+        "quality_bitrate": "码率上限", "quality_adaptive": "自适应画质",
+        "theme_title": "界面主题", "theme_light": "浅色", "theme_dark": "深灰", "theme_system": "跟随系统",
+        "shortcuts_edit": "编辑快捷键", "shortcuts_add": "添加快捷键", "shortcuts_reset": "恢复默认", "shortcuts_label_hint": "按钮名称（如 Win+E）",
         "encoder_info": "%@ %d×%d（%@，%@）",
         // 远程画面
         "session_connecting": "正在连接 %@…", "session_waiting_video": "正在等待画面…", "session_reconnecting": "连接中断，正在重连…",
@@ -192,6 +198,8 @@ enum L {
         "problem_pairing_required": "第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页",
         "problem_pairing_failed": "配对码不对，请核对对方显示的配对码",
         "problem_pairing_unavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
+        "problem_remote_assist_disabled": "对方未开启“允许他人远程协助”",
+        "problem_connection_rejected": "对方拒绝了本次连接请求",
         "problem_peer_incompatible_update_app": "与对方设备的版本不兼容：对方较新，请更新这台设备上的 Airhand",
         "problem_peer_incompatible_update_peer": "与对方设备的版本不兼容：对方较旧，请对方更新 Airhand",
         "problem_host_ended": "对方结束了会话", "problem_host_unresponsive": "对方无响应", "problem_kicked": "对方断开了你的连接",
@@ -217,8 +225,8 @@ enum L {
         "last_connected": "Last connected %@", "session_active": "Connecting · tap to return", "session_live_card": "Remote session · tap to return",
         "setup_server_title": "Set up a server first", "setup_server_body": "Airhand connects devices through your own relay server. Enter its address in Settings to get started.",
         "go_settings": "Open Settings",
-        "pairing_title": "Enter the pairing code", "pairing_hint": "The 6-digit pairing code shown on the other device (in the Airhand tray menu on a computer, on the Share page on a phone). It remembers this device afterwards.",
-        "pairing_label": "Pairing code", "session_safety": "Safety code %@",
+        "pairing_title": "Enter verification code", "pairing_hint": "Enter the 8-character temporary code or fixed password shown on the other device. Once paired, it remembers this device.",
+        "pairing_label": "Verification / Fixed Password", "pairing_placeholder": "Ab23-Cd45", "session_safety": "Safety code %@",
         "share_intro_title": "Let someone view this device", "share_intro_body": "Once you start sharing, others can see this device's screen and hear its sound by entering the control code and pairing code (needed only the first time) in Airhand. Only share them with people you trust.",
         "share_view_only": "iOS doesn't let other apps operate this device, so viewers can watch but not control.",
         "share_start": "Start sharing the screen", "share_start_hint": "Then tap “Start Broadcast” in the system sheet",
@@ -275,6 +283,12 @@ enum L {
         "preset_smooth": "Smooth", "preset_smooth_desc": "1080p · 60 fps · 8 Mbps",
         "preset_hd": "HD", "preset_hd_desc": "1440p · 60 fps · 16 Mbps",
         "preset_native": "Native", "preset_native_desc": "Native resolution · 60 fps · 30 Mbps",
+        "preset_ultra": "Ultra 120", "preset_ultra_desc": "Native resolution · 120 fps · 40 Mbps",
+        "preset_custom": "Custom",
+        "quality_resolution": "Resolution", "quality_native": "Native", "quality_fps": "Frame rate",
+        "quality_bitrate": "Bitrate cap", "quality_adaptive": "Adaptive quality",
+        "theme_title": "Theme", "theme_light": "Light", "theme_dark": "Dark", "theme_system": "Follow system",
+        "shortcuts_edit": "Edit shortcuts", "shortcuts_add": "Add shortcut", "shortcuts_reset": "Reset defaults", "shortcuts_label_hint": "Button label (e.g. Win+E)",
         "encoder_info": "%@ %d×%d (%@, %@)",
         "session_connecting": "Connecting to %@…", "session_waiting_video": "Waiting for the picture…", "session_reconnecting": "Connection lost, reconnecting…",
         "session_waiting_host": "%@ is offline", "session_waiting_host_detail": "Connects automatically when it's back online", "session_ended": "Session ended",
@@ -367,6 +381,8 @@ enum L {
         "problem_pairing_required": "First connection to this device: enter its pairing code (in the Airhand tray menu on a computer, on the Share page on a phone)",
         "problem_pairing_failed": "Wrong pairing code — check the code shown on the other device",
         "problem_pairing_unavailable": "Pairing is paused on the remote (too many wrong codes): ask them to get a new pairing code",
+        "problem_remote_assist_disabled": "The other device has disabled remote assistance",
+        "problem_connection_rejected": "The other user rejected this connection request",
         "problem_peer_incompatible_update_app": "Incompatible with the remote: it's newer, please update Airhand here",
         "problem_peer_incompatible_update_peer": "Incompatible with the remote: it's older, ask them to update Airhand",
         "problem_host_ended": "The remote ended the session", "problem_host_unresponsive": "The remote isn't responding", "problem_kicked": "The remote disconnected you",
@@ -396,6 +412,8 @@ enum Messages {
         case "pairingRequired": return L.t("problem_pairing_required")
         case "pairingFailed": return L.t("problem_pairing_failed")
         case "pairingUnavailable": return L.t("problem_pairing_unavailable")
+        case "remoteAssistDisabled": return L.t("problem_remote_assist_disabled")
+        case "connectionRejected": return L.t("problem_connection_rejected")
         case "peerIncompatible":
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
         case "hostEnded": return L.t("problem_host_ended")

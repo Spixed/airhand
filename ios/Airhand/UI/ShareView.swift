@@ -27,12 +27,7 @@ struct ShareView: View {
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
             }
-            .background(
-                ZStack {
-                    Theme.bg
-                    RadialGradient(colors: [Theme.c3.opacity(0.22), .clear], center: .top, startRadius: 0, endRadius: 420)
-                }.ignoresSafeArea()
-            )
+            .background(Theme.bg.ignoresSafeArea())
             .navigationTitle(L.t("tab_share"))
         }
         .onAppear {
@@ -63,8 +58,8 @@ struct ShareView: View {
             Card(padding: 20) {
                 VStack(alignment: .leading, spacing: 14) {
                     ZStack {
-                        Circle().fill(Theme.softGradient).frame(width: 64, height: 64)
-                        Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 28, weight: .semibold)).foregroundStyle(.white)
+                        Circle().fill(Theme.accentSoft).frame(width: 64, height: 64)
+                        Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.accent)
                     }
                     Text(L.t("share_intro_title")).font(.title3.weight(.bold)).foregroundStyle(Theme.text)
                     Text(L.t("share_intro_body")).font(.subheadline).foregroundStyle(Theme.sub)
@@ -126,10 +121,10 @@ struct ShareView: View {
                     if let c = live.code {
                         Text(Code.format(String(c)))
                             .font(.system(size: 46, weight: .heavy, design: .rounded)).monospacedDigit()
-                            .foregroundStyle(Theme.gradient)
+                            .foregroundStyle(Theme.accent)
                             .textSelection(.enabled)
                     } else {
-                        ProgressView().tint(Theme.c3).frame(height: 54)
+                        ProgressView().tint(Theme.accent).frame(height: 54)
                     }
                 }
                 Divider().overlay(Theme.stroke)
@@ -186,7 +181,7 @@ struct ShareView: View {
                                     Text(v.name.isEmpty ? L.t("unknown_device") : v.name).font(.headline).foregroundStyle(Theme.text)
                                     if v.justPaired {
                                         Text(L.t("share_paired_badge")).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(Theme.c2.opacity(0.3), in: Capsule()).foregroundStyle(Theme.c3)
+                                            .background(Theme.accentSoft, in: Capsule()).foregroundStyle(Theme.accent)
                                     }
                                 }
                                 Text("\(v.ip) · \(L.t("session_safety", v.safety))").font(.caption).foregroundStyle(Theme.sub)
@@ -206,7 +201,7 @@ struct BroadcastButton: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.gradient)
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent)
             Label(title, systemImage: "record.circle").font(.headline).foregroundStyle(.white)
             BroadcastPicker().opacity(0.02)
         }

@@ -50,13 +50,7 @@ struct ConnectView: View {
     }
 
     private var background: some View {
-        ZStack(alignment: .top) {
-            Theme.bg.ignoresSafeArea()
-            RadialGradient(colors: [Theme.c1.opacity(0.35), .clear], center: .topLeading, startRadius: 0, endRadius: 420)
-                .ignoresSafeArea()
-            RadialGradient(colors: [Theme.c3.opacity(0.16), .clear], center: .topTrailing, startRadius: 0, endRadius: 360)
-                .ignoresSafeArea()
-        }
+        Theme.bg.ignoresSafeArea()
     }
 
     private var header: some View {
@@ -76,7 +70,7 @@ struct ConnectView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Label(L.t("setup_server_title"), systemImage: "server.rack").font(.headline).foregroundStyle(Theme.text)
                 Text(L.t("setup_server_body")).font(.subheadline).foregroundStyle(Theme.sub)
-                Button(L.t("go_settings")) { app.tab = .settings }.buttonStyle(SecondaryButtonStyle(tint: Theme.c3))
+                Button(L.t("go_settings")) { app.tab = .settings }.buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
             }
         }
     }
@@ -93,7 +87,7 @@ struct ConnectView: View {
                 Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.white)
             }
             .padding(14)
-            .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -220,10 +214,10 @@ struct CodeBoxes: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Theme.cardHi)
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(error ? Theme.bad.opacity(0.8) : (active ? Theme.c2 : Theme.stroke), lineWidth: active || error ? 2 : 1)
+                        .stroke(error ? Theme.bad.opacity(0.8) : (active ? Theme.accent : Theme.stroke), lineWidth: active || error ? 2 : 1)
                     Text(ch).font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Theme.text)
                     if active && ch.isEmpty {
-                        RoundedRectangle(cornerRadius: 1).fill(Theme.c3).frame(width: 2, height: 24)
+                        RoundedRectangle(cornerRadius: 1).fill(Theme.accent).frame(width: 2, height: 24)
                             .modifier(Blink())
                     }
                 }
@@ -289,7 +283,7 @@ struct DeviceRow: View {
                 }
                 Spacer(minLength: 8)
                 if connecting {
-                    ProgressView().tint(Theme.c3)
+                    ProgressView().tint(Theme.accent)
                 } else if waiting {
                     Button(L.t("cancel")) { app.closeSession() }.buttonStyle(SecondaryButtonStyle(tint: Theme.sub))
                 } else {
@@ -304,7 +298,7 @@ struct DeviceRow: View {
     }
 }
 
-/// 输入配对码（对方要求配对、或者对方的身份变了）
+/// 输入 8 位验证码或固定密码（对方要求配对、或者对方的身份变了）
 struct PairingSheet: View {
     let app: AppModel
     let request: AppModel.PairingRequest
@@ -323,20 +317,20 @@ struct PairingSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(request.problem.kind == "pairingRequired" ? Theme.sub : Theme.warn)
                 .fixedSize(horizontal: false, vertical: true)
-            CodeBoxes(digits: code, focused: focused, error: false)
-                .contentShape(Rectangle())
-                .onTapGesture { focused = true }
-                .overlay {
-                    TextField("", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode).focused($focused).opacity(0.01)
-                        .onChange(of: code) { _, v in
-                            let c = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                            if c != v { code = c } else if c.count == 6 { submit() }
-                        }
-                }
+            TextField(L.t("pairing_placeholder"), text: $code)
+                .font(.system(.body, design: .monospaced))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused)
+                .padding(.horizontal, 14)
+                .frame(height: 46)
+                .background(Theme.bgSidebar, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+                .onSubmit { submit() }
             Text(L.t("pairing_hint")).font(.footnote).foregroundStyle(Theme.sub)
             Button(L.t("connect")) { submit() }
-                .buttonStyle(PrimaryButtonStyle(enabled: code.count == 6))
-                .disabled(code.count != 6)
+                .buttonStyle(PrimaryButtonStyle(enabled: Pairing.isValid(code)))
+                .disabled(!Pairing.isValid(code))
             Spacer()
         }
         .padding(24)
@@ -345,8 +339,9 @@ struct PairingSheet: View {
     }
 
     private func submit() {
-        guard code.count == 6 else { return }
+        let normalized = Pairing.normalize(code)
+        guard Pairing.isValid(code) else { return }
         dismiss()
-        app.connect(code: request.code, pairing: code)
+        app.connect(code: request.code, pairing: normalized)
     }
 }

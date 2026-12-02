@@ -40,8 +40,11 @@ import {
   type SystemAction,
   type FileEntry,
   type FileError,
+  type SessionMode,
+  type SessionPermissions,
 } from "./api";
 import { download as downloadFiles, LocalFiles } from "./files";
+import { normalizePairingInput } from "./invite";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
@@ -179,6 +182,10 @@ export class RemoteSession {
   download: { done: number; total: number } | null = null;
   /** 音画同步统计（约每秒更新） */
   syncStats: AvSyncStats = { skewMs: null, videoDelayMs: 0, extraMs: 0 };
+  /** 当前会话模式（control / watch） */
+  mode: SessionMode = "control";
+  /** 宿主机下发的当前会话权限 */
+  permissions: SessionPermissions | null = null;
   retries = 0;
   /** 这个标签里连上过：之后重连凭证作废了（对方断开过所有控制端）就不再自动重连，见 connect */
   private connectedOnce = false;
@@ -292,10 +299,12 @@ export class RemoteSession {
     settings: QualitySettings,
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
     pairing?: string | null,
+    mode: SessionMode = "control",
   ) {
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
     this.settings = settings;
+    this.mode = mode;
     if (saved) {
       this.resume = saved.resume;
       this.hostName = saved.name;
@@ -327,7 +336,7 @@ export class RemoteSession {
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
     this.swapCtrlCommand = saved?.swapCtrlCommand ?? false;
     // 这台电脑上次用的鼠标模式（不算换：不用告诉谁）。之后用户换了（菜单、快捷键）：告诉对方画不画光标、记下来
-    this.input.setMode(saved?.mouse ?? "auto", false);
+    this.input.setMode(saved?.mouse ?? store.get().defaultMouseMode ?? "auto", false);
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
     this.audio.onUnsupported = () => {
       this.notice = { kind: "noOpus" };
@@ -436,6 +445,7 @@ export class RemoteSession {
           audio,
           view,
           privacy: this.privacyWanted,
+          mode: this.mode,
         },
         this.view,
         onEvent,
@@ -584,8 +594,12 @@ export class RemoteSession {
    * 身份变了不能不验证就换成新的：hostKeyChanged 服务器也伪造得出来（见 airhand_proto::handshake 的"身份"）
    */
   pairWith(pairing: string) {
-    this.pairing = pairing.replace(/\D/g, "");
+    this.pairing = normalizePairingInput(pairing);
     this.reconnect();
+  }
+
+  requestControlUpgrade() {
+    if (this.sid !== null) this.command({ cmd: "requestControlUpgrade", sid: this.sid });
   }
 
   /** 手动重连（关闭状态下） */
@@ -682,6 +696,10 @@ export class RemoteSession {
         break;
       case "fileError":
         this.notice = { kind: "fileError", name: ev.name, error: ev.error };
+        break;
+      case "permissions":
+        this.permissions = ev.permissions;
+        this.mode = ev.permissions.control ? "control" : "watch";
         break;
       case "notice": {
         const n = ev.notice;

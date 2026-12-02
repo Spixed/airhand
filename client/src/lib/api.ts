@@ -239,8 +239,91 @@ export interface SavedDevice {
   mouse?: MouseMode | null;
   /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
+  /** 是否星标收藏 */
+  starred?: boolean;
+  /** 自定义分组名 */
+  group?: string | null;
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
+}
+
+export type SessionMode = "control" | "watch";
+export type AuthMode = "temporaryOnly" | "fixedOnly" | "both";
+export type RefreshPolicy = "afterSession" | "hourly" | "daily";
+export type SessionDecision = "allowWatch" | "allowControl" | "reject";
+
+export interface SessionPermissions {
+  watch: boolean;
+  control: boolean;
+  files: boolean;
+  terminal: boolean;
+  clipboard: boolean;
+  privacy: boolean;
+  adminUac: boolean;
+}
+
+export interface FixedCodeStatus {
+  configured: boolean;
+  expiresAt: number | null;
+  remainingDays: number | null;
+  expired: boolean;
+  permanent: boolean;
+}
+
+export interface ControllerInfo {
+  sessionId: number;
+  peer: { name: string; ip?: string };
+  safety: string;
+  key: string | null;
+  mode: SessionMode;
+  permissions: SessionPermissions;
+  pendingApproval: boolean;
+  upgradeRequested: boolean;
+}
+
+export interface PairedDevice {
+  key: string;
+  name: string;
+  since: number;
+  note: string;
+  lastConnected: number;
+  starred: boolean;
+  permissions: SessionPermissions;
+}
+
+export interface HostStateSnapshot {
+  allowRemoteAssist: boolean;
+  requireLocalConfirm: boolean;
+  controlCode: number | null;
+  formattedControlCode: string | null;
+  tempPairingCode: string | null;
+  formattedTempPairingCode: string | null;
+  pairingLocked: boolean;
+  authMode: AuthMode;
+  refreshPolicy: RefreshPolicy;
+  fixedCode: FixedCodeStatus;
+  serverState: ServerState;
+  controllers: ControllerInfo[];
+  pairedDevices: PairedDevice[];
+}
+
+export interface GeneralSettingsSnapshot {
+  autostart: boolean;
+  lockOnEnd: boolean;
+  preventSleep: boolean | null;
+  clipboardSync: boolean;
+  privacyMode: boolean;
+  lockOnCircuitBreak: boolean;
+  language: Lang | null;
+}
+
+export interface GeneralSettingsPatch {
+  autostart?: boolean;
+  lockOnEnd?: boolean;
+  preventSleep?: boolean;
+  clipboardSync?: boolean;
+  lockOnCircuitBreak?: boolean;
+  language?: Lang;
 }
 
 /**
@@ -280,6 +363,8 @@ export interface ConnectOptions {
   view?: StreamView[];
   /** 开始时要不要防窥模式：重连时带上现在的开关，对方的屏幕不会在重连的间隙里露出来；不带是不要 */
   privacy?: boolean;
+  /** 请求接入模式（控制 / 仅观摩），默认为控制 */
+  mode?: SessionMode;
 }
 
 /**
@@ -386,6 +471,7 @@ export type SessionEvent =
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
   | { type: "fileError"; name: string; error: FileError }
+  | { type: "permissions"; permissions: SessionPermissions }
   | { type: "closed"; reason: Problem; retry: boolean };
 
 export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
@@ -432,6 +518,8 @@ export type Command =
   | { cmd: "clipboardCleared"; sid: number }
   /** 收到了第 seq 帧画面（累积确认；控制台的 Worker 收到画面时自己发，走二进制，见 ack.ts） */
   | { cmd: "ack"; sid: number; seq: number; stream?: number }
+  /** 观摩端请求升级为控制权限 */
+  | { cmd: "requestControlUpgrade"; sid: number }
   | { cmd: "disconnect"; sid: number };
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
@@ -517,6 +605,34 @@ export interface Backend {
   readonly updates?: Updates;
   /** 改中转服务器的设置（只有桌面版） */
   readonly serverSettings?: ServerSettings;
+
+  // Phase 1A 本机被控与设备管理接口（桌面版实现；网页版安全降级为空状态）
+  hostState(): Promise<HostStateSnapshot | null>;
+  onHostStateChanged(cb: (state: HostStateSnapshot) => void): () => void;
+  hostSetAllowRemoteAssist(on: boolean): Promise<void>;
+  hostSetRequireLocalConfirm(on: boolean): Promise<void>;
+  hostSetAuthMode(mode: AuthMode): Promise<void>;
+  hostSetRefreshPolicy(policy: RefreshPolicy): Promise<void>;
+  hostRefreshPairingCode(): Promise<void>;
+  hostSetFixedCode(code: string | null, allowPermanent: boolean | null): Promise<void>;
+  hostPairedList(): Promise<PairedDevice[]>;
+  hostPairedUpdate(
+    key: string,
+    patch: { note?: string | null; starred?: boolean | null; permissions?: SessionPermissions | null },
+  ): Promise<void>;
+  hostPairedRevoke(key: string): Promise<void>;
+  hostForgetPaired(): Promise<void>;
+  hostSessionGrantPermissions(sessionId: number, permissions: SessionPermissions): Promise<void>;
+  hostSessionDowngradeWatch(sessionId: number): Promise<void>;
+  hostSessionDecision(sessionId: number, decision: SessionDecision): Promise<void>;
+  hostSessionDisconnect(sessionId: number): Promise<void>;
+  recentDevicesList(): Promise<SavedDevice[]>;
+  recentDeviceStar(code: string, starred: boolean): Promise<SavedDevice[]>;
+  recentDeviceUpdate(code: string, alias: string | null, group: string | null): Promise<SavedDevice[]>;
+  recentDeviceRemove(code: string): Promise<SavedDevice[]>;
+  recentDevicesClear(): Promise<void>;
+  generalSettingsGet(): Promise<GeneralSettingsSnapshot | null>;
+  generalSettingsUpdate(patch: GeneralSettingsPatch): Promise<GeneralSettingsSnapshot | null>;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

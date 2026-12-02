@@ -80,7 +80,7 @@ struct SessionBanner: View {
                         Button(a) {
                             app.toastAction?()
                             app.toast = nil
-                        }.font(.footnote.weight(.bold)).foregroundStyle(Theme.c3)
+                        }.font(.footnote.weight(.bold)).foregroundStyle(Theme.accent)
                     }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
@@ -140,45 +140,52 @@ struct NavKeysBar: View {
     }
 }
 
-/// 软键盘上面的一排特殊键：Esc、Tab、Ctrl、Alt、Shift、Win（Mac 上是 ⌘）、方向键、Home / End、PgUp / PgDn、Del、F1–F12
+/// 软键盘上面的一排特殊键与可编辑快捷键栏
 struct KeyBar: View {
+    @Bindable var app: AppModel
     let state: KeyboardState
     let os: OsKind
     let hide: () -> Void
 
-    private let keys: [String] = ["Escape", "Tab", "MOD:ControlLeft", "MOD:AltLeft", "MOD:ShiftLeft", "MOD:MetaLeft",
-                                  "ArrowLeft", "ArrowUp", "ArrowDown", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Delete"]
-        + (1...12).map { "F\($0)" }
+    @State private var editing = false
+    private let stickyMods = ["ControlLeft", "AltLeft", "ShiftLeft", "MetaLeft"]
 
     var body: some View {
         VStack(spacing: 0) {
             if !state.composing.isEmpty {
                 Text(state.composing).font(.callout).foregroundStyle(.white)
                     .padding(.horizontal, 12).padding(.vertical, 4)
-                    .background(Theme.c2.opacity(0.5), in: Capsule())
+                    .background(Theme.accent.opacity(0.65), in: Capsule())
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.bottom, 4)
             }
             HStack(spacing: 0) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(keys, id: \.self) { k in
-                            if k.hasPrefix("MOD:") {
-                                let m = String(k.dropFirst(4))
-                                let st = state.state(m)
-                                keyButton(KeyMap.label(m, os: os), highlight: st) {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    state.toggle(m)
-                                }
-                            } else {
-                                keyButton(KeyMap.label(k, os: os), highlight: .off) {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
-                                    state.press(k)
+                        ForEach(stickyMods, id: \.self) { m in
+                            let st = state.state(m)
+                            keyButton(KeyMap.label(m, os: os), highlight: st) {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                state.toggle(m)
+                            }
+                        }
+                        ForEach(app.settings.shortcuts) { item in
+                            keyButton(item.label, highlight: .off) {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+                                if item.keys.count == 1 {
+                                    state.press(item.keys[0])
+                                } else {
+                                    state.chord(item.keys)
                                 }
                             }
                         }
                     }
                     .padding(.horizontal, 8)
                 }
+                Button { editing = true } label: {
+                    Image(systemName: "pencil").font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white).frame(width: 40, height: 40)
+                }
+                .accessibilityLabel(L.t("shortcuts_edit"))
                 Button(action: hide) {
                     Image(systemName: "keyboard.chevron.compact.down").font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white).frame(width: 46, height: 40)
@@ -186,24 +193,115 @@ struct KeyBar: View {
                 .accessibilityLabel(L.t("hide_keyboard"))
             }
             .frame(height: 50)
-            .background(.ultraThinMaterial)
+            .background(Color(hex: 0x1A1D21))
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $editing) {
+            ShortcutEditorSheet(shortcuts: $app.settings.shortcuts)
+        }
     }
 
     private func keyButton(_ label: String, highlight: KeyboardState.Sticky, _ f: @escaping () -> Void) -> some View {
         Button(action: f) {
-            Text(label).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                .frame(minWidth: 42, minHeight: 36).padding(.horizontal, 6)
+            Text(label).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                .frame(minWidth: 42, minHeight: 36).padding(.horizontal, 8)
                 .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(highlight == .off ? Color.white.opacity(0.12) : (highlight == .locked ? Theme.c2 : Theme.c2.opacity(0.55)))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(highlight == .off ? Color.white.opacity(0.12) : (highlight == .locked ? Theme.accent : Theme.accent.opacity(0.55)))
                 )
                 .overlay(alignment: .bottom) {
                     if highlight == .locked { Capsule().fill(.white).frame(width: 14, height: 2).padding(.bottom, 3) }
                 }
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct ShortcutEditorSheet: View {
+    @Binding var shortcuts: [ShortcutItem]
+    @Environment(\.dismiss) private var dismiss
+    @State private var ctrl = true
+    @State private var alt = false
+    @State private var shift = false
+    @State private var meta = false
+    @State private var selectedKey = "KeyC"
+    @State private var customLabel = ""
+    private let keyChoices = ["KeyA", "KeyC", "KeyD", "KeyE", "KeyR", "KeyV", "KeyW", "KeyX", "KeyZ", "Tab", "Escape", "Delete", "Enter", "F4", "F5", "F11", "PrintScreen"]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(shortcuts) { item in
+                        HStack {
+                            Text(item.label).foregroundStyle(Theme.text)
+                            Spacer()
+                            Button(role: .destructive) {
+                                shortcuts.removeAll { $0.id == item.id }
+                            } label: {
+                                Image(systemName: "trash").foregroundStyle(Theme.bad)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .onMove { from, to in shortcuts.move(fromOffsets: from, toOffset: to) }
+                    .onDelete { offsets in shortcuts.remove(atOffsets: offsets) }
+                }
+
+                Section(L.t("shortcuts_add")) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(ShortcutItem.presetAddons) { addon in
+                                Button(addon.label) {
+                                    shortcuts.append(ShortcutItem(id: "\(addon.id)_\(UUID().uuidString)", label: addon.label, keys: addon.keys))
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    HStack(spacing: 8) {
+                        Toggle("Ctrl", isOn: $ctrl).toggleStyle(.button)
+                        Toggle("Alt", isOn: $alt).toggleStyle(.button)
+                        Toggle("Shift", isOn: $shift).toggleStyle(.button)
+                        Toggle("Win", isOn: $meta).toggleStyle(.button)
+                    }
+                    Picker("Key", selection: $selectedKey) {
+                        ForEach(keyChoices, id: \.self) { k in
+                            Text(k.replacingOccurrences(of: "Key", with: "")).tag(k)
+                        }
+                    }
+                    TextField(L.t("shortcuts_label_hint"), text: $customLabel)
+                    Button(L.t("shortcuts_add")) {
+                        var keys: [String] = []
+                        var auto: [String] = []
+                        if ctrl { keys.append("ControlLeft"); auto.append("Ctrl") }
+                        if alt { keys.append("AltLeft"); auto.append("Alt") }
+                        if shift { keys.append("ShiftLeft"); auto.append("Shift") }
+                        if meta { keys.append("MetaLeft"); auto.append("Win") }
+                        keys.append(selectedKey)
+                        auto.append(selectedKey.replacingOccurrences(of: "Key", with: ""))
+                        let label = customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                        shortcuts.append(ShortcutItem(id: UUID().uuidString, label: label.isEmpty ? auto.joined(separator: "+") : label, keys: keys))
+                        customLabel = ""
+                    }
+                }
+
+                Section {
+                    Button(L.t("shortcuts_reset")) {
+                        shortcuts = ShortcutItem.defaults
+                    }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle(L.t("shortcuts_edit"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L.t("done")) { dismiss() }
+                }
+            }
+        }
     }
 }
 
@@ -246,7 +344,7 @@ struct GestureTips: View {
                 Section {
                     ForEach(rows, id: \.1) { icon, g, what in
                         HStack(spacing: 14) {
-                            Image(systemName: icon).font(.title3).foregroundStyle(Theme.c3).frame(width: 34)
+                            Image(systemName: icon).font(.title3).foregroundStyle(Theme.accent).frame(width: 34)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(L.t(g)).font(.headline)
                                 Text(L.t(what)).font(.subheadline).foregroundStyle(Theme.sub)

@@ -133,7 +133,7 @@ class RemoteSession(
     @Volatile
     private var privacyWanted = false
     val quality = MutableStateFlow(
-        Preset.of(app.settings.value.preset).quality(
+        app.settings.value.resolvedQuality(
             VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264,
         ),
     )

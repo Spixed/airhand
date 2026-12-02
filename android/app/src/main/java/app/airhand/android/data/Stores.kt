@@ -6,6 +6,11 @@ import android.provider.Settings as SystemSettings
 import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
+import app.airhand.android.core.Codec
+import app.airhand.android.core.Preset
+import app.airhand.android.core.Quality
+import app.airhand.android.core.ShortcutItem
+import app.airhand.android.core.ThemeMode
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,8 +82,14 @@ data class Settings(
     val trustedFp: String = "",
     /** 告诉对方的本机名称，空字符串表示用系统里的设备名称 */
     val deviceName: String = "",
-    /** 默认画质预设 */
+    /** 默认画质预设（向后兼容旧版 preset 字段） */
     val preset: String = "balanced",
+    /** 完整默认画质参数（含自定义分辨率 / FPS / 码率 / 自适应 / 编码） */
+    val customQuality: Quality? = null,
+    /** 三态界面主题 */
+    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    /** 自定义快捷键列表 */
+    val shortcuts: List<ShortcutItem> = ShortcutItem.DEFAULTS,
     val touchMode: TouchMode = TouchMode.AUTO,
     /** 连接后播放对方的声音 */
     val audio: Boolean = true,
@@ -135,6 +146,19 @@ data class Settings(
     fun trustJson(): Any =
         if (trustedFp.isBlank()) JSONObject.NULL else JSONObject().put("server", trustedServer).put("fp", trustedFp)
 
+    /** 解析有效默认画质：优先使用已保存完整参数，否则从旧版 preset + codec 推导 */
+    fun resolvedQuality(fallbackCodec: Codec): Quality {
+        customQuality?.let { return it }
+        return Preset.of(preset).quality(Codec.fromWire(codec) ?: fallbackCodec)
+    }
+
+    /** 更新默认画质并保持 preset/codec 字段同步 */
+    fun withQuality(q: Quality): Settings = copy(
+        customQuality = q,
+        preset = Preset.match(q)?.id ?: "custom",
+        codec = q.codec.wire,
+    )
+
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
         .put("fingerprint", fingerprint)
@@ -142,6 +166,9 @@ data class Settings(
         .put("trustedFp", trustedFp)
         .put("deviceName", deviceName)
         .put("preset", preset)
+        .put("customQuality", customQuality?.toJson() ?: JSONObject.NULL)
+        .put("themeMode", themeMode.id)
+        .put("shortcuts", JSONArray().apply { shortcuts.forEach { put(it.toJson()) } })
         .put("touchMode", touchMode.id)
         .put("audio", audio)
         .put("avSync", avSync)
@@ -183,6 +210,9 @@ data class Settings(
                 trustedFp = o.optString("trustedFp", ""),
                 deviceName = o.optString("deviceName", ""),
                 preset = o.optString("preset", d.preset),
+                customQuality = Quality.parse(o.optJSONObject("customQuality")),
+                themeMode = ThemeMode.of(o.optStringOrNull("themeMode")),
+                shortcuts = ShortcutItem.parseList(o.optJSONArray("shortcuts")),
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),
                 avSync = o.optBoolean("avSync", d.avSync),

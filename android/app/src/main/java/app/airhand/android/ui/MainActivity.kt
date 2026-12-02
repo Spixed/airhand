@@ -71,7 +71,8 @@ class MainActivity : ComponentActivity() {
         intent?.let { tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue) }
         enableEdgeToEdge()
         setContent {
-            AirhandTheme {
+            val st by AirhandApp.instance.settings.flow.collectAsState()
+            AirhandTheme(mode = st.themeMode) {
                 PhoneHome(tab.intValue) { tab.intValue = it }
             }
         }

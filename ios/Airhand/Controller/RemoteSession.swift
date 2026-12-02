@@ -123,7 +123,7 @@ final class RemoteSession {
         audioOn = app.settings.audio
         avSyncOn = app.settings.avSync
         let codec = VideoDecoder.decodable.first { Codec.priority.contains($0) } ?? .h264
-        quality = Preset.of(app.settings.preset).quality(codec)
+        quality = app.settings.resolvedQuality(fallbackCodec: codec)
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
             self?.command { Commands.keyframe($0) }
         }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) })

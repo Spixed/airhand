@@ -56,4 +56,20 @@ class SettingsTest {
         val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
+
+    @Test
+    fun phase1bThemeCustomQualityAndShortcuts() {
+        val def = Settings()
+        assertEquals(app.airhand.android.core.ThemeMode.LIGHT, def.themeMode)
+        assertEquals(app.airhand.android.core.ShortcutItem.DEFAULTS, def.shortcuts)
+        val q = app.airhand.android.core.Preset.ULTRA.quality(app.airhand.android.core.Codec.H265)
+        val updated = def.withQuality(q).copy(
+            themeMode = app.airhand.android.core.ThemeMode.DARK,
+            shortcuts = listOf(app.airhand.android.core.ShortcutItem("esc", "Esc", listOf("Escape"))),
+        )
+        val parsed = Settings.parse(updated.toJson())
+        assertEquals(updated, parsed)
+        assertEquals(120, parsed.resolvedQuality(app.airhand.android.core.Codec.H264).fps)
+        assertEquals(app.airhand.android.core.ThemeMode.DARK, parsed.themeMode)
+    }
 }

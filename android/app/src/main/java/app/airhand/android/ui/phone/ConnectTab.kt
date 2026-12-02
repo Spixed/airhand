@@ -66,6 +66,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
+import app.airhand.android.core.Pairing
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.SavedDevice
@@ -281,15 +282,15 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             initial = "",
             label = stringResource(R.string.pairing_label),
             supporting = Messages.problem(ctx, p),
-            placeholder = "000000",
-            keyboardType = KeyboardType.Number,
-            validate = { if (it.count(Char::isDigit) == 6) null else hint },
+            placeholder = "Ab23-Cd45",
+            keyboardType = KeyboardType.Text,
+            validate = { if (Pairing.isValid(it)) null else hint },
             onDismiss = { askUser = null },
             onSave = {
                 askUser = null
                 error = null
                 errorCode = null
-                app.startSession(c, viewOnly = false, pairing = it.filter(Char::isDigit))
+                app.startSession(c, viewOnly = false, pairing = Pairing.normalize(it))
             },
         )
     }

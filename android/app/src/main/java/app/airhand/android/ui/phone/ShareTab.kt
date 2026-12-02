@@ -161,7 +161,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         Modifier
                             .size(72.dp)
                             .clip(CircleShape)
-                            .background(Brand.gradient),
+                            .background(Brand.accent),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(36.dp))

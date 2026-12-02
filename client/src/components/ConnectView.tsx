@@ -1,422 +1,578 @@
-// 新建连接标签：输入控制码连接；下面是"我的设备"（连接过的电脑，保存在 config.toml 里），点一下就连。
-//
-// 输入的内容放在 store 里（Draft），切到别的标签再回来时还在。
-import { useEffect, useRef, useState } from "react";
-import type { SavedDevice } from "../lib/api";
-import { fmtCode, forgetDevice, openSession, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
-import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
-import { getLang, useT } from "../lib/i18n";
-import { problemText, sessionStateText } from "../lib/messages";
-import { bestCodec } from "../lib/codec";
-import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
-import type { RemoteSession } from "../lib/session";
-import { store, useSession, useStore, type Draft } from "../lib/store";
+import { useCallback, useEffect, useState } from "react";
+import {
+  clearRecentDevices,
+  openSession,
+  removeRecentDevice,
+  starDevice,
+} from "../lib/actions";
+import {
+  api,
+  type AuthMode,
+  type ControllerInfo,
+  type HostStateSnapshot,
+  type RefreshPolicy,
+  type SessionPermissions,
+} from "../lib/api";
+import { deviceTitle, fmtCode } from "../lib/devices";
+import { type MsgKey, useT } from "../lib/i18n";
+import {
+  formatShareInvite,
+  isValidControlCode,
+  normalizeCodeDigits,
+  parseInviteText,
+  type ParsedInvite,
+} from "../lib/invite";
+import { errorText, problemText } from "../lib/messages";
+import { store, useStore } from "../lib/store";
+import { FixedCodeModal } from "./FixedCodeModal";
+import {
+  IconCheck,
+  IconClose,
+  IconCopy,
+  IconEye,
+  IconEyeOff,
+  IconRefresh,
+  IconStar,
+  IconWarn,
+} from "./Icons";
 
-/** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
-const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
-import { IconBolt, IconClose, IconMonitor, IconPencil, IconSearch, IconWarn } from "./Icons";
+function hostSubtitle(host: HostStateSnapshot, t: ReturnType<typeof useT>): string {
+  if (!host.allowRemoteAssist) return t("host.statusOff");
+  const c = host.requireLocalConfirm;
+  switch (host.authMode) {
+    case "temporaryOnly":
+      return t(c ? "host.statusTempConfirm" : "host.statusTemp");
+    case "fixedOnly":
+      return t(c ? "host.statusFixedConfirm" : "host.statusFixed");
+    case "both":
+      return t(c ? "host.statusBothConfirm" : "host.statusBoth");
+  }
+}
 
 export function ConnectView() {
-  const t = useT();
-  const draft = useStore((s) => s.draft);
-  const server = useStore((s) => s.server);
-  const serverProblem = useStore((s) => s.serverProblem);
-  const decoders = useStore((s) => s.decoders);
-  const devices = useStore((s) => s.devices);
-  const inputs = useRef<(HTMLInputElement | null)[]>([]);
-
-  // 新建连接标签总是有的时候才显示这一页；万一没有（例如状态不一致），补一个
-  useEffect(() => {
-    if (!draft) store.newTab();
-  }, [draft]);
-
-  const busy = draft?.busy ?? false;
-  const error = draft?.error ?? null;
-
-  // 打开这一页时光标放在第一个空格里；连接失败后放在最后一格，方便改
-  useEffect(() => {
-    const digits = store.get().draft?.digits ?? [];
-    const i = digits.findIndex((d) => !d);
-    inputs.current[i < 0 ? 5 : i]?.focus();
-  }, []);
-  useEffect(() => {
-    // 要配对码时光标留在配对码里
-    if (!busy && error && !PAIRING_PROBLEMS.has(error.kind)) inputs.current[5]?.focus();
-  }, [busy, error]);
-
-  if (!draft) return null;
-  const { digits, preset, pairing } = draft;
-  // 还不知道对方支持什么：先按本机能解码的选，连上后会按双方都支持的重新选（见 RemoteSession.fitCodec）
-  const codec = bestCodec(decoders);
-  const code = digits.join("");
-  const ready = /^\d{6}$/.test(code) && code[0] !== "0";
-  const online = server.state === "connected";
-  // 输入的是我的设备里的：告诉用户是哪台
-  const known = ready ? devices.find((d) => d.code === code) : undefined;
-
-  // 对方要配对码（或者已经粘贴 / 输入了配对码）：显示配对码一栏
-  const pairingProblem = error && PAIRING_PROBLEMS.has(error.kind);
-  const showPairing = pairingProblem || pairing.length > 0;
-  const pairingReady = /^\d{6}$/.test(pairing);
-
-  const setFrom = (start: number, text: string) => {
-    const only = text.replace(/\D/g, "");
-    if (!only) return;
-    const next = [...digits];
-    let i = start;
-    let used = 0;
-    for (const ch of only) {
-      if (i > 5) break;
-      next[i++] = ch;
-      used++;
-    }
-    // 一次粘贴了控制码和配对码（12 位）：后面 6 位是配对码
-    const rest = only.slice(used);
-    const patch: Partial<Draft> = { digits: next, error: null };
-    if (start === 0 && rest.length === 6) patch.pairing = rest;
-    store.patchDraft(patch);
-    inputs.current[Math.min(i, 5)]?.focus();
-  };
-
-  const connect = () => {
-    if (!ready || busy || !online) return;
-    void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null });
-  };
-
-  /** 我的设备：用上次的画质连（没记下画质的用默认预设） */
-  const openDevice = (d: SavedDevice) => void openSession(d.code, d.quality ?? presetSettings(preset, codec));
-
+  const hostState = useStore((s) => s.hostState);
   return (
-    <div className="newtab">
-      <div className="nt-wrap">
-        <section className="nt-card">
-          <div className="nt-head">
-            <div className="hero-icon">
-              <IconMonitor size={26} />
-            </div>
-            <h1>{t("connect.title")}</h1>
-            <p className="muted">{t("connect.hint")}</p>
-          </div>
-
-          <div className="nt-field">
-            <div className="nt-label">
-              <span>
-                {t("connect.code")}
-                {known && <span className="nt-known">{t("devices.known", { name: deviceTitle(known) })}</span>}
-              </span>
-              {code.length > 0 && !busy && (
-                <button className="text-btn" onClick={() => (resetDraft(), inputs.current[0]?.focus())}>
-                  {t("connect.clear")}
-                </button>
-              )}
-            </div>
-            <div
-              className={`code-inputs ${error ? "invalid" : ""}`}
-              onPaste={(e) => (e.preventDefault(), setFrom(0, e.clipboardData.getData("text")))}
-            >
-              {digits.map((d, i) => (
-                <input
-                  key={i}
-                  ref={(el) => {
-                    inputs.current[i] = el;
-                  }}
-                  className={`code-box ${d ? "filled" : ""} ${i === 3 ? "gap" : ""}`}
-                  value={d}
-                  inputMode="numeric"
-                  autoComplete="off"
-                  maxLength={1}
-                  disabled={busy}
-                  aria-label={`${t("connect.code")} ${i + 1}`}
-                  onFocus={(e) => e.target.select()}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (v.length > 1) return setFrom(i, v);
-                    if (/^\d$/.test(v)) setFrom(i, v);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Backspace") {
-                      e.preventDefault();
-                      const next = [...digits];
-                      if (next[i]) next[i] = "";
-                      else if (i > 0) {
-                        next[i - 1] = "";
-                        inputs.current[i - 1]?.focus();
-                      }
-                      store.patchDraft({ digits: next, error: null });
-                    } else if (e.key === "Delete") {
-                      e.preventDefault();
-                      const next = [...digits];
-                      next[i] = "";
-                      store.patchDraft({ digits: next, error: null });
-                    } else if (e.key === "ArrowLeft" && i > 0) inputs.current[i - 1]?.focus();
-                    else if (e.key === "ArrowRight" && i < 5) inputs.current[i + 1]?.focus();
-                    else if (e.key === "Home") inputs.current[0]?.focus();
-                    else if (e.key === "End") inputs.current[5]?.focus();
-                    else if (e.key === "Enter") connect();
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-
-          {showPairing && (
-            <div className="nt-field">
-              <div className="nt-label">
-                <span>{t("connect.pairing")}</span>
-              </div>
-              <input
-                className={`pairing-input ${pairingProblem && !pairingReady ? "invalid" : ""}`}
-                value={pairing}
-                inputMode="numeric"
-                autoComplete="off"
-                maxLength={7}
-                placeholder="000 000"
-                disabled={busy}
-                aria-label={t("connect.pairing")}
-                autoFocus={!!pairingProblem}
-                onChange={(e) => store.patchDraft({ pairing: e.target.value.replace(/\D/g, "").slice(0, 6) })}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") connect();
-                }}
-              />
-              <div className="preset-desc muted small">{t("connect.pairingHint")}</div>
-            </div>
-          )}
-
-          <div className="nt-field">
-            <div className="nt-label">
-              <span>{t("connect.quality")}</span>
-            </div>
-            <div className="segmented presets">
-              {PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  className={preset === p.id ? "active" : ""}
-                  title={presetDesc(p.id)}
-                  onClick={() => store.patchDraft({ preset: p.id })}
-                  disabled={busy}
-                >
-                  {presetName(p.id)}
-                </button>
-              ))}
-            </div>
-            <div className="preset-desc muted small">
-              {presetDesc(preset)} · {t("connect.prefer", { codec: CODEC_LABEL[codec] })}
-            </div>
-          </div>
-
-          {error && (
-            <div className="error-box" role="alert">
-              <IconWarn size={15} />
-              <span>{problemText(error)}</span>
-            </div>
-          )}
-          {/* 连不上服务器：说明为什么连接按钮不能点（会自动重试，重试期间也留着） */}
-          {!online && serverProblem && (
-            <div className="error-box soft" role="status">
-              <span className={`dot ${server.state === "connecting" ? "connecting" : "closed"}`} />
-              <span>
-                {problemText(serverProblem)}
-                <span className="muted small block">
-                  {t(server.state === "connecting" ? "server.retrying" : "server.retryLater")}
-                </span>
-              </span>
-            </div>
-          )}
-
-          <button className="primary-btn" disabled={!ready || busy || !online} onClick={connect}>
-            {busy ? <span className="spinner" /> : <IconBolt size={18} />}
-            <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
-          </button>
-        </section>
-
-        <MyDevices onOpen={openDevice} disabled={busy || !online} />
-      </div>
+    <div className="console-container">
+      {api.kind === "desktop" && <ThisDeviceCard host={hostState} />}
+      <PartnerConnectCard />
     </div>
   );
 }
 
-/** 超过这么多台时显示搜索框 */
-const SEARCH_FROM = 7;
-
-/** 我的设备：连接过的电脑，最近连过的在前面。点一下就连；可以重命名、移除（能撤销） */
-function MyDevices({ onOpen, disabled }: { onOpen: (d: SavedDevice) => void; disabled: boolean }) {
+function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
   const t = useT();
-  const devices = useStore((s) => s.devices);
-  const saved = useStore((s) => s.devicesSaved);
-  const sessions = useStore((s) => s.sessions);
-  const [query, setQuery] = useState("");
-  const [editing, setEditing] = useState<string | null>(null);
-  const [removed, setRemoved] = useState<SavedDevice | null>(null);
+  const [revealCode, setRevealCode] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const [copiedShare, setCopiedShare] = useState(false);
+  const [fixedModal, setFixedModal] = useState(false);
+  const [permTarget, setPermTarget] = useState<ControllerInfo | null>(null);
+  const [err, setErr] = useState<string | null>(null);
 
-  // 撤销的机会只保留一会儿
-  useEffect(() => {
-    if (!removed) return;
-    const timer = window.setTimeout(() => setRemoved(null), 6000);
-    return () => clearTimeout(timer);
-  }, [removed]);
-
-  if (devices.length === 0 && !removed) {
-    // 第一次用：告诉用户连过的电脑会出现在这里
-    return saved ? <p className="nt-empty muted small">{t("devices.empty")}</p> : null;
+  if (!host) {
+    return (
+      <section className="uu-card">
+        <div className="uu-card-head">
+          <div className="uu-card-title">
+            <h2>{t("host.title")}</h2>
+            <span className="spinner tiny" />
+          </div>
+        </div>
+      </section>
+    );
   }
-  const open = new Map(sessions.map((s) => [s.code, s]));
-  const shown = devices.filter((d) => matchDevice(d, query));
+
+  const run = async (fn: () => Promise<void>) => {
+    setErr(null);
+    try {
+      await fn();
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  };
+
+  const formattedId = host.formattedControlCode ?? "— —";
+  const tempDisplay = host.formattedTempPairingCode
+    ? revealCode
+      ? host.formattedTempPairingCode
+      : "•••• ••••"
+    : "—";
+
+  const copyId = async () => {
+    if (!host.formattedControlCode) return;
+    await navigator.clipboard?.writeText(host.formattedControlCode).catch(() => {});
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 1800);
+  };
+
+  const copyShare = async () => {
+    if (!host.formattedControlCode) return;
+    const text = formatShareInvite(host.formattedControlCode, host.formattedTempPairingCode);
+    await navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedShare(true);
+    setTimeout(() => setCopiedShare(false), 1800);
+  };
+
+  const fixedStatusText = !host.fixedCode.configured
+    ? t("host.fixed.unset")
+    : host.fixedCode.expired
+      ? t("host.fixed.expired")
+      : host.fixedCode.permanent
+        ? t("host.fixed.permanent")
+        : t("host.fixed.days", { days: Math.max(0, host.fixedCode.remainingDays ?? 0) });
+
+  const fixedBadgeClass = !host.fixedCode.configured
+    ? ""
+    : host.fixedCode.expired
+      ? "bad"
+      : host.fixedCode.permanent
+        ? "warn"
+        : "good";
 
   return (
-    <section className="nt-devices">
-      <div className="section-title">
-        <span>
-          <IconMonitor size={14} />
-          {t("devices.title")}
-          <span className="count">{devices.length}</span>
-        </span>
-        {devices.length >= SEARCH_FROM ? (
-          <label className="nt-search">
-            <IconSearch size={14} />
-            <input
-              value={query}
-              placeholder={t("devices.search")}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-            />
-          </label>
-        ) : (
-          <span className="small">{t(saved ? "devices.hint" : "devices.hintWeb")}</span>
-        )}
+    <section className="uu-card">
+      <div className="uu-card-head">
+        <div className="uu-card-title">
+          <h2>{t("host.title")}</h2>
+          <span className="uu-status-sub">{hostSubtitle(host, t)}</span>
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", fontSize: 13 }}>
+          <span>{t("host.allowAssist")}</span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={host.allowRemoteAssist}
+            onChange={(e) => void run(() => api.hostSetAllowRemoteAssist(e.target.checked))}
+          />
+        </label>
       </div>
 
-      {removed && (
-        <div className="undo-bar" role="status">
-          <span>{t("devices.removed", { name: deviceTitle(removed) })}</span>
-          <button
-            className="text-btn"
-            onClick={() => {
-              restoreDevice(removed);
-              setRemoved(null);
-            }}
-          >
-            {t("devices.undo")}
-          </button>
+      {host.pairingLocked && (
+        <div className="uu-banner-warn" role="alert">
+          <IconWarn size={16} />
+          <span>{t("host.pairingLocked")}</span>
         </div>
       )}
 
-      <div className="device-list">
-        {shown.map((d) => (
-          <DeviceItem
-            key={d.code}
-            d={d}
-            session={open.get(d.code)}
-            disabled={disabled}
-            editing={editing === d.code}
-            onOpen={() => onOpen(d)}
-            onEdit={(on) => setEditing(on ? d.code : null)}
-            onForget={() => {
-              forgetDevice(d.code);
-              setRemoved(d);
-            }}
-          />
-        ))}
+      {err && (
+        <div className="error-box left" role="alert">
+          <IconWarn size={15} />
+          <span>{err}</span>
+        </div>
+      )}
+
+      <div className="host-grid">
+        <div className="host-col">
+          <span className="host-col-label">{t("host.deviceId")}</span>
+          <div className="host-id-row">
+            <span className="host-big-id">{formattedId}</span>
+            {host.formattedControlCode && (
+              <button
+                className="icon-btn"
+                title={copiedId ? t("host.copied") : t("host.deviceId")}
+                onClick={() => void copyId()}
+              >
+                {copiedId ? <IconCheck size={15} /> : <IconCopy size={15} />}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="host-col">
+          <span className="host-col-label">{t("host.authAndCode")}</span>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <select
+              className="host-select"
+              value={host.authMode}
+              onChange={(e) => void run(() => api.hostSetAuthMode(e.target.value as AuthMode))}
+            >
+              <option value="temporaryOnly">{t("host.auth.temporaryOnly")}</option>
+              <option value="fixedOnly">{t("host.auth.fixedOnly")}</option>
+              <option value="both">{t("host.auth.both")}</option>
+            </select>
+            {host.authMode !== "fixedOnly" && (
+              <select
+                className="host-select"
+                value={host.refreshPolicy}
+                onChange={(e) => void run(() => api.hostSetRefreshPolicy(e.target.value as RefreshPolicy))}
+              >
+                <option value="afterSession">{t("host.refresh.afterSession")}</option>
+                <option value="hourly">{t("host.refresh.hourly")}</option>
+                <option value="daily">{t("host.refresh.daily")}</option>
+              </select>
+            )}
+          </div>
+
+          {host.authMode !== "fixedOnly" && (
+            <div className="host-pair-row">
+              <span className="host-pair-code">{tempDisplay}</span>
+              <button
+                className="icon-btn"
+                title={revealCode ? t("host.codeMask") : t("host.codeReveal")}
+                disabled={!host.formattedTempPairingCode}
+                onClick={() => setRevealCode((v) => !v)}
+              >
+                {revealCode ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+              </button>
+              <button
+                className="icon-btn"
+                title={t("host.codeRefresh")}
+                disabled={!host.allowRemoteAssist}
+                onClick={() => void run(() => api.hostRefreshPairingCode())}
+              >
+                <IconRefresh size={15} />
+              </button>
+            </div>
+          )}
+
+          {host.authMode !== "temporaryOnly" && (
+            <div className="host-fixed-row">
+              <span className={`badge ${fixedBadgeClass}`}>{fixedStatusText}</span>
+              <button className="text-btn" onClick={() => setFixedModal(true)}>
+                {t("host.fixed.manage")}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="host-col" style={{ alignItems: "flex-end" }}>
+          <button
+            className="primary-btn small"
+            disabled={!host.allowRemoteAssist || !host.formattedControlCode}
+            onClick={() => void copyShare()}
+          >
+            {copiedShare ? <IconCheck size={15} /> : <IconCopy size={15} />}
+            <span>{copiedShare ? t("host.copied") : t("host.copyShare")}</span>
+          </button>
+        </div>
       </div>
-      {shown.length === 0 && <p className="nt-empty muted small">{t("devices.noMatch")}</p>}
+
+      {host.controllers.length > 0 && (
+        <div className="controllers-list">
+          <span className="host-col-label">{t("host.controllers")}</span>
+          {host.controllers.map((c) => (
+            <div key={c.sessionId} className="controller-row">
+              <div className="controller-info">
+                <strong>{c.peer.name || "Controller"}</strong>
+                <span className="badge mono">{c.safety}</span>
+                <span className={`badge ${c.mode === "control" ? "good" : ""}`}>
+                  {t(c.mode === "control" ? "host.mode.control" : "host.mode.watch")}
+                </span>
+                {c.pendingApproval && (
+                  <span className="badge warn">{t("host.approvalPending", { safety: c.safety })}</span>
+                )}
+                {c.upgradeRequested && <span className="badge warn">{t("host.upgradePending")}</span>}
+              </div>
+              <div className="controller-actions">
+                {(c.pendingApproval || c.upgradeRequested) && (
+                  <>
+                    <button
+                      className="primary-btn small"
+                      onClick={() => void run(() => api.hostSessionDecision(c.sessionId, "allowControl"))}
+                    >
+                      {t("host.action.allow")}
+                    </button>
+                    <button
+                      className="ghost-btn"
+                      onClick={() => void run(() => api.hostSessionDecision(c.sessionId, "allowWatch"))}
+                    >
+                      {t("host.action.watch")}
+                    </button>
+                    <button
+                      className="ghost-btn"
+                      onClick={() => void run(() => api.hostSessionDecision(c.sessionId, "reject"))}
+                    >
+                      {t("host.action.reject")}
+                    </button>
+                  </>
+                )}
+                {!c.pendingApproval && c.mode === "control" && (
+                  <button
+                    className="ghost-btn"
+                    onClick={() => void run(() => api.hostSessionDowngradeWatch(c.sessionId))}
+                  >
+                    {t("host.action.downgrade")}
+                  </button>
+                )}
+                <button className="ghost-btn" onClick={() => setPermTarget(c)}>
+                  {t("host.action.permissions")}
+                </button>
+                <button
+                  className="ghost-btn"
+                  style={{ color: "var(--bad)" }}
+                  onClick={() => void run(() => api.hostSessionDisconnect(c.sessionId))}
+                >
+                  {t("host.action.disconnect")}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {fixedModal && <FixedCodeModal onClose={() => setFixedModal(false)} />}
+      {permTarget && (
+        <ControllerPermissionsModal
+          controller={permTarget}
+          onClose={() => setPermTarget(null)}
+          onSave={(perms) => run(() => api.hostSessionGrantPermissions(permTarget.sessionId, perms))}
+        />
+      )}
     </section>
   );
 }
 
-function DeviceItem({
-  d,
-  session,
-  disabled,
-  editing,
-  onOpen,
-  onEdit,
-  onForget,
+function ControllerPermissionsModal({
+  controller,
+  onClose,
+  onSave,
 }: {
-  d: SavedDevice;
-  /** 已经打开的标签（点一下就切过去） */
-  session: RemoteSession | undefined;
-  disabled: boolean;
-  editing: boolean;
-  onOpen: () => void;
-  onEdit: (on: boolean) => void;
-  onForget: () => void;
+  controller: ControllerInfo;
+  onClose: () => void;
+  onSave: (p: SessionPermissions) => Promise<void>;
 }) {
   const t = useT();
-  useSession(session);
-  const title = deviceTitle(d);
-  // 打开着的可以随时切过去；其余的要等服务器连上、没有正在进行的连接
-  const off = disabled && !session;
-  const status = session
-    ? session.state === "live"
-      ? t("devices.open")
-      : sessionStateText(session)
-    : relativeTime(d.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en");
-  const p = d.quality ? matchPreset(d.quality) : null;
-  const finish = (value: string | null) => {
-    if (value !== null) renameDevice(d.code, value);
-    onEdit(false);
+  const [perms, setPerms] = useState<SessionPermissions>(controller.permissions);
+  const [busy, setBusy] = useState(false);
+
+  const keys: (keyof SessionPermissions)[] = ["watch", "control", "clipboard", "files", "terminal", "privacy", "adminUac"];
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
+        <h3>{controller.peer.name} · {t("host.action.permissions")}</h3>
+        <div className="perm-grid" style={{ marginTop: 14 }}>
+          {keys.map((k) => (
+            <label key={k} className="perm-item">
+              <span>{t(`paired.perm.${k}` as MsgKey)}</span>
+              <input
+                type="checkbox"
+                className="switch"
+                checked={perms[k]}
+                onChange={(e) => setPerms((p) => ({ ...p, [k]: e.target.checked }))}
+              />
+            </label>
+          ))}
+        </div>
+        {perms.adminUac && (
+          <div className="uu-banner-warn" style={{ marginTop: 12 }}>
+            <IconWarn size={15} />
+            <span>{t("paired.uacWarning")}</span>
+          </div>
+        )}
+        <div className="modal-actions">
+          <button className="ghost-btn" disabled={busy} onClick={onClose}>
+            {t("confirm.cancel")}
+          </button>
+          <button
+            className="primary-btn small"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              void onSave(perms).finally(() => onClose());
+            }}
+          >
+            {t("devices.saveMeta")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PartnerConnectCard() {
+  const t = useT();
+  const draft = useStore((s) => s.draft);
+  const devices = useStore((s) => s.devices);
+  const server = useStore((s) => s.server);
+  const [invite, setInvite] = useState<ParsedInvite | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const checkClipboard = useCallback(async () => {
+    try {
+      const txt = api.kind === "desktop" ? await api.localClipboardText() : await navigator.clipboard?.readText?.();
+      if (!txt) {
+        setInvite(null);
+        return;
+      }
+      const parsed = parseInviteText(txt);
+      if (parsed && parsed.code !== draft?.code) setInvite(parsed);
+      else setInvite(null);
+    } catch {
+      // 浏览器或无权读取剪贴板时静默忽略
+    }
+  }, [draft?.code]);
+
+  useEffect(() => {
+    void checkClipboard();
+    const onFocus = () => void checkClipboard();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [checkClipboard]);
+
+  if (!draft) return null;
+  const codeDigits = normalizeCodeDigits(draft.code);
+  const validCode = isValidControlCode(codeDigits);
+  const needsPairing =
+    draft.error?.kind === "pairingRequired" ||
+    draft.error?.kind === "pairingFailed" ||
+    draft.error?.kind === "pairingUnavailable" ||
+    draft.error?.kind === "hostKeyChanged";
+
+  const submit = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!validCode || draft.busy) return;
+    void openSession(codeDigits, undefined, {
+      pairing: draft.pairing.trim() || null,
+      mode: draft.mode,
+    });
   };
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      className={`device-item ${session ? "open" : ""} ${off ? "disabled" : ""} ${editing ? "editing" : ""}`}
-      title={[title !== d.name && d.name, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
-      onClick={() => !off && !editing && onOpen()}
-      onKeyDown={(e) => e.key === "Enter" && !off && !editing && onOpen()}
-    >
-      <span className="avatar">{title.slice(0, 1).toUpperCase()}</span>
-      <span className="device-meta">
-        {editing ? (
+    <section className="uu-card">
+      <div className="uu-card-head">
+        <h2>{t("partner.title")}</h2>
+        <div className="segmented" role="group">
+          <button
+            type="button"
+            className={draft.mode === "control" ? "active" : ""}
+            onClick={() => store.patchDraft({ mode: "control" })}
+          >
+            {t("partner.modeControl")}
+          </button>
+          <button
+            type="button"
+            className={draft.mode === "watch" ? "active" : ""}
+            onClick={() => store.patchDraft({ mode: "watch" })}
+          >
+            {t("partner.modeWatch")}
+          </button>
+        </div>
+      </div>
+
+      <form className="partner-form" onSubmit={submit}>
+        <label className="host-col">
+          <span className="host-col-label">{t("partner.idLabel")}</span>
           <input
-            className="device-rename"
-            autoFocus
-            defaultValue={title}
-            maxLength={60}
-            onClick={(e) => e.stopPropagation()}
-            onFocus={(e) => e.target.select()}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === "Enter") finish(e.currentTarget.value);
-              else if (e.key === "Escape") finish(null);
-            }}
-            onBlur={(e) => finish(e.currentTarget.value)}
+            className="uu-input mono"
+            value={draft.code}
+            placeholder={t("partner.idPlaceholder")}
+            disabled={draft.busy}
+            autoComplete="off"
+            onChange={(e) => store.patchDraft({ code: normalizeCodeDigits(e.target.value), error: null })}
           />
-        ) : (
-          <span className="device-name">{title}</span>
-        )}
-        <span className="device-sub">
-          {session && <span className={`dot ${session.state}`} />}
-          {fmtCode(d.code)}
-          {status && ` · ${status}`}
-          {!session && d.quality && ` · ${p ? presetName(p) : t("connect.customQuality")}`}
-        </span>
-      </span>
-      {!editing && (
-        <span className="device-actions">
+        </label>
+
+        <label className="host-col">
+          <span className="host-col-label">{t("partner.codeLabel")}</span>
+          <input
+            className={`uu-input ${needsPairing ? "invalid" : ""}`}
+            value={draft.pairing}
+            placeholder={t("partner.codePlaceholder")}
+            maxLength={64}
+            disabled={draft.busy}
+            autoComplete="off"
+            onChange={(e) => store.patchDraft({ pairing: e.target.value, error: null })}
+          />
+        </label>
+
+        <button className="primary-btn" type="submit" disabled={!validCode || draft.busy}>
+          {draft.busy && <span className="spinner" />}
+          <span>
+            {draft.busy
+              ? t(server.state === "connected" ? "connect.busy" : "connect.waitServer")
+              : t("connect.go")}
+          </span>
+        </button>
+      </form>
+
+      {invite && (
+        <div className="uu-banner-info">
+          <span>{t("partner.clipboardDetected", { code: fmtCode(invite.code) })}</span>
           <button
-            className="icon-btn subtle"
-            title={t("devices.rename")}
-            onClick={(e) => {
-              e.stopPropagation();
-              onEdit(true);
+            type="button"
+            className="primary-btn small"
+            onClick={() => {
+              store.patchDraft({
+                code: invite.code,
+                ...(invite.pairing ? { pairing: invite.pairing } : {}),
+                error: null,
+              });
+              setInvite(null);
             }}
           >
-            <IconPencil size={13} />
+            {t("partner.fill")}
           </button>
-          <button
-            className="icon-btn subtle"
-            title={t("devices.forget")}
-            onClick={(e) => {
-              e.stopPropagation();
-              onForget();
-            }}
-          >
-            <IconClose size={13} />
-          </button>
-        </span>
+        </div>
       )}
-    </div>
+
+      {draft.error && (
+        <div className="error-box left" role="alert">
+          <IconWarn size={15} />
+          <span>{problemText(draft.error)}</span>
+        </div>
+      )}
+
+      {devices.length > 0 && (
+        <div className="recent-section">
+          <div className="recent-head">
+            <span className="host-col-label">{t("partner.recent")}</span>
+            <button type="button" className="text-btn" onClick={() => setConfirmClear(true)}>
+              {t("partner.clearRecent")}
+            </button>
+          </div>
+          <div className="recent-pills">
+            {devices.map((d) => (
+              <div key={d.code} className="recent-pill">
+                <button
+                  type="button"
+                  className={`pill-star ${d.starred ? "on" : ""}`}
+                  title={t(d.starred ? "partner.starRemove" : "partner.starAdd")}
+                  onClick={() => void starDevice(d.code, !d.starred)}
+                >
+                  <IconStar size={13} filled={Boolean(d.starred)} />
+                </button>
+                <button
+                  type="button"
+                  className="pill-main"
+                  onClick={() => void openSession(d.code, d.quality ?? undefined, { mode: draft.mode })}
+                >
+                  {deviceTitle(d)}
+                </button>
+                <button
+                  type="button"
+                  className="pill-remove"
+                  title={t("devices.forget")}
+                  onClick={() => void removeRecentDevice(d.code)}
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {confirmClear && (
+        <div className="modal-backdrop" onMouseDown={() => setConfirmClear(false)}>
+          <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
+            <h3>{t("partner.clearRecent")}</h3>
+            <p>{t("partner.clearRecentConfirm")}</p>
+            <div className="modal-actions">
+              <button className="ghost-btn" onClick={() => setConfirmClear(false)}>
+                {t("confirm.cancel")}
+              </button>
+              <button
+                className="danger-btn"
+                onClick={() => {
+                  setConfirmClear(false);
+                  void clearRecentDevices();
+                }}
+              >
+                {t("partner.clearRecent")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

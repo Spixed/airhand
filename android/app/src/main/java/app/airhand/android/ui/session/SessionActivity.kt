@@ -60,6 +60,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.OsKind
+import app.airhand.android.host.SessionKeepAliveService
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
 import kotlinx.coroutines.flow.combine
@@ -193,18 +194,25 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     /** 结束会话并离开 */
     fun exit() {
+        SessionKeepAliveService.stop(this)
         session?.let { app.endSession(it) }
         finish()
     }
 
     override fun onStart() {
         super.onStart()
+        SessionKeepAliveService.stop(this)
         session?.setBackground(false)
     }
 
     override fun onStop() {
         super.onStop()
         session?.setBackground(true)
+        val s = session
+        if (s != null && !isFinishing && !isChangingConfigurations && s.phase.value !is RemoteSession.Phase.Failed && s.phase.value !is RemoteSession.Phase.Closed) {
+            val label = s.hostName.value.ifBlank { Code.format(s.code) }
+            SessionKeepAliveService.start(this, label)
+        }
     }
 
     /**
@@ -216,6 +224,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     override fun onDestroy() {
         val s = session
         if (s != null && isFinishing && !isChangingConfigurations && app.session.value === s) {
+            SessionKeepAliveService.stop(this)
             android.util.Log.i("airhand", "the session screen went away (task removed), disconnecting")
             app.endSession(s)
         }

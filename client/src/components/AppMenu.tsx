@@ -430,7 +430,7 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
  * 改服务器地址和证书指纹（桌面版）。规则和 Rust 的一样（见 server-config.ts），填得不对时就在输入框下面说明、不让保存。
  * 保存后 Rust 写进 config.toml，本机的被控端和控制台马上换过去；`changed`：设置变了（和控制端服务的连接会断开一下）
  */
-function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg: ServerConfig, changed: boolean) => void }) {
+export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSaved: (cfg: ServerConfig, changed: boolean) => void }) {
   const t = useT();
   const settings = api.serverSettings!;
   const [cfg, setCfg] = useState<ServerConfig | null>(null);
@@ -584,9 +584,11 @@ function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg
           </button>
         )}
         <span className="sp-spacer" />
-        <button type="button" className="ghost-btn small" disabled={busy} onClick={onCancel}>
-          {t("confirm.cancel")}
-        </button>
+        {onCancel && (
+          <button type="button" className="ghost-btn small" disabled={busy} onClick={onCancel}>
+            {t("confirm.cancel")}
+          </button>
+        )}
         <button type="submit" className="primary-btn small" disabled={!canSave}>
           {busy && <span className="spinner tiny" />}
           {t("server.save")}

@@ -6,7 +6,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, UpdateStatus, Updates, WindowFrame } from "../api";
+import type {
+  AuthMode,
+  Backend,
+  GeneralSettingsPatch,
+  GeneralSettingsSnapshot,
+  HostStateSnapshot,
+  PairedDevice,
+  PopoutFrames,
+  RefreshPolicy,
+  SavedDevice,
+  ServerConfig,
+  ServerSettings,
+  SessionDecision,
+  SessionPermissions,
+  UpdateStatus,
+  Updates,
+  WindowFrame,
+} from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 
@@ -110,6 +127,106 @@ class DesktopConsole extends ConsoleLink implements Backend {
         if (!(await invoke<boolean>("window_fullscreen"))) cb();
       }),
     );
+  }
+
+  hostState() {
+    return invoke<HostStateSnapshot>("host_state");
+  }
+
+  onHostStateChanged(cb: (state: HostStateSnapshot) => void) {
+    return unlistenLater(listen<HostStateSnapshot>("host-state-changed", (e) => cb(e.payload)));
+  }
+
+  hostSetAllowRemoteAssist(on: boolean) {
+    return invoke<void>("host_set_allow_remote_assist", { on });
+  }
+
+  hostSetRequireLocalConfirm(on: boolean) {
+    return invoke<void>("host_set_require_local_confirm", { on });
+  }
+
+  hostSetAuthMode(mode: AuthMode) {
+    return invoke<void>("host_set_auth_mode", { mode });
+  }
+
+  hostSetRefreshPolicy(policy: RefreshPolicy) {
+    return invoke<void>("host_set_refresh_policy", { policy });
+  }
+
+  hostRefreshPairingCode() {
+    return invoke<void>("host_refresh_pairing_code");
+  }
+
+  hostSetFixedCode(code: string | null, allowPermanent: boolean | null) {
+    return invoke<void>("host_set_fixed_code", { code, allowPermanent });
+  }
+
+  hostPairedList() {
+    return invoke<PairedDevice[]>("host_paired_list");
+  }
+
+  hostPairedUpdate(
+    key: string,
+    patch: { note?: string | null; starred?: boolean | null; permissions?: SessionPermissions | null },
+  ) {
+    return invoke<void>("host_paired_update", {
+      key,
+      note: patch.note ?? null,
+      starred: patch.starred ?? null,
+      permissions: patch.permissions ?? null,
+    });
+  }
+
+  hostPairedRevoke(key: string) {
+    return invoke<void>("host_paired_revoke", { key });
+  }
+
+  hostForgetPaired() {
+    return invoke<void>("host_forget_paired");
+  }
+
+  hostSessionGrantPermissions(sessionId: number, permissions: SessionPermissions) {
+    return invoke<void>("host_session_grant_permissions", { sessionId, permissions });
+  }
+
+  hostSessionDowngradeWatch(sessionId: number) {
+    return invoke<void>("host_session_downgrade_watch", { sessionId });
+  }
+
+  hostSessionDecision(sessionId: number, decision: SessionDecision) {
+    return invoke<void>("host_session_decision", { sessionId, decision });
+  }
+
+  hostSessionDisconnect(sessionId: number) {
+    return invoke<void>("host_session_disconnect", { sessionId });
+  }
+
+  recentDevicesList() {
+    return invoke<SavedDevice[]>("recent_devices_list");
+  }
+
+  recentDeviceStar(code: string, starred: boolean) {
+    return invoke<SavedDevice[]>("recent_device_star", { code, starred });
+  }
+
+  recentDeviceUpdate(code: string, alias: string | null, group: string | null) {
+    return invoke<SavedDevice[]>("recent_device_update", { code, alias, group });
+  }
+
+  recentDeviceRemove(code: string) {
+    return invoke<SavedDevice[]>("recent_device_remove", { code });
+  }
+
+  recentDevicesClear() {
+    return invoke<void>("recent_devices_clear");
+  }
+
+  generalSettingsGet() {
+    return invoke<GeneralSettingsSnapshot>("general_settings_get");
+  }
+
+  generalSettingsUpdate(patch: GeneralSettingsPatch) {
+    return invoke<GeneralSettingsSnapshot>("general_settings_update", { patch });
   }
 }
 
