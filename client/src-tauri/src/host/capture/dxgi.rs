@@ -15,7 +15,7 @@
 mod hdr;
 mod hybrid;
 
-pub use hybrid::ignore_gpu_preference;
+pub use hybrid::{ignore_gpu_preference, with_high_performance_gpu};
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -303,14 +303,22 @@ pub(crate) fn create_device(
         let ctx = ctx.ok_or_else(|| anyhow!("D3D11 context is null"))?;
         anyhow::Ok((device, ctx))
     };
-    match create(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
-        Ok((d, c)) => Ok((d, c, true)),
-        Err(e) => {
-            tracing::debug!("no D3D11 video support: {e:#}");
-            let (d, c) = create(D3D11_CREATE_DEVICE_BGRA_SUPPORT)?;
-            Ok((d, c, false))
+    let (device, ctx, video) =
+        match create(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
+            Ok((d, c)) => (d, c, true),
+            Err(e) => {
+                tracing::debug!("no D3D11 video support: {e:#}");
+                let (d, c) = create(D3D11_CREATE_DEVICE_BGRA_SUPPORT)?;
+                (d, c, false)
+            }
+        };
+    if let Ok(dxgi_device) = device.cast::<IDXGIDevice>() {
+        match unsafe { dxgi_device.SetGPUThreadPriority(7) } {
+            Ok(()) => tracing::info!("D3D11 GPU thread priority raised to 7"),
+            Err(e) => tracing::debug!("SetGPUThreadPriority(7) skipped: {e:#}"),
         }
     }
+    Ok((device, ctx, video))
 }
 
 // ───────────────────────────── 桌面复制 ─────────────────────────────

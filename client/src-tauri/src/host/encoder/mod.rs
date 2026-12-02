@@ -121,11 +121,26 @@ pub struct LtrControl {
     pub recover: Option<u8>,
 }
 
+/// 编码器后端的补充诊断信息（用于创建日志与排查硬件编码路径）。
+#[derive(Debug, Clone, Copy)]
+pub struct EncoderDetails {
+    pub vendor: &'static str,
+    pub path: &'static str,
+    pub rate_control: &'static str,
+    pub quality_vs_speed: u32,
+    pub ltr_slots: u8,
+    pub smoke_ms: u64,
+}
+
 /// 编码器报告的这一帧的长期参考帧（编码器在关键帧之后可能自己标几帧）
 pub use airhand_link::refs::LtrReport;
 
 pub trait VideoEncoder {
     fn info(&self) -> &EncoderInfo;
+    /// 后端附加的诊断信息（Windows MF 等）
+    fn details(&self) -> Option<EncoderDetails> {
+        None
+    }
     /// 运行时调整码率（不重建编码器、不产生关键帧）。
     fn set_bitrate(&mut self, kbps: u32);
     /// 能控制几个长期参考帧的槽位（0：不能，丢了帧只能编关键帧，见 `airhand_link::refs`）
@@ -322,7 +337,29 @@ impl Encoder {
         let gpu = gpu.is_some() && inner.takes_gpu();
         let i = inner.info();
         let took_ms = started.elapsed().as_millis() as u64;
-        info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w, h, kbps, took_ms, "encoder created");
+        if let Some(d) = inner.details() {
+            info!(
+                encoder = %i.name,
+                hw = i.hardware,
+                gpu,
+                codec = ?i.codec,
+                src_w,
+                src_h,
+                w,
+                h,
+                kbps,
+                took_ms,
+                vendor = d.vendor,
+                path = d.path,
+                rate_control = d.rate_control,
+                quality_vs_speed = d.quality_vs_speed,
+                ltr_slots = d.ltr_slots,
+                smoke_ms = d.smoke_ms,
+                "encoder created"
+            );
+        } else {
+            info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w, h, kbps, took_ms, "encoder created");
+        }
         Ok(Self {
             inner,
             resizers: (0..resize_threads()).map(|_| fir::Resizer::new()).collect(),

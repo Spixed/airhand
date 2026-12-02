@@ -41,6 +41,7 @@ function fakeClock() {
 }
 
 test("确认：隔得够久就马上发，连着到的几帧只确认最后一帧", () => {
+  assert.equal(ACK_INTERVAL_MS, 2);
   const c = fakeClock();
   const sent: number[] = [];
   const acks = new AckCoalescer((s) => sent.push(s), c.clock);
@@ -51,7 +52,9 @@ test("确认：隔得够久就马上发，连着到的几帧只确认最后一�
   acks.push(3);
   acks.push(4);
   assert.deepEqual(sent, [1]);
-  c.advance(ACK_INTERVAL_MS);
+  c.advance(1);
+  assert.deepEqual(sent, [1]);
+  c.advance(ACK_INTERVAL_MS - 1);
   assert.deepEqual(sent, [1, 4]);
   // 帧率不高时（60 fps）每帧都马上确认
   for (let seq = 5; seq < 10; seq++) {

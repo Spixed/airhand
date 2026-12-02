@@ -27,12 +27,12 @@
 
 镜像基于 distroless，约 28 MB，容器里以 root 运行：挂载进来的 `data/` 不管属于谁都写得进去（目录不存在时 Docker 会替你建一个属于 root 的）。Linux 宿主机上用 rootful Docker 时，服务在里面生成的文件属于 root，读取、备份、删除要用 sudo。
 
-**UDP 缓冲区**：服务器把 socket 的收发缓冲区设成 8 MiB（系统默认只有约 208 KB，几十 Mbps 的画面一个突发就能把它填满、整批丢包，表现为卡顿和延迟尖峰）。Linux 内核会把超过 `net.core.rmem_max` / `wmem_max` 的部分悄悄截掉（容器里改不了，要在宿主机上改），被截掉时服务器启动时会在日志里警告：
+**UDP 缓冲区**：服务器把 socket 的收发缓冲区设成 8 MiB（系统默认只有约 208 KB，几十 Mbps 的画面一个突发就能把它填满、整批丢包，表现为卡顿和延迟尖峰）。Linux 内核会把超过 `net.core.rmem_max` / `wmem_max` 的部分悄悄截掉（容器里改不了，要在宿主机上改），被截掉时服务器启动时会在日志里警告；建议在 Linux 宿主机上将内核上限调大到 16 MiB（`16777216`），以留足内核开销与多会话突发余量：
 
 ```bash
-sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
+sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
 # 重启后仍然有效：
-echo -e 'net.core.rmem_max=8388608\nnet.core.wmem_max=8388608' | sudo tee /etc/sysctl.d/90-airhand.conf
+echo -e 'net.core.rmem_max=16777216\nnet.core.wmem_max=16777216' | sudo tee /etc/sysctl.d/90-airhand.conf
 ```
 
 ## 网页控制台（Docker）

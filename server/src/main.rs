@@ -84,7 +84,9 @@ pub fn transport_config() -> TransportConfig {
     t.datagram_receive_buffer_size(Some(256 * 1024));
     t.datagram_send_buffer_size(256 * 1024);
     // BBR：在有随机丢包的网络（Wi-Fi/跨境）上比 Cubic 更能维持吞吐，且排队延迟更低
-    t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(512 * 1024);
+    t.congestion_controller_factory(Arc::new(bbr));
     t
 }
 

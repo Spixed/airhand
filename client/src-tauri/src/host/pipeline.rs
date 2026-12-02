@@ -24,7 +24,7 @@ use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{HostMsg, Notice, QualitySettings};
 use bytes::Bytes;
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::capture::{self, Frame};
 use super::cursor::{Reported, SharedCursor};
@@ -185,7 +185,122 @@ fn drop_encoder(enc: &mut Option<Encoder>) {
     }
 }
 
+/// Windows 默认系统时钟分辨率为 15.625 ms，会在睡眠/节流处引入大幅量化抖动；
+/// 编码管线运行期间将其临时提升到 1 ms，退出时由 RAII 自动恢复。
+#[cfg(windows)]
+struct TimerResolutionGuard(Option<u32>);
+
+#[cfg(windows)]
+impl TimerResolutionGuard {
+    fn new(period_ms: u32) -> Self {
+        use windows::Win32::Media::{TIMERR_NOERROR, timeBeginPeriod};
+        let ok = unsafe { timeBeginPeriod(period_ms) } == TIMERR_NOERROR;
+        if !ok {
+            warn!(period_ms, "timeBeginPeriod failed");
+        }
+        Self(ok.then_some(period_ms))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TimerResolutionGuard {
+    fn drop(&mut self) {
+        if let Some(period_ms) = self.0 {
+            unsafe {
+                windows::Win32::Media::timeEndPeriod(period_ms);
+            }
+        }
+    }
+}
+
+struct Telemetry {
+    started: Instant,
+    frames: u32,
+    enc_ms_sum: f64,
+    enc_ms_max: f64,
+    frame_bytes_sum: u64,
+    frame_bytes_max: usize,
+    wait_window_ms_max: f64,
+    wait_room_ms_max: f64,
+}
+
+impl Telemetry {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            frames: 0,
+            enc_ms_sum: 0.0,
+            enc_ms_max: 0.0,
+            frame_bytes_sum: 0,
+            frame_bytes_max: 0,
+            wait_window_ms_max: 0.0,
+            wait_room_ms_max: 0.0,
+        }
+    }
+
+    fn record(
+        &mut self,
+        enc_ms: f64,
+        frame_bytes: usize,
+        wait_window_ms: f64,
+        wait_room_ms: f64,
+    ) {
+        self.frames += 1;
+        self.enc_ms_sum += enc_ms;
+        self.enc_ms_max = self.enc_ms_max.max(enc_ms);
+        self.frame_bytes_sum += frame_bytes as u64;
+        self.frame_bytes_max = self.frame_bytes_max.max(frame_bytes);
+        self.wait_window_ms_max = self.wait_window_ms_max.max(wait_window_ms);
+        self.wait_room_ms_max = self.wait_room_ms_max.max(wait_room_ms);
+    }
+
+    fn maybe_log(&mut self, stream: u8, enc: Option<&Encoder>, flow: &Flow) {
+        let elapsed = self.started.elapsed();
+        if elapsed < Duration::from_secs(1) {
+            return;
+        }
+        if self.frames > 0
+            && let Some(e) = enc
+        {
+            let fps = self.frames as f64 / elapsed.as_secs_f64();
+            let avg_enc_ms = self.enc_ms_sum / self.frames as f64;
+            let avg_frame_kb = (self.frame_bytes_sum as f64 / self.frames as f64) / 1024.0;
+            let max_frame_kb = self.frame_bytes_max as f64 / 1024.0;
+            let info = e.info();
+            let snap = flow.snapshot();
+            debug!(
+                stream,
+                encoder = %info.name,
+                hardware = info.hardware,
+                gpu = e.uses_gpu(),
+                fps = format_args!("{fps:.1}"),
+                avg_enc_ms = format_args!("{avg_enc_ms:.2}"),
+                max_enc_ms = format_args!("{:.2}", self.enc_ms_max),
+                avg_frame_kb = format_args!("{avg_frame_kb:.1}"),
+                max_frame_kb = format_args!("{max_frame_kb:.1}"),
+                max_wait_window_ms = format_args!("{:.2}", self.wait_window_ms_max),
+                max_wait_room_ms = format_args!("{:.2}", self.wait_room_ms_max),
+                bitrate_kbps = snap.bitrate_kbps,
+                estimate_kbps = format_args!("{:.0}", snap.estimate_kbps),
+                capacity_kbps = ?snap.capacity_kbps.map(|v| v.round() as u32),
+                window_bytes = snap.window_bytes,
+                pending_bytes = snap.pending_bytes,
+                inflight = snap.inflight,
+                min_rtt_ms = format_args!("{:.1}", snap.min_rtt_ms),
+                srtt_ms = format_args!("{:.1}", snap.srtt_ms),
+                standing_queue_ms = ?snap.standing_queue_ms.map(|v| (v * 10.0).round() / 10.0),
+                blocked = snap.blocked,
+                loss_est = ?snap.loss_est,
+                "pipeline 1s summary"
+            );
+        }
+        *self = Self::new();
+    }
+}
+
 fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out: Outbox) {
+    #[cfg(windows)]
+    let _timer_guard = TimerResolutionGuard::new(1);
     capture::raise_priority();
     let mut settings = *ctrl.settings.lock().unwrap();
     let mut ver = ctrl.settings_ver.load(Ordering::Acquire);
@@ -208,6 +323,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     // 补画质：还要补几次、最早什么时候补
     let mut refine_left = 0u8;
     let mut refine_due = Instant::now();
+    let mut telemetry = Telemetry::new();
     info!(stream, screen, ?settings, "encoding pipeline started");
 
     // 控制通道的队列满了（网络跟不上）就等着，直到管线被停下
@@ -319,6 +435,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             let refine = refine_left > 0 && Instant::now() >= refine_due;
             let recover = ctrl.flow.recovering();
             if !((force || refine || recover) && last_frame.is_some()) {
+                telemetry.maybe_log(stream, enc.as_ref(), &ctrl.flow);
                 continue;
             }
         } else if reported_error.take().is_some() {
@@ -334,6 +451,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             std::thread::sleep(wait);
         }
         // 在途控制：网络跟不上时在这里等待（期间新的画面会覆盖旧画面，不会排队）
+        let wait_win_start = Instant::now();
         while !ctrl
             .flow
             .wait_window(settings.fps, &ctrl.stop, Duration::from_millis(50))
@@ -342,6 +460,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 return;
             }
         }
+        let wait_window_ms = wait_win_start.elapsed().as_secs_f64() * 1000.0;
         // 取等待期间到达的最新一帧；没有的话重新编码上一帧（关键帧、补画质）
         let (frame, fresh) = match slot.try_newer(frame_seq, draw) {
             Some((s, f)) => {
@@ -414,8 +533,10 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         } else {
             refine_left = refine_left.saturating_sub(1);
         }
+        let enc_start = Instant::now();
         match e.encode(&frame, force) {
             Ok(Some(ef)) => {
+                let enc_ms = enc_start.elapsed().as_secs_f64() * 1000.0;
                 if ctrl.stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -426,6 +547,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     });
                     break;
                 }
+                let wait_room_start = Instant::now();
                 while !ctrl
                     .flow
                     .wait_room(size, &ctrl.stop, Duration::from_millis(50))
@@ -434,6 +556,8 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                         return;
                     }
                 }
+                let wait_room_ms = wait_room_start.elapsed().as_secs_f64() * 1000.0;
+                telemetry.record(enc_ms, size, wait_window_ms, wait_room_ms);
                 let (seq, reference) = ctrl.flow.sent_frame(size, ef.key, plan, ef.ltr);
                 if ef.key {
                     ctrl.last_key.store(seq, Ordering::Release);
@@ -480,6 +604,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 ctrl.force_key.store(true, Ordering::Release);
             }
         }
+        telemetry.maybe_log(stream, enc.as_ref(), &ctrl.flow);
         last_frame = Some(frame);
     }
     info!(stream, screen, "encoding pipeline stopped");

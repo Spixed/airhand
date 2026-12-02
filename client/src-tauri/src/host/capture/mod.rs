@@ -41,9 +41,11 @@ use tracing::{info, warn};
 use super::pace::Pacer;
 
 #[cfg(windows)]
-pub use dxgi::{D3dSource, GpuFrame, ignore_gpu_preference};
+pub(crate) use dxgi::create_device;
+#[cfg(windows)]
+pub use dxgi::{D3dSource, GpuFrame, ignore_gpu_preference, with_high_performance_gpu};
 #[cfg(all(windows, test))]
-pub(crate) use dxgi::{Rotation, create_device};
+pub(crate) use dxgi::Rotation;
 #[cfg(target_os = "macos")]
 pub use sck::GpuFrame;
 
