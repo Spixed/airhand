@@ -251,9 +251,9 @@ fn maybe_high_perf<T>(vendor: GpuVendor, f: impl FnOnce() -> T) -> T {
 
 fn quality_vs_speed(vendor: GpuVendor) -> u32 {
     match vendor {
-        GpuVendor::Amd => 0,
+        GpuVendor::Amd | GpuVendor::Nvidia => 0,
         GpuVendor::Intel => 15,
-        GpuVendor::Nvidia | GpuVendor::Other => 25,
+        GpuVendor::Other => 25,
     }
 }
 
@@ -685,14 +685,55 @@ impl Drop for MappedTexture<'_> {
     }
 }
 
+/// 跨卡传输子阶段耗时（仅 CrossGpu 路径使用）
+#[derive(Debug, Default, Clone, Copy)]
+struct CrossGpuTiming {
+    src_map: Duration,
+    copy: Duration,
+    dst_map: Duration,
+}
+
+/// 双缓冲异步流水线状态机：决定每次提交后从哪个 staging 槽位读回，避免同步帧重复消费或漏掉预热
+#[derive(Debug, Default)]
+struct StagingRing {
+    write_idx: usize,
+    has_pending: bool,
+}
+
+impl StagingRing {
+    /// 提交当前帧到 `write_idx` 后，决定本轮读回槽位并推进状态机，返回 `(write_idx, read_idx)`
+    fn step(&mut self, sync_current: bool) -> (usize, usize) {
+        let curr = self.write_idx;
+        let read_idx = if sync_current {
+            self.has_pending = false;
+            curr
+        } else if !self.has_pending {
+            self.has_pending = true;
+            curr
+        } else {
+            self.has_pending = true;
+            1 - curr
+        };
+        self.write_idx = 1 - curr;
+        (curr, read_idx)
+    }
+
+    fn reset(&mut self) {
+        self.has_pending = false;
+    }
+}
+
 /// 跨卡硬件编码输入：采集卡（通常为核显）用 VideoProcessor 完成缩放、旋转与 NV12 转换后，
-/// 仅将紧凑的 NV12 平面经 staging 纹理上传至编码卡（通常为独显）独立 D3D11 设备的 NV12 纹理池。
+/// 经异步双缓冲 staging 纹理重叠核显拷贝与独显编码，将紧凑的 NV12 平面上传至编码卡独立 D3D11 设备的纹理池。
 struct CrossGpuInput {
     src: GpuInput,
     src_ctx: ID3D11DeviceContext,
-    src_staging: ID3D11Texture2D,
+    src_stagings: [ID3D11Texture2D; 2],
+    ring: StagingRing,
+    last_convert: Option<Instant>,
     enc_ctx: ID3D11DeviceContext,
-    enc_staging: ID3D11Texture2D,
+    enc_stagings: [ID3D11Texture2D; 2],
+    enc_idx: usize,
     manager: IMFDXGIDeviceManager,
     targets: Vec<ID3D11Texture2D>,
     next: usize,
@@ -712,7 +753,10 @@ impl CrossGpuInput {
         let src = GpuInput::new(g, w, h, fps)?;
         let src_device = g.d3d().device().clone();
         let src_ctx = g.d3d().context().clone();
-        let src_staging = staging_nv12(&src_device, w, h, false)?;
+        let src_stagings = [
+            staging_nv12(&src_device, w, h, false)?,
+            staging_nv12(&src_device, w, h, false)?,
+        ];
 
         let (enc_device, enc_ctx, has_video) = maybe_high_perf(vendor, || {
             create_device(enc_adapter).context("create cross-GPU D3D11 device")
@@ -739,7 +783,10 @@ impl CrossGpuInput {
                 let _ = mt.SetMultithreadProtected(true);
             }
         }
-        let enc_staging = staging_nv12(&enc_device, w, h, true)?;
+        let enc_stagings = [
+            staging_nv12(&enc_device, w, h, true)?,
+            staging_nv12(&enc_device, w, h, true)?,
+        ];
         let mut targets = Vec::with_capacity(GPU_TARGETS);
         for _ in 0..GPU_TARGETS {
             targets.push(nv12_texture(&enc_device, w, h)?);
@@ -762,9 +809,12 @@ impl CrossGpuInput {
         Ok(Self {
             src,
             src_ctx,
-            src_staging,
+            src_stagings,
+            ring: StagingRing::default(),
+            last_convert: None,
             enc_ctx,
-            enc_staging,
+            enc_stagings,
+            enc_idx: 0,
             manager,
             targets,
             next: 0,
@@ -773,14 +823,45 @@ impl CrossGpuInput {
         })
     }
 
-    fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
+    fn reset_pipeline(&mut self) {
+        self.ring.reset();
+        self.last_convert = None;
+    }
+
+    fn convert(
+        &mut self,
+        g: &GpuFrame,
+        sync_current: bool,
+    ) -> Result<(ID3D11Texture2D, CrossGpuTiming)> {
         let src_tex = self.src.convert(g)?;
+        let (curr, read_idx) = self.ring.step(sync_current);
+        let enc_idx = self.enc_idx;
         let dst_tex = self.targets[self.next].clone();
         self.next = (self.next + 1) % self.targets.len();
-        unsafe {
-            self.src_ctx.CopyResource(&self.src_staging, &src_tex);
-            let src_map = MappedTexture::map(&self.src_ctx, &self.src_staging, D3D11_MAP_READ)?;
-            let dst_map = MappedTexture::map(&self.enc_ctx, &self.enc_staging, D3D11_MAP_WRITE)?;
+
+        let (src_map_dur, copy_dur, dst_map_dur) = unsafe {
+            // 先提交当前帧给采集卡异步拷贝并立即 Flush，不等待完成
+            self.src_ctx
+                .CopyResource(&self.src_stagings[curr], &src_tex);
+            self.src_ctx.Flush();
+
+            let t_src_map = Instant::now();
+            let src_map = MappedTexture::map(
+                &self.src_ctx,
+                &self.src_stagings[read_idx],
+                D3D11_MAP_READ,
+            )?;
+            let src_map_dur = t_src_map.elapsed();
+
+            let t_dst_map = Instant::now();
+            let dst_map = MappedTexture::map(
+                &self.enc_ctx,
+                &self.enc_stagings[enc_idx],
+                D3D11_MAP_WRITE,
+            )?;
+            let dst_map_dur = t_dst_map.elapsed();
+
+            let t_copy = Instant::now();
             let src_pitch = src_map.mapped.RowPitch as usize;
             let dst_pitch = dst_map.mapped.RowPitch as usize;
             let src_base = src_map.mapped.pData as *const u8;
@@ -800,9 +881,23 @@ impl CrossGpuInput {
             }
             drop(dst_map);
             drop(src_map);
-            self.enc_ctx.CopyResource(&dst_tex, &self.enc_staging);
-        }
-        Ok(dst_tex)
+            self.enc_ctx
+                .CopyResource(&dst_tex, &self.enc_stagings[enc_idx]);
+            self.enc_ctx.Flush();
+            let copy_dur = t_copy.elapsed();
+            (src_map_dur, copy_dur, dst_map_dur)
+        };
+
+        self.enc_idx = 1 - enc_idx;
+        self.last_convert = Some(Instant::now());
+        Ok((
+            dst_tex,
+            CrossGpuTiming {
+                src_map: src_map_dur,
+                copy: copy_dur,
+                dst_map: dst_map_dur,
+            },
+        ))
     }
 }
 
@@ -819,10 +914,23 @@ impl GpuEncoderInput {
         }
     }
 
-    fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
+    fn convert(
+        &mut self,
+        g: &GpuFrame,
+        sync_current: bool,
+    ) -> Result<(ID3D11Texture2D, Option<CrossGpuTiming>)> {
         match self {
-            Self::ZeroCopy(inp) => inp.convert(g),
-            Self::CrossGpu(inp) => inp.convert(g),
+            Self::ZeroCopy(inp) => Ok((inp.convert(g)?, None)),
+            Self::CrossGpu(inp) => {
+                let (tex, timing) = inp.convert(g, sync_current)?;
+                Ok((tex, Some(timing)))
+            }
+        }
+    }
+
+    fn reset_pipeline(&mut self) {
+        if let Self::CrossGpu(inp) = self {
+            inp.reset_pipeline();
         }
     }
 
@@ -868,6 +976,97 @@ impl PtsClock {
     }
 }
 
+#[derive(Debug, Default)]
+struct EncodeBreakdown {
+    window_start: Option<Instant>,
+    frames: u32,
+    convert_sum: Duration,
+    convert_max: Duration,
+    input_sum: Duration,
+    input_max: Duration,
+    output_sum: Duration,
+    output_max: Duration,
+    cross_frames: u32,
+    src_map_sum: Duration,
+    copy_sum: Duration,
+    dst_map_sum: Duration,
+}
+
+impl EncodeBreakdown {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn record(
+        &mut self,
+        encoder: &str,
+        path: &str,
+        convert: Duration,
+        input: Duration,
+        output: Duration,
+        cross: Option<CrossGpuTiming>,
+    ) {
+        let now = Instant::now();
+        let start = *self.window_start.get_or_insert(now);
+        self.frames += 1;
+        self.convert_sum += convert;
+        self.convert_max = self.convert_max.max(convert);
+        self.input_sum += input;
+        self.input_max = self.input_max.max(input);
+        self.output_sum += output;
+        self.output_max = self.output_max.max(output);
+        if let Some(c) = cross {
+            self.cross_frames += 1;
+            self.src_map_sum += c.src_map;
+            self.copy_sum += c.copy;
+            self.dst_map_sum += c.dst_map;
+        }
+
+        if now.saturating_duration_since(start) >= Duration::from_secs(1) {
+            let n = self.frames.max(1) as f64;
+            let avg_convert = self.convert_sum.as_secs_f64() * 1000.0 / n;
+            let max_convert = self.convert_max.as_secs_f64() * 1000.0;
+            let avg_input = self.input_sum.as_secs_f64() * 1000.0 / n;
+            let max_input = self.input_max.as_secs_f64() * 1000.0;
+            let avg_output = self.output_sum.as_secs_f64() * 1000.0 / n;
+            let max_output = self.output_max.as_secs_f64() * 1000.0;
+            if self.cross_frames > 0 {
+                let cn = self.cross_frames as f64;
+                tracing::debug!(
+                    encoder,
+                    path,
+                    frames = self.frames,
+                    avg_convert_ms = format_args!("{avg_convert:.2}"),
+                    max_convert_ms = format_args!("{max_convert:.2}"),
+                    avg_src_map_ms = format_args!("{:.2}", self.src_map_sum.as_secs_f64() * 1000.0 / cn),
+                    avg_copy_ms = format_args!("{:.2}", self.copy_sum.as_secs_f64() * 1000.0 / cn),
+                    avg_dst_map_ms = format_args!("{:.2}", self.dst_map_sum.as_secs_f64() * 1000.0 / cn),
+                    avg_input_ms = format_args!("{avg_input:.2}"),
+                    max_input_ms = format_args!("{max_input:.2}"),
+                    avg_output_ms = format_args!("{avg_output:.2}"),
+                    max_output_ms = format_args!("{max_output:.2}"),
+                    "mf encode breakdown"
+                );
+            } else {
+                tracing::debug!(
+                    encoder,
+                    path,
+                    frames = self.frames,
+                    avg_convert_ms = format_args!("{avg_convert:.2}"),
+                    max_convert_ms = format_args!("{max_convert:.2}"),
+                    avg_input_ms = format_args!("{avg_input:.2}"),
+                    max_input_ms = format_args!("{max_input:.2}"),
+                    avg_output_ms = format_args!("{avg_output:.2}"),
+                    max_output_ms = format_args!("{max_output:.2}"),
+                    "mf encode breakdown"
+                );
+            }
+            self.reset();
+            self.window_start = Some(now);
+        }
+    }
+}
+
 pub struct MfEncoder {
     activate: IMFActivate,
     transform: IMFTransform,
@@ -884,6 +1083,7 @@ pub struct MfEncoder {
     kbps: u32,
     fps: u8,
     pts: PtsClock,
+    breakdown: EncodeBreakdown,
     /// GPU 输入（同卡零拷贝或跨卡独立设备上传，编码器关掉之后才释放，见 Drop）
     gpu: Option<GpuEncoderInput>,
     /// 长期参考帧的槽位数：编码器认了 `CODECAPI_AVEncVideoLTRBufferControl`、输出的样本上又带着
@@ -1194,6 +1394,7 @@ impl MfEncoder {
                 kbps,
                 fps,
                 pts: PtsClock::default(),
+                breakdown: EncodeBreakdown::default(),
                 gpu,
                 ltr_slots,
                 next_ltr: LtrControl::default(),
@@ -1275,6 +1476,10 @@ impl MfEncoder {
                 smoke_ms = enc.details.smoke_ms,
                 "Media Foundation encoder initialized"
             );
+            enc.breakdown.reset();
+            if let Some(gpu) = enc.gpu.as_mut() {
+                gpu.reset_pipeline();
+            }
             Ok(enc)
         }
     }
@@ -1393,7 +1598,14 @@ impl MfEncoder {
     }
 
     /// 交给编码器一帧，等它编完
-    fn submit(&mut self, sample: IMFSample, force_key: bool) -> Result<Option<EncodedFrame>> {
+    fn submit(
+        &mut self,
+        sample: IMFSample,
+        force_key: bool,
+        convert_dur: Duration,
+        input_start: Instant,
+        cross: Option<CrossGpuTiming>,
+    ) -> Result<Option<EncodedFrame>> {
         let ltr = std::mem::take(&mut self.next_ltr);
         if let Some(api) = &self.codec_api {
             unsafe {
@@ -1417,7 +1629,18 @@ impl MfEncoder {
         }
         if self.events.is_none() {
             unsafe { self.transform.ProcessInput(0, &sample, 0) }.context("ProcessInput")?;
-            return self.pull();
+            let input_dur = input_start.elapsed();
+            let output_start = Instant::now();
+            let out = self.pull()?;
+            self.breakdown.record(
+                &self.info.name,
+                self.details.path,
+                convert_dur,
+                input_dur,
+                output_start.elapsed(),
+                cross,
+            );
+            return Ok(out);
         }
 
         let deadline = Instant::now() + Duration::from_millis(1500);
@@ -1427,6 +1650,8 @@ impl MfEncoder {
         }
         unsafe { self.transform.ProcessInput(0, &sample, 0) }.context("ProcessInput")?;
         self.need_input -= 1;
+        let input_dur = input_start.elapsed();
+        let output_start = Instant::now();
         // 低延迟模式下每输入一帧都会立即输出一帧
         loop {
             let output_wait = Instant::now();
@@ -1435,6 +1660,14 @@ impl MfEncoder {
             }
             self.have_output -= 1;
             if let Some(f) = self.pull()? {
+                self.breakdown.record(
+                    &self.info.name,
+                    self.details.path,
+                    convert_dur,
+                    input_dur,
+                    output_start.elapsed(),
+                    cross,
+                );
                 return Ok(Some(f));
             }
         }
@@ -1570,8 +1803,11 @@ impl VideoEncoder for MfEncoder {
         if self.gpu.is_some() {
             bail!("this encoder takes textures on the GPU");
         }
+        let t0 = Instant::now();
         let sample = self.make_input(bgra)?;
-        self.submit(sample, force_key)
+        let convert_dur = t0.elapsed();
+        let input_start = Instant::now();
+        self.submit(sample, force_key, convert_dur, input_start, None)
     }
 
     fn takes_gpu(&self) -> bool {
@@ -1579,13 +1815,23 @@ impl VideoEncoder for MfEncoder {
     }
 
     fn encode_gpu(&mut self, frame: &GpuFrame, force_key: bool) -> Result<Option<EncodedFrame>> {
-        let input = self
+        let sync_current = force_key
+            || match &self.gpu {
+                Some(GpuEncoderInput::CrossGpu(inp)) => inp
+                    .last_convert
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(300)),
+                _ => false,
+            };
+        let t0 = Instant::now();
+        let (tex, cross) = self
             .gpu
             .as_mut()
-            .ok_or_else(|| anyhow!("this encoder takes frames in memory"))?;
-        let tex = input.convert(frame)?;
+            .ok_or_else(|| anyhow!("this encoder takes frames in memory"))?
+            .convert(frame, sync_current)?;
+        let convert_dur = t0.elapsed();
+        let input_start = Instant::now();
         let sample = self.texture_input(&tex)?;
-        self.submit(sample, force_key)
+        self.submit(sample, force_key, convert_dur, input_start, cross)
     }
 }
 
@@ -2024,7 +2270,7 @@ mod tests {
         );
         assert_eq!(quality_vs_speed(GpuVendor::Amd), 0);
         assert_eq!(quality_vs_speed(GpuVendor::Intel), 15);
-        assert_eq!(quality_vs_speed(GpuVendor::Nvidia), 25);
+        assert_eq!(quality_vs_speed(GpuVendor::Nvidia), 0);
 
         assert_eq!(parse_encoder_prefer(None), EncoderPrefer::Auto);
         assert_eq!(parse_encoder_prefer(Some("NVIDIA")), EncoderPrefer::Nvidia);
@@ -2059,5 +2305,29 @@ mod tests {
         let amd_cross = rank_candidate(EncoderPrefer::Auto, GpuVendor::Amd, false, 1);
         assert!(nv_cross < intel_cross);
         assert!(intel_cross < amd_cross);
+    }
+
+    #[test]
+    fn cross_gpu_staging_ring_state_machine() {
+        let mut ring = StagingRing::default();
+        assert!(!ring.has_pending);
+
+        // sync_current=true 时同步读回 curr，并清零 has_pending（不把已消费的帧留到下一轮）
+        assert_eq!(ring.step(true), (0, 0));
+        assert!(!ring.has_pending);
+
+        // 随后连续动态帧先预热一帧（!has_pending -> 同步读回 curr 并置 has_pending=true）
+        assert_eq!(ring.step(false), (1, 1));
+        assert!(ring.has_pending);
+
+        // 从第三帧起进入异步双缓冲重叠：写 curr，读上一轮提交的 1 - curr
+        assert_eq!(ring.step(false), (0, 1));
+        assert!(ring.has_pending);
+        assert_eq!(ring.step(false), (1, 0));
+        assert!(ring.has_pending);
+
+        // 再次遇到 sync_current=true 时丢弃旧缓存、同步读回 curr，并置 has_pending=false
+        assert_eq!(ring.step(true), (0, 0));
+        assert!(!ring.has_pending);
     }
 }
