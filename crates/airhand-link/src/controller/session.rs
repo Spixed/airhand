@@ -18,7 +18,8 @@ use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, HostMsg,
-    MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction, VideoReport,
+    MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SessionPermissions, SystemAction,
+    VideoReport,
 };
 use airhand_proto::{MAX_STREAMS, datagram};
 use anyhow::Result;
@@ -303,6 +304,10 @@ pub enum SessionEvent {
     Privacy {
         state: PrivacyState,
         detail: Option<String>,
+    },
+    /// 宿主机实时更新或收紧的细粒度权限
+    Permissions {
+        permissions: SessionPermissions,
     },
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
@@ -799,6 +804,10 @@ pub(super) async fn run(
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
                 }
+                HostMsg::GrantPermissions(permissions) => {
+                    let _ = out.event(SessionEvent::Permissions { permissions });
+                }
+                HostMsg::Annotation(_) | HostMsg::Fs(_) | HostMsg::Term(_) => {}
             }
         }
         #[allow(unreachable_code)]

@@ -74,6 +74,12 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// 是否收藏星标
+    #[serde(default)]
+    pub starred: bool,
+    /// 可选设备分组名称
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// 认识的鼠标模式（自动是默认，不记）
@@ -107,6 +113,7 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
         d.alias = d.alias.as_deref().map(clip).filter(|a| !a.is_empty());
         d.host_key = d.host_key.as_deref().and_then(host_key);
         d.mouse = d.mouse.as_deref().and_then(mouse_mode).map(Into::into);
+        d.group = d.group.as_deref().map(clip).filter(|g| !g.is_empty());
     }
     list
 }
@@ -178,6 +185,11 @@ fn from_table(t: &Table) -> Option<Device> {
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
+        starred: t.get("starred").and_then(Item::as_bool) == Some(true),
+        group: {
+            let g = str_of("group");
+            (!g.is_empty()).then_some(g)
+        },
     })
 }
 
@@ -279,6 +291,12 @@ pub fn to_table(d: &Device) -> Option<Table> {
     if let Some(k) = d.host_key.as_deref().and_then(host_key) {
         t["host_key"] = toml_edit::value(k);
     }
+    if d.starred {
+        t["starred"] = toml_edit::value(true);
+    }
+    if let Some(g) = d.group.as_deref().map(clip).filter(|g| !g.is_empty()) {
+        t["group"] = toml_edit::value(g);
+    }
     Some(t)
 }
 
@@ -369,6 +387,8 @@ mod tests {
             mouse: Some("game".into()),
             swap_ctrl_command: true,
             host_key: Some("ab".repeat(32)),
+            starred: false,
+            group: None,
         }
     }
 
@@ -392,6 +412,8 @@ mod tests {
     fn table_roundtrip() {
         let mut d = device("482913", 1_762_597_230_000);
         d.alias = Some("设计部".into());
+        d.starred = true;
+        d.group = Some("公司".into());
         let t = to_table(&d).unwrap();
         assert_eq!(from_table(&t), Some(d.clone()));
         // 没有可选项的也行

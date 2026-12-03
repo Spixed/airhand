@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Speed
@@ -79,12 +80,15 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.core.Code
+import app.airhand.android.core.Codec
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Preset
+import app.airhand.android.core.ThemeMode
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
+import app.airhand.android.controller.VideoDecoder
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -94,6 +98,7 @@ import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Messages
+import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
@@ -148,10 +153,18 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             )
             val onText = stringResource(R.string.on)
             val offText = stringResource(R.string.off)
+            val defQ = s.resolvedQuality(VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264)
+            val matched = Preset.match(defQ)
+            val qualitySummary = matched?.let { presetName(it) } ?: stringResource(R.string.preset_custom)
+            CategoryRow(
+                Icons.Outlined.Palette,
+                stringResource(R.string.theme_title),
+                themeName(s.themeMode),
+            ) { dialog = "theme" }
             CategoryRow(
                 Icons.Outlined.HighQuality,
                 stringResource(R.string.cat_video),
-                "${presetName(Preset.of(s.preset))} · ${stringResource(R.string.auto_rotate)} ${if (s.autoRotate) onText else offText}",
+                "$qualitySummary · ${stringResource(R.string.auto_rotate)} ${if (s.autoRotate) onText else offText}",
             ) { category = SettingsCategory.VIDEO }
             CategoryRow(
                 Icons.AutoMirrored.Outlined.VolumeUp,
@@ -214,7 +227,11 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
 
             when (current) {
                 SettingsCategory.VIDEO -> {
-                    Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), presetName(Preset.of(s.preset))) { dialog = "preset" }
+                    val defQ = s.resolvedQuality(VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264)
+                    val matched = Preset.match(defQ)
+                    val qLabel = matched?.let { presetName(it) }
+                        ?: "${if (defQ.maxShort == 0) stringResource(R.string.quality_native) else "${defQ.maxShort}p"} · ${defQ.fps}fps · ${app.airhand.android.core.Quality.formatKbps(defQ.kbps)}"
+                    Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), qLabel) { dialog = "preset" }
                     Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
                         app.updateSettings { it.copy(showStats = v) }
                     }
@@ -409,22 +426,38 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 app.forgetPaired()
             },
         )
-        "preset" -> ChoiceDialog(
-            title = stringResource(R.string.default_quality),
-            options = Preset.entries,
-            selected = Preset.of(s.preset),
-            label = { p ->
-                Column {
-                    Text(presetName(p))
-                    Text(presetDesc(p), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            },
+        "theme" -> ChoiceDialog(
+            title = stringResource(R.string.theme_title),
+            options = ThemeMode.entries,
+            selected = s.themeMode,
+            label = { m -> Text(themeName(m)) },
             onDismiss = { dialog = null },
-            onSelect = { p ->
+            onSelect = { m ->
                 dialog = null
-                app.updateSettings { it.copy(preset = p.id) }
+                app.updateSettings { it.copy(themeMode = m) }
             },
         )
+        "preset" -> {
+            val defQ = s.resolvedQuality(VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264)
+            AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text(stringResource(R.string.default_quality)) },
+                text = {
+                    Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                        QualityControls(
+                            quality = defQ,
+                            usableCodecs = Codec.PRIORITY.reversed().filter { it in VideoDecoder.decodable },
+                            onChange = { next -> app.updateSettings { it.withQuality(next) } },
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { dialog = null }) {
+                        Text(stringResource(R.string.close))
+                    }
+                },
+            )
+        }
         "mode" -> ChoiceDialog(
             title = stringResource(R.string.touch_mode),
             options = TouchMode.entries,
@@ -708,6 +741,15 @@ private fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolea
 }
 
 @Composable
+fun themeName(m: ThemeMode): String = stringResource(
+    when (m) {
+        ThemeMode.LIGHT -> R.string.theme_light
+        ThemeMode.DARK -> R.string.theme_dark
+        ThemeMode.SYSTEM -> R.string.theme_system
+    },
+)
+
+@Composable
 fun presetName(p: Preset): String = stringResource(
     when (p) {
         Preset.SAVER -> R.string.preset_saver
@@ -715,6 +757,7 @@ fun presetName(p: Preset): String = stringResource(
         Preset.SMOOTH -> R.string.preset_smooth
         Preset.HD -> R.string.preset_hd
         Preset.NATIVE -> R.string.preset_native
+        Preset.ULTRA -> R.string.preset_ultra
     },
 )
 
@@ -726,6 +769,7 @@ fun presetDesc(p: Preset): String = stringResource(
         Preset.SMOOTH -> R.string.preset_smooth_desc
         Preset.HD -> R.string.preset_hd_desc
         Preset.NATIVE -> R.string.preset_native_desc
+        Preset.ULTRA -> R.string.preset_ultra_desc
     },
 )
 

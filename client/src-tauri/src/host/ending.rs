@@ -299,6 +299,15 @@ pub fn shutdown() {
     }
 }
 
+/// 第 4 层熔断保护强制锁屏（无视 `lock_on_end`，直接调用 `LockWorkStation`）。
+#[cfg(windows)]
+pub(crate) fn lock_now() {
+    if cfg!(test) {
+        return;
+    }
+    imp::lock();
+}
+
 #[cfg(windows)]
 mod imp {
     use std::time::{Duration, Instant};

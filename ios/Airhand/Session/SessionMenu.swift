@@ -118,8 +118,8 @@ struct SessionMenu: View {
             }
             .frame(maxWidth: .infinity, minHeight: 74)
             .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(on ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card))
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(on ? Theme.accent : Theme.card)
             }
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.stroke))
             .opacity(dim ? 0.5 : 1)
@@ -136,7 +136,11 @@ struct SessionMenu: View {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
             }
             NavigationLink { QualityPage(app: app, session: session) } label: {
-                row("sparkles.tv", L.t("menu_quality"), value: Preset.match(session.quality).map { L.t("preset_\($0.rawValue)") })
+                row(
+                    "sparkles.tv",
+                    L.t("menu_quality"),
+                    value: Preset.match(session.quality).map { L.t("preset_\($0.rawValue)") } ?? L.t("preset_custom"),
+                )
             }
             if !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
@@ -166,7 +170,7 @@ struct SessionMenu: View {
 
     private func row(_ icon: String, _ title: String, value: String? = nil) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.c3).frame(width: 24)
+            Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 24)
             Text(title).foregroundStyle(Theme.text)
             Spacer()
             if let value { Text(value).foregroundStyle(Theme.sub).font(.subheadline) }
@@ -242,47 +246,18 @@ struct QualityPage: View {
 
     var body: some View {
         List {
-            Section {
-                ForEach(Preset.allCases) { p in
-                    Button {
-                        session.setQuality(p.quality(session.quality.codec))
-                        app.settings.preset = p.rawValue
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L.t("preset_\(p.rawValue)")).foregroundStyle(Theme.text)
-                                Text(L.t("preset_\(p.rawValue)_desc")).font(.caption).foregroundStyle(Theme.sub)
-                            }
-                            Spacer()
-                            if Preset.match(session.quality) == p { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
-                        }
-                    }
-                }
-            }
-            Section(L.t("codec")) {
-                let usable = session.usableCodecs
-                let auto = app.settings.codec.isEmpty || !usable.contains(where: { $0.wire == app.settings.codec })
-                Button {
-                    session.setCodec(nil)
-                } label: {
-                    HStack {
-                        Text(L.t("codec_auto_value", usable.first?.short ?? "H.264")).foregroundStyle(Theme.text)
-                        Spacer()
-                        if auto { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
-                    }
-                }
-                ForEach(usable) { c in
-                    Button {
-                        session.setCodec(c)
-                    } label: {
-                        HStack {
-                            Text(c.label).foregroundStyle(Theme.text)
-                            Spacer()
-                            if !auto && session.quality.codec == c { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
-                        }
-                    }
-                }
-                if let e = session.encoder {
+            QualityControlsSections(
+                quality: Binding(
+                    get: { session.quality },
+                    set: { next in
+                        session.setQuality(next)
+                        app.settings.applyQuality(next)
+                    },
+                ),
+                usableCodecs: session.usableCodecs,
+            )
+            if let e = session.encoder {
+                Section {
                     Text(L.t("encoder_info", e.codec.label, e.width, e.height, e.name, e.hardware ? L.t("hardware") : L.t("software")))
                         .font(.caption).foregroundStyle(Theme.sub)
                 }
@@ -327,7 +302,7 @@ struct ClipboardPage: View {
 
     private func item(_ icon: String, _ t: String, _ d: String) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: icon).foregroundStyle(Theme.c3).frame(width: 26)
+            Image(systemName: icon).foregroundStyle(Theme.accent).frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
                 Text(L.t(t)).foregroundStyle(Theme.text)
                 Text(L.t(d)).font(.caption).foregroundStyle(Theme.sub)
@@ -358,13 +333,13 @@ struct DisplaysPage: View {
             ForEach(session.displays) { d in
                 Button { session.selectDisplay(d.index) } label: {
                     HStack {
-                        Image(systemName: "display").foregroundStyle(Theme.c3)
+                        Image(systemName: "display").foregroundStyle(Theme.accent)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(d.name.isEmpty ? L.t("display_n", d.index + 1) : d.name).foregroundStyle(Theme.text)
                             Text("\(d.width)×\(d.height)\(d.primary ? " · " + L.t("display_primary") : "")").font(.caption).foregroundStyle(Theme.sub)
                         }
                         Spacer()
-                        if d.index == session.currentDisplay { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
+                        if d.index == session.currentDisplay { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                     }
                 }
             }
@@ -456,7 +431,7 @@ struct GamePage: View {
                     let selected = (store.active(session.code)?.id ?? store.pref(session.code).layout) == l.id
                     Button { store.select(session.code, l.id) } label: {
                         HStack {
-                            Image(systemName: selected ? "largecircle.fill.circle" : "circle").foregroundStyle(selected ? Theme.c3 : Theme.faint)
+                            Image(systemName: selected ? "largecircle.fill.circle" : "circle").foregroundStyle(selected ? Theme.accent : Theme.faint)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(l.name).foregroundStyle(Theme.text)
                                 Text("\(l.items.count)").font(.caption).foregroundStyle(Theme.sub)

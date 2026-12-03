@@ -155,11 +155,11 @@ private fun TvHome(onSettings: () -> Unit) {
     fun connect(c: String) {
         // 输入的是配对码：带着它连刚才那台
         pairingFor?.let { target ->
-            if (c.length != 6) return
+            if (!app.airhand.android.core.Pairing.isValid(c)) return
             pairingFor = null
             error = null
             code = ""
-            app.startSession(target, viewOnly = true, pairing = c)
+            app.startSession(target, viewOnly = true, pairing = app.airhand.android.core.Pairing.normalize(c))
             return
         }
         val parsed = Code.parse(c) ?: run {
@@ -333,6 +333,26 @@ private fun TvHome(onSettings: () -> Unit) {
                 Text(stringResource(R.string.tv_device_delete_hint), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
         }
+    }
+
+    pairingFor?.let { target ->
+        val hint = stringResource(R.string.pairing_hint)
+        app.airhand.android.ui.EditTextDialog(
+            title = stringResource(R.string.pairing_title),
+            initial = "",
+            label = stringResource(R.string.pairing_label),
+            supporting = error,
+            placeholder = "Ab23 Cd45",
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
+            validate = { if (app.airhand.android.core.Pairing.isValid(it)) null else hint },
+            onDismiss = { pairingFor = null },
+            onSave = {
+                pairingFor = null
+                error = null
+                code = ""
+                app.startSession(target, viewOnly = true, pairing = app.airhand.android.core.Pairing.normalize(it))
+            },
+        )
     }
 
     deleting?.let { d ->

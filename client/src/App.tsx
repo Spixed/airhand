@@ -1,17 +1,30 @@
 import { useEffect, useRef } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectView } from "./components/ConnectView";
+import { DevicesView } from "./components/DevicesView";
 import { GridView } from "./components/GridView";
+import { PairedDevicesView } from "./components/PairedDevicesView";
 import { Popouts } from "./components/PopoutView";
 import { SessionView } from "./components/SessionView";
+import { SettingsView } from "./components/SettingsView";
+import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
-import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "./lib/actions";
+import {
+  allowClose,
+  applyFullscreen,
+  closeTab,
+  loadDevices,
+  loadGeneralSettings,
+  loadHostState,
+  reopenLast,
+} from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
 import { store, useStore } from "./lib/store";
+import "./lib/theme";
 
 markPlatform();
 
@@ -49,16 +62,20 @@ function shortcut(e: KeyboardEvent): boolean {
 
 function Console() {
   const view = useStore((s) => s.view);
+  const nav = useStore((s) => s.nav);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
+    const unHost = api.onHostStateChanged(store.setHostState);
     void api.appInfo().then((info) => {
       store.setApp(info);
       setLang(info.lang);
     });
     void api.serverStatus().then(store.setServer);
+    void loadHostState();
+    void loadGeneralSettings();
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
@@ -99,6 +116,7 @@ function Console() {
       unStatus();
       unOnline();
       unLang();
+      unHost();
       unUpdate?.();
       unClose?.();
       unWinFs();
@@ -127,7 +145,20 @@ function Console() {
         ) : active ? (
           <SessionView key={active.id} s={active} />
         ) : (
-          <ConnectView />
+          <div className="console-shell">
+            <Sidebar />
+            <div className="console-content">
+              {nav === "devices" ? (
+                <DevicesView />
+              ) : nav === "paired" && api.kind === "desktop" ? (
+                <PairedDevicesView />
+              ) : nav === "settings" ? (
+                <SettingsView />
+              ) : (
+                <ConnectView />
+              )}
+            </div>
+          </div>
         )}
       </main>
       <ConfirmDialog />

@@ -43,6 +43,8 @@ object Messages {
         "pairingRequired" -> R.string.problem_pairing_required
         "pairingFailed" -> R.string.problem_pairing_failed
         "pairingUnavailable" -> R.string.problem_pairing_unavailable
+        "remoteAssistDisabled" -> R.string.problem_remote_assist_disabled
+        "connectionRejected" -> R.string.problem_connection_rejected
         "peerIncompatible" -> if ((p.peer ?: 0) > (p.ours ?: 0)) R.string.problem_peer_incompatible_update_app
         else R.string.problem_peer_incompatible_update_peer
         "hostEnded" -> R.string.problem_host_ended

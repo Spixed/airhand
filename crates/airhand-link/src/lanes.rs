@@ -68,6 +68,8 @@ pub struct Inbox {
     pub bulk: LaneStreams,
     /// 文件通道：剪贴板里的文件，每次取用一条帧流（见 `airhand_proto::files`）
     pub files: LaneStreams,
+    /// 持久终端 PTY 通道（Phase 3 预留）
+    pub terminal: LaneStreams,
     /// 声音数据报（整个数据报，还是密文）
     pub audio: mpsc::Receiver<Bytes>,
     /// 控制数据报（同上）和它从哪条路来（探测要从同一条路弹回去）。直连通着时 Ping、Pong、确认两条路各来一份，
@@ -89,6 +91,7 @@ impl Inbox {
         let control = take(SessionLane::Control);
         let bulk = take(SessionLane::Bulk);
         let files = take(SessionLane::File);
+        let terminal = take(SessionLane::Terminal);
         let video = (0..airhand_proto::MAX_STREAMS)
             .map(|s| take(SessionLane::Video(s)))
             .collect();
@@ -99,6 +102,7 @@ impl Inbox {
             video,
             bulk,
             files,
+            terminal,
             audio,
             datagrams,
             feed: Feed {

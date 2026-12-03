@@ -50,7 +50,7 @@ use std::time::Duration;
 
 use airhand_link::Problem;
 use airhand_link::secure::Identity;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tracing::{info, warn};
@@ -263,7 +263,7 @@ fn show_console_window(app: &AppHandle) {
                 "window.__AIRHAND_LANG__ = {:?};",
                 i18n::current().code()
             ))
-            .inner_size(1360.0, 860.0)
+            .inner_size(1040.0, 680.0)
             .min_inner_size(820.0, 560.0)
             .center()
             .incognito(true)
@@ -366,7 +366,7 @@ fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
 }
 
 fn on_console_destroyed(app: &AppHandle) {
-    // 关掉控制台：控制端服务和它的会话停下。被控端照常运行
+    // 关掉控制台：控制端服务和它的会话停下。若用户已关闭开机自启且服务已停止，则不再后台滞留。
     set_console_service(app, false);
     // 弹出窗口里的画面是控制台画的，控制台没了它们也就没用了
     popout::close_all(app);
@@ -380,6 +380,11 @@ fn on_console_destroyed(app: &AppHandle) {
         std::mem::take(&mut *app.state::<AppState>().webview_dirs.lock().unwrap());
     for d in dirs {
         ephemeral::remove_in_background(d);
+    }
+    let state = app.state::<AppState>();
+    let no_host = state.services.lock().unwrap().host.is_none();
+    if no_host && !config::settings().autostart {
+        app.exit(0);
     }
 }
 
@@ -453,6 +458,7 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                 // 仅为当前用户安装：登录时自动启动是本用户的启动项，托盘自己改（先写配置文件：它为准）
                 let hub = state.hub.clone();
                 let on = !current;
+                let app_h = app.clone();
                 std::thread::spawn(move || {
                     match config::save_autostart(on)
                         .and_then(|()| winsvc::user::choose_autostart(on))
@@ -460,14 +466,26 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                         Ok(()) => {
                             info!(on, "autostart changed");
                             hub.send_modify(|s| s.user_autostart = Some(on));
+                            // Issue #105：关闭用户级自启且没有开控制台和活跃远控时停止后台宿主机滞留
+                            if !on
+                                && app_h.get_webview_window(CONSOLE).is_none()
+                                && hub.borrow().host.controllers.is_empty()
+                            {
+                                app_h.state::<AppState>().services.lock().unwrap().host = None;
+                            }
                         }
                         Err(e) => warn!("can't change autostart: {e:#}"),
                     }
                 });
-            } else if let (Some(current), Some(Hosting::Service(link))) =
-                (service, &state.services.lock().unwrap().host)
-            {
-                link.send(winsvc::ipc::ToAgent::SetAutostart { on: !current });
+            } else if let Some(current) = service {
+                let next = !current;
+                let sv_has_host = state.services.lock().unwrap().host.is_some();
+                if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                    link.send(winsvc::ipc::ToAgent::SetAutostart { on: next });
+                } else if next && !sv_has_host && state.service_mode {
+                    let hosting = start_service_link(app, &state.hub);
+                    state.services.lock().unwrap().host = Some(hosting);
+                }
             }
             // 勾选项被点击时系统会自动翻转勾选状态：先按原来的设置重建菜单，改好了（被控端确认后）再刷新
             state.hub.send_modify(|_| {});
@@ -546,12 +564,17 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         }
         "quit" => {
             let state = app.state::<AppState>();
-            // Windows 安装版：退出 = 被控端也停止（和直接运行时一样，退出后本机不能再被控制）
+            // Windows 安装版：退出 = 被控端也停止（非管理员 DACL 拦截时通过认证 IPC 请 SYSTEM 代理停止服务）
             #[cfg(windows)]
             if state.service_mode
                 && let Err(e) = winsvc::stop()
             {
-                warn!("can't stop the Airhand service: {e:#}");
+                if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                    link.send(winsvc::ipc::ToAgent::StopServiceForQuit);
+                    std::thread::sleep(Duration::from_millis(120));
+                } else {
+                    warn!("can't stop the Airhand service: {e:#}");
+                }
             }
             let mut sv = state.services.lock().unwrap();
             sv.host = None;
@@ -604,18 +627,14 @@ async fn devices_load() -> Vec<devices::Device> {
         .unwrap_or_default()
 }
 
-/// 保存我的设备（控制台传来整个列表）
-#[tauri::command]
-#[cfg_attr(not(windows), allow(unused_variables))]
-async fn devices_save(
-    state: tauri::State<'_, AppState>,
+async fn save_devices_list(
+    state: &AppState,
     devices: Vec<devices::Device>,
 ) -> Result<(), Problem> {
     let list = tauri::async_runtime::spawn_blocking(move || devices::for_file(devices))
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
-    // Windows 安装版：配置文件在安装目录里，由服务里的被控端维护（托盘没有写权限），经命名管道交给它写
     #[cfg(windows)]
     if state.service_mode {
         let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
@@ -630,10 +649,616 @@ async fn devices_save(
             )),
         };
     }
+    #[cfg(not(windows))]
+    let _ = state;
     tauri::async_runtime::spawn_blocking(move || config::save_devices(&list))
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 保存我的设备（控制台传来整个列表）
+#[tauri::command]
+async fn devices_save(
+    state: tauri::State<'_, AppState>,
+    devices: Vec<devices::Device>,
+) -> Result<(), Problem> {
+    save_devices_list(&state, devices).await
+}
+
+/// Phase 1B「本设备」与安全策略完整状态快照。
+///
+/// 当 `allow_remote_assist == false` 时不暴露可用控制码或临时配对码。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostStateSnapshot {
+    pub allow_remote_assist: bool,
+    pub require_local_confirm: bool,
+    pub control_code: Option<u32>,
+    pub formatted_control_code: Option<String>,
+    pub temp_pairing_code: Option<String>,
+    pub formatted_temp_pairing_code: Option<String>,
+    pub pairing_locked: bool,
+    pub auth_mode: airhand_link::host::AuthMode,
+    pub refresh_policy: airhand_link::host::RefreshPolicy,
+    pub fixed_code: airhand_link::host::FixedCodeStatus,
+    pub server_state: airhand_link::ServerState,
+    pub controllers: Vec<status::Controller>,
+    pub paired_devices: Vec<airhand_link::host::Paired>,
+}
+
+pub(crate) fn build_host_state_snapshot(host: &status::HostStatus) -> HostStateSnapshot {
+    let allow = host.allow_remote_assist;
+    let control_code = if allow { host.code } else { None };
+    let formatted_control_code = control_code.map(airhand_proto::format_code);
+    let temp_pairing_code = if allow {
+        host.pairing.clone()
+    } else {
+        None
+    };
+    let formatted_temp_pairing_code = temp_pairing_code
+        .as_deref()
+        .map(airhand_proto::format_pairing);
+    HostStateSnapshot {
+        allow_remote_assist: allow,
+        require_local_confirm: host.require_local_confirm,
+        control_code,
+        formatted_control_code,
+        temp_pairing_code,
+        formatted_temp_pairing_code,
+        pairing_locked: host.pairing_locked,
+        auth_mode: host.auth_mode,
+        refresh_policy: host.refresh_policy,
+        fixed_code: host.fixed_code_status,
+        server_state: host.server.clone(),
+        controllers: host.controllers.clone(),
+        paired_devices: host.paired_devices.clone(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneralSettingsSnapshot {
+    pub autostart: bool,
+    pub start_minimized: bool,
+    pub lock_on_end: bool,
+    pub prevent_sleep: Option<bool>,
+    pub clipboard_sync: bool,
+    pub privacy_mode: bool,
+    pub lock_on_circuit_break: bool,
+    pub language: Option<Lang>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneralSettingsPatch {
+    pub autostart: Option<bool>,
+    pub start_minimized: Option<bool>,
+    pub lock_on_end: Option<bool>,
+    pub prevent_sleep: Option<bool>,
+    pub clipboard_sync: Option<bool>,
+    pub lock_on_circuit_break: Option<bool>,
+    pub language: Option<Lang>,
+}
+
+fn active_remote_count(state: &AppState) -> usize {
+    state.hub.borrow().host.controllers.len()
+}
+
+fn require_physical(state: &AppState, action: &str) -> Result<(), Problem> {
+    host::input_guard::require_physical_input(action, active_remote_count(state))
+}
+
+/// 获取宿主机被控完整状态
+#[tauri::command]
+fn host_state(state: tauri::State<'_, AppState>) -> HostStateSnapshot {
+    build_host_state_snapshot(&state.hub.borrow().host)
+}
+
+#[tauri::command]
+fn host_set_allow_remote_assist(
+    state: tauri::State<'_, AppState>,
+    on: bool,
+) -> Result<(), Problem> {
+    require_physical(&state, "host_set_allow_remote_assist")?;
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            let gate = h.gate().clone();
+            std::thread::spawn(move || gate.set_allow_remote_assist(on));
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::SetAllowRemoteAssist { on });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_set_require_local_confirm(
+    state: tauri::State<'_, AppState>,
+    on: bool,
+) -> Result<(), Problem> {
+    if !on {
+        require_physical(&state, "host_set_require_local_confirm")?;
+    }
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            let gate = h.gate().clone();
+            std::thread::spawn(move || gate.set_require_local_confirm(on));
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::SetRequireLocalConfirm { on });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_set_auth_mode(
+    state: tauri::State<'_, AppState>,
+    mode: airhand_link::host::AuthMode,
+) -> Result<(), Problem> {
+    require_physical(&state, "host_set_auth_mode")?;
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            let gate = h.gate().clone();
+            std::thread::spawn(move || gate.set_auth_mode(mode));
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::SetAuthMode { mode });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_set_refresh_policy(
+    state: tauri::State<'_, AppState>,
+    policy: airhand_link::host::RefreshPolicy,
+) -> Result<(), Problem> {
+    require_physical(&state, "host_set_refresh_policy")?;
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            let gate = h.gate().clone();
+            std::thread::spawn(move || gate.set_refresh_policy(policy));
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::SetRefreshPolicy { policy });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_refresh_pairing_code(state: tauri::State<'_, AppState>) -> Result<(), Problem> {
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            let gate = h.gate().clone();
+            std::thread::spawn(move || gate.new_pairing_code());
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::NewPairingCode);
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+async fn host_set_fixed_code(
+    state: tauri::State<'_, AppState>,
+    code: Option<String>,
+    allow_permanent: Option<bool>,
+) -> Result<(), Problem> {
+    require_physical(&state, "host_set_fixed_code")?;
+    if let Some(raw) = code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        airhand_proto::validate_fixed_code(raw).map_err(Problem::failed)?;
+    }
+    enum Target {
+        InProcess(std::sync::Arc<host::gate::DesktopGate>),
+        #[cfg(windows)]
+        Service,
+    }
+    let target = {
+        let sv = state.services.lock().unwrap();
+        match &sv.host {
+            Some(Hosting::InProcess(h)) => Target::InProcess(h.gate().clone()),
+            #[cfg(windows)]
+            Some(Hosting::Service(link)) => {
+                link.send(winsvc::ipc::ToAgent::SetFixedCode {
+                    code: code.clone(),
+                    allow_permanent,
+                });
+                Target::Service
+            }
+            None => return Err(Problem::failed("host service is not running")),
+        }
+    };
+    match target {
+        Target::InProcess(gate) => {
+            tauri::async_runtime::spawn_blocking(move || gate.set_fixed_code(code, allow_permanent))
+                .await
+                .map_err(Problem::failed)?
+                .map_err(Problem::failed)
+        }
+        #[cfg(windows)]
+        Target::Service => Ok(()),
+    }
+}
+
+#[tauri::command]
+fn host_paired_list(state: tauri::State<'_, AppState>) -> Vec<airhand_link::host::Paired> {
+    state.hub.borrow().host.paired_devices.clone()
+}
+
+#[tauri::command]
+fn host_paired_update(
+    state: tauri::State<'_, AppState>,
+    key: String,
+    note: Option<String>,
+    starred: Option<bool>,
+    permissions: Option<airhand_proto::session::SessionPermissions>,
+) -> Result<(), Problem> {
+    if permissions.is_some_and(|p| p.admin_uac) {
+        require_physical(&state, "host_paired_update(admin_uac)")?;
+    }
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            let gate = h.gate().clone();
+            std::thread::spawn(move || {
+                gate.update_paired(&key, note, starred, permissions);
+            });
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::UpdatePaired {
+                key,
+                note,
+                starred,
+                permissions,
+            });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_paired_revoke(state: tauri::State<'_, AppState>, key: String) -> Result<(), Problem> {
+    require_physical(&state, "host_paired_revoke")?;
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            let gate = h.gate().clone();
+            std::thread::spawn(move || {
+                gate.revoke_paired(&key);
+            });
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::RevokePaired { key });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_forget_paired(state: tauri::State<'_, AppState>) -> Result<(), Problem> {
+    require_physical(&state, "host_forget_paired")?;
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(h) => {
+            h.pairing(PairingCmd::Forget);
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_session_grant_permissions(
+    state: tauri::State<'_, AppState>,
+    session_id: u64,
+    permissions: airhand_proto::session::SessionPermissions,
+) -> Result<(), Problem> {
+    if permissions.control || permissions.admin_uac {
+        require_physical(&state, "host_session_grant_permissions")?;
+    }
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            h.gate().grant_session_permissions(session_id, permissions);
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::SessionGrantPermissions {
+                session_id,
+                permissions,
+            });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_session_downgrade_watch(
+    state: tauri::State<'_, AppState>,
+    session_id: u64,
+) -> Result<(), Problem> {
+    let current = state
+        .hub
+        .borrow()
+        .host
+        .controllers
+        .iter()
+        .find(|c| c.session_id == session_id)
+        .map(|c| c.permissions)
+        .unwrap_or_default();
+    let downgraded = current.apply_mode(airhand_proto::session::SessionMode::Watch);
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            h.gate().grant_session_permissions(session_id, downgraded);
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::SessionGrantPermissions {
+                session_id,
+                permissions: downgraded,
+            });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_session_decision(
+    state: tauri::State<'_, AppState>,
+    session_id: u64,
+    decision: host::gate::SessionDecision,
+) -> Result<(), Problem> {
+    if decision == host::gate::SessionDecision::AllowControl {
+        require_physical(&state, "host_session_decision(allowControl)")?;
+    }
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            h.gate().respond_approval(session_id, decision);
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::SessionDecision {
+                session_id,
+                decision,
+            });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+fn host_session_disconnect(state: tauri::State<'_, AppState>, session_id: u64) -> Result<(), Problem> {
+    let sv = state.services.lock().unwrap();
+    match &sv.host {
+        Some(Hosting::InProcess(h)) => {
+            h.gate()
+                .disconnect_session(session_id, airhand_proto::session::ByeReason::Kicked);
+            Ok(())
+        }
+        #[cfg(windows)]
+        Some(Hosting::Service(link)) => {
+            link.send(winsvc::ipc::ToAgent::DisconnectSession { session_id });
+            Ok(())
+        }
+        None => Err(Problem::failed("host service is not running")),
+    }
+}
+
+#[tauri::command]
+async fn recent_devices_list() -> Vec<devices::Device> {
+    tauri::async_runtime::spawn_blocking(devices::load)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn recent_device_star(
+    state: tauri::State<'_, AppState>,
+    code: String,
+    starred: bool,
+) -> Result<Vec<devices::Device>, Problem> {
+    let mut list = tauri::async_runtime::spawn_blocking(devices::load)
+        .await
+        .map_err(Problem::failed)?;
+    if let Some(d) = list.iter_mut().find(|d| d.code == code) {
+        d.starred = starred;
+    }
+    save_devices_list(&state, list.clone()).await?;
+    Ok(devices::normalize(list))
+}
+
+#[tauri::command]
+async fn recent_device_update(
+    state: tauri::State<'_, AppState>,
+    code: String,
+    alias: Option<String>,
+    group: Option<String>,
+) -> Result<Vec<devices::Device>, Problem> {
+    let mut list = tauri::async_runtime::spawn_blocking(devices::load)
+        .await
+        .map_err(Problem::failed)?;
+    if let Some(d) = list.iter_mut().find(|d| d.code == code) {
+        if alias.is_some() {
+            d.alias = alias.filter(|a| !a.trim().is_empty());
+        }
+        if group.is_some() {
+            d.group = group.filter(|g| !g.trim().is_empty());
+        }
+    }
+    save_devices_list(&state, list.clone()).await?;
+    Ok(devices::normalize(list))
+}
+
+#[tauri::command]
+async fn recent_device_remove(
+    state: tauri::State<'_, AppState>,
+    code: String,
+) -> Result<Vec<devices::Device>, Problem> {
+    let mut list = tauri::async_runtime::spawn_blocking(devices::load)
+        .await
+        .map_err(Problem::failed)?;
+    list.retain(|d| d.code != code);
+    save_devices_list(&state, list.clone()).await?;
+    Ok(devices::normalize(list))
+}
+
+#[tauri::command]
+async fn recent_devices_clear(state: tauri::State<'_, AppState>) -> Result<(), Problem> {
+    save_devices_list(&state, Vec::new()).await
+}
+
+#[tauri::command]
+fn general_settings_get(state: tauri::State<'_, AppState>) -> GeneralSettingsSnapshot {
+    let cfg = config::settings();
+    let st = state.hub.borrow();
+    let autostart = st
+        .service
+        .map(|s| s.autostart)
+        .or({
+            #[cfg(windows)]
+            {
+                st.user_autostart
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        })
+        .unwrap_or(cfg.autostart);
+    GeneralSettingsSnapshot {
+        autostart,
+        start_minimized: config::start_minimized(),
+        lock_on_end: st.host.lock_on_end.unwrap_or(cfg.lock_on_end),
+        prevent_sleep: st.host.prevent_sleep,
+        clipboard_sync: st.host.clipboard_sync,
+        privacy_mode: cfg.privacy_mode,
+        lock_on_circuit_break: cfg.lock_on_circuit_break,
+        language: cfg.language,
+    }
+}
+
+#[tauri::command]
+fn general_settings_update(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    patch: GeneralSettingsPatch,
+) -> Result<GeneralSettingsSnapshot, Problem> {
+    if let Some(lang) = patch.language {
+        set_lang(&app, lang);
+    }
+    if let Some(on) = patch.clipboard_sync {
+        #[cfg(windows)]
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(winsvc::ipc::ToAgent::SetClipboardSync { on });
+        } else {
+            let _ = config::save_clipboard_sync(on);
+            state.hub.send_modify(|s| s.host.clipboard_sync = on);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_clipboard_sync(on);
+            state.hub.send_modify(|s| s.host.clipboard_sync = on);
+        }
+    }
+    if let Some(on) = patch.lock_on_end
+        && let Some(h) = &state.services.lock().unwrap().host
+    {
+        h.set_lock_on_end(&state.hub, on);
+    }
+    if let Some(on) = patch.prevent_sleep
+        && let Some(h) = &state.services.lock().unwrap().host
+    {
+        h.set_prevent_sleep(&state.hub, on);
+    }
+    if let Some(on) = patch.lock_on_circuit_break {
+        let _ = config::save_lock_on_circuit_break(on);
+    }
+    if let Some(on) = patch.start_minimized {
+        config::set_runtime_start_minimized(on);
+        #[cfg(windows)]
+        if state.service_mode {
+            if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                link.send(winsvc::ipc::ToAgent::SetStartMinimized { on });
+            }
+        } else {
+            let _ = config::save_start_minimized(on);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_start_minimized(on);
+        }
+    }
+    if let Some(on) = patch.autostart {
+        #[cfg(windows)]
+        {
+            if let Some(current) = state.hub.borrow().user_autostart {
+                if current != on {
+                    let hub = state.hub.clone();
+                    std::thread::spawn(move || {
+                        if let Ok(()) = config::save_autostart(on)
+                            .and_then(|()| winsvc::user::choose_autostart(on))
+                        {
+                            hub.send_modify(|s| s.user_autostart = Some(on));
+                        }
+                    });
+                }
+            } else if state.service_mode {
+                let sv_has_host = state.services.lock().unwrap().host.is_some();
+                if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                    link.send(winsvc::ipc::ToAgent::SetAutostart { on });
+                } else if on && !sv_has_host {
+                    let hosting = start_service_link(&app, &state.hub);
+                    state.services.lock().unwrap().host = Some(hosting);
+                }
+            } else {
+                let _ = config::save_autostart(on);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_autostart(on);
+        }
+    }
+    Ok(general_settings_get(state))
 }
 
 /// 中转服务器的设置（控制台的服务器详情里显示、修改）
@@ -814,9 +1439,26 @@ fn update_set_auto_check(app: AppHandle, on: bool) {
     set_update_prefs(&app, None, Some(on));
 }
 
+#[tauri::command]
+fn open_config_dir() -> Result<(), Problem> {
+    let dir = config::path()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .ok_or_else(|| Problem::failed("configuration directory is unavailable"))?;
+    #[cfg(windows)]
+    let res = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("/usr/bin/open").arg(&dir).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    res.map(|_| ()).map_err(|e| Problem::failed(format!("{e}")))
+}
+
 // ───────────────────────────── 入口 ─────────────────────────────
 
 pub fn run() {
+    if std::env::args().any(|a| a == "--allow-permanent-fixed-code") {
+        config::set_cli_allow_permanent_fixed_code(true);
+    }
     // Windows：安装程序给卸载程序的环境变量不往下传（见 winsvc::forget_installer_env）
     #[cfg(windows)]
     winsvc::forget_installer_env();
@@ -940,9 +1582,33 @@ pub fn run() {
             update_open_page,
             update_set_channel,
             update_set_auto_check,
+            host_state,
+            host_set_allow_remote_assist,
+            host_set_require_local_confirm,
+            host_set_auth_mode,
+            host_set_refresh_policy,
+            host_refresh_pairing_code,
+            host_set_fixed_code,
+            host_paired_list,
+            host_paired_update,
+            host_paired_revoke,
+            host_forget_paired,
+            host_session_grant_permissions,
+            host_session_downgrade_watch,
+            host_session_decision,
+            host_session_disconnect,
+            recent_devices_list,
+            recent_device_star,
+            recent_device_update,
+            recent_device_remove,
+            recent_devices_clear,
+            general_settings_get,
+            general_settings_update,
+            open_config_dir,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            host::input_guard::start();
             if tray::available() {
                 tray::create(&handle)?;
             }
@@ -965,19 +1631,21 @@ pub fn run() {
             } else if dev_controller {
                 None
             } else {
-                Some(Hosting::InProcess(HostService::start(
-                    hub.clone(),
-                    HostCode::default(),
-                )))
+                let svc = HostService::start(hub.clone(), HostCode::default());
+                svc.gate().enable_interactive_confirm(true);
+                Some(Hosting::InProcess(svc))
             };
             app.state::<AppState>().services.lock().unwrap().host = hosting;
+            host::popup::start(handle.clone(), hub.clone());
             // 自动更新：macOS / Linux 换好了新版本之后退出（重新打开已经安排好了）；
             // Windows 由安装包停下这一份、装好后重新打开托盘
             let h = handle.clone();
             if let Some(u) = update::start(hub.clone(), update_target, move || h.exit(0)) {
                 let _ = app.state::<AppState>().updater.set(u);
             }
-            if dev_controller {
+            let silent_cli = std::env::args()
+                .any(|a| matches!(a.as_str(), "--minimized" | "--silent" | "--autostart"));
+            if dev_controller || (!config::settings().start_minimized && !silent_cli) {
                 open_console(&handle);
             }
             #[cfg(target_os = "macos")]
@@ -995,6 +1663,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let mut lang = None;
                 let mut update = None;
+                let mut last_host: Option<status::HostStatus> = None;
                 loop {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
@@ -1008,6 +1677,11 @@ pub fn run() {
                     if update.as_ref() != Some(&st.update) {
                         let _ = handle.emit_to(CONSOLE, "update-changed", &st.update);
                         update = Some(st.update);
+                    }
+                    if last_host.as_ref() != Some(&st.host) {
+                        let snap = build_host_state_snapshot(&st.host);
+                        let _ = handle.emit_to(CONSOLE, "host-state-changed", &snap);
+                        last_host = Some(st.host);
                     }
                     if rx.changed().await.is_err() {
                         break;
@@ -1105,9 +1779,19 @@ fn start_service_link(app: &AppHandle, hub: &StatusHub) -> Hosting {
     // 剪贴板里的文件：替服务里的被控端（SYSTEM）放进剪贴板、以登录的用户的身份读文件（见 winsvc::clip）
     // 任务一直跑到进程退出（不等它）
     drop(winsvc::clip::start_tray());
-    let app = app.clone();
+    let app_h = app.clone();
+    let hub_h = hub.clone();
     Hosting::Service(winsvc::ipc::AgentLink::start(hub.clone(), move || {
-        app.exit(0)
+        app_h.state::<AppState>().services.lock().unwrap().host = None;
+        hub_h.send_modify(|s| {
+            if let Some(svc) = &mut s.service {
+                svc.running = false;
+                svc.connected = false;
+            }
+        });
+        if app_h.get_webview_window(CONSOLE).is_none() {
+            app_h.exit(0);
+        }
     }))
 }
 
@@ -1337,5 +2021,29 @@ pub(crate) fn enable_dpi_awareness() {
         };
         // 清单中已声明；这里再设置一次以防万一（已设置时会返回错误，忽略即可）
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_state_snapshot_hides_codes_when_remote_assist_disabled() {
+        let mut st = status::HostStatus::default();
+        st.code = Some(123_456);
+        st.pairing = Some("Ab234CdE".into());
+        st.allow_remote_assist = true;
+        let visible = build_host_state_snapshot(&st);
+        assert_eq!(visible.control_code, Some(123_456));
+        assert_eq!(visible.formatted_control_code.as_deref(), Some("123 456"));
+        assert_eq!(visible.formatted_temp_pairing_code.as_deref(), Some("Ab23 4CdE"));
+
+        st.allow_remote_assist = false;
+        let hidden = build_host_state_snapshot(&st);
+        assert_eq!(hidden.control_code, None);
+        assert_eq!(hidden.formatted_control_code, None);
+        assert_eq!(hidden.temp_pairing_code, None);
+        assert_eq!(hidden.formatted_temp_pairing_code, None);
     }
 }

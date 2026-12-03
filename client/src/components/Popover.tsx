@@ -36,6 +36,11 @@ export function Popover({ className, onClose, children }: { className: string; o
     const anchor = el?.parentElement;
     if (!el || !anchor) return;
     const fit = () => {
+      if (el.closest(".dock-bottom")) {
+        const anchorTop = anchor.getBoundingClientRect().top;
+        el.style.setProperty("--pop-max-h", `${Math.max(160, anchorTop - BOTTOM_MARGIN)}px`);
+        return;
+      }
       // offsetTop 是相对 .menu-anchor 的布局位置，不受弹出动画（translateY）影响；
       // 锚点用 getBoundingClientRect：全屏时悬浮工具栏是用 transform 放下来的
       const top = anchor.getBoundingClientRect().top + el.offsetTop;

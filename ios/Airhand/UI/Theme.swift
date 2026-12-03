@@ -1,24 +1,34 @@
 import SwiftUI
+import UIKit
 
-/// 配色和图标的渐变一致（#7B5CFF → #4C7DFF → #12D3EE），深色界面，和 Android 版一样
+/// 工程软件极简自适应主题（浅色默认 / 中性深灰可选，移除紫青双色极光渐变）
 enum Theme {
-    static let c1 = Color(hex: 0x7B5CFF)
-    static let c2 = Color(hex: 0x4C7DFF)
-    static let c3 = Color(hex: 0x12D3EE)
-    static let accent = Color(hex: 0x5B7CFF)
-    static let good = Color(hex: 0x35D49A)
-    static let warn = Color(hex: 0xF5B84A)
-    static let bad = Color(hex: 0xFF5D6C)
-    static let bg = Color(hex: 0x0B0D14)
-    static let card = Color(hex: 0x151925)
-    static let cardHi = Color(hex: 0x1D2231)
-    static let stroke = Color.white.opacity(0.07)
-    static let text = Color(hex: 0xE9ECF5)
-    static let sub = Color(hex: 0xA9B0C3)
-    static let faint = Color(hex: 0x6B7389)
+    private static func dynamic(light: UInt32, dark: UInt32, alpha: Double = 1) -> Color {
+        Color(UIColor { traits in
+            let hex = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xff) / 255,
+                green: CGFloat((hex >> 8) & 0xff) / 255,
+                blue: CGFloat(hex & 0xff) / 255,
+                alpha: alpha,
+            )
+        })
+    }
 
-    static let gradient = LinearGradient(colors: [c1, c2, c3], startPoint: .topLeading, endPoint: .bottomTrailing)
-    static let softGradient = LinearGradient(colors: [c1.opacity(0.28), c2.opacity(0.18), c3.opacity(0.10)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let accent = dynamic(light: 0x2563EB, dark: 0x3B82F6)
+    static let accentSoft = dynamic(light: 0xEFF6FF, dark: 0x3B82F6, alpha: 0.14)
+    static let good = Color(hex: 0x16A34A)
+    static let warn = Color(hex: 0xD97706)
+    static let bad = Color(hex: 0xDC2626)
+
+    static let bg = dynamic(light: 0xFFFFFF, dark: 0x141619)
+    static let bgSidebar = dynamic(light: 0xF3F5F8, dark: 0x1A1D21)
+    static let card = dynamic(light: 0xFFFFFF, dark: 0x1E2228)
+    static let cardHi = dynamic(light: 0xEEF2F6, dark: 0x262B33)
+    static let stroke = dynamic(light: 0xE5E7EB, dark: 0x2D333B)
+    static let text = dynamic(light: 0x111827, dark: 0xF3F4F6)
+    static let sub = dynamic(light: 0x6B7280, dark: 0x9CA3AF)
+    static let faint = dynamic(light: 0x9CA3AF, dark: 0x6B7280)
 }
 
 extension Color {
@@ -28,7 +38,7 @@ extension Color {
     }
 }
 
-/// 圆角卡片
+/// 1pt 描边克制卡片
 struct Card<Content: View>: View {
     var padding: CGFloat = 16
     @ViewBuilder var content: Content
@@ -37,8 +47,8 @@ struct Card<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Theme.stroke))
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
     }
 }
 
@@ -50,18 +60,18 @@ struct SectionTitle: View {
     }
 }
 
-/// 渐变的主按钮
+/// 单蓝主按钮
 struct PrimaryButtonStyle: ButtonStyle {
     var enabled = true
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
             .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(Theme.gradient.opacity(enabled ? 1 : 0.35), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Theme.accent.opacity(enabled ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .scaleEffect(configuration.isPressed ? 0.99 : 1)
             .opacity(configuration.isPressed ? 0.9 : 1)
-            .animation(.spring(duration: 0.2), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 
@@ -73,10 +83,10 @@ struct SecondaryButtonStyle: ButtonStyle {
             .foregroundStyle(tint)
             .padding(.horizontal, 14)
             .frame(minHeight: 40)
-            .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(duration: 0.2), value: configuration.isPressed)
+            .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 
@@ -92,13 +102,12 @@ struct StatusPill: View {
                 ProgressView().controlSize(.mini).tint(color)
             } else {
                 Circle().fill(color).frame(width: 7, height: 7)
-                    .shadow(color: color.opacity(0.8), radius: 4)
             }
             Text(text).font(.caption.weight(.medium)).foregroundStyle(Theme.sub).lineLimit(1)
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(Theme.card, in: Capsule())
-        .overlay(Capsule().stroke(Theme.stroke))
+        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
     }
 }
 
@@ -109,36 +118,36 @@ struct DeviceIcon: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous).fill(Theme.softGradient)
-            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous).stroke(Color.white.opacity(0.08))
-            Image(systemName: os.symbol).font(.system(size: size * 0.42, weight: .medium)).foregroundStyle(.white)
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).fill(Theme.accentSoft)
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).stroke(Theme.stroke, lineWidth: 1)
+            Image(systemName: os.symbol).font(.system(size: size * 0.42, weight: .medium)).foregroundStyle(Theme.accent)
         }
         .frame(width: size, height: size)
     }
 }
 
-/// 底部弹出的提示条（可以带一个操作）
+/// 底部弹出的提示条
 struct ToastView: View {
     let toast: AppModel.Toast
     let action: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(toast.text).font(.subheadline).foregroundStyle(.white).lineLimit(3)
+            Text(toast.text).font(.subheadline).foregroundStyle(Theme.text).lineLimit(3)
             if let a = toast.action {
                 Spacer(minLength: 4)
-                Button(a, action: action).font(.subheadline.weight(.bold)).foregroundStyle(Theme.c3)
+                Button(a, action: action).font(.subheadline.weight(.bold)).foregroundStyle(Theme.accent)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.1)))
-        .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
         .padding(.horizontal, 16)
     }
 }
 
-/// 在任意视图上叠一个提示条（AppModel.toast），几秒后自动消失
+/// 在任意视图上叠一个提示条
 struct ToastHost: ViewModifier {
     @Bindable var app: AppModel
 
@@ -171,4 +180,82 @@ func relativeTime(_ t: Double) -> String {
     let f = RelativeDateTimeFormatter()
     f.unitsStyle = .short
     return f.localizedString(for: Date(timeIntervalSince1970: t), relativeTo: Date())
+}
+
+/// 跨端统一的画质预设 + 自定义（分辨率 / 帧率 / 码率对数滑块 / 自适应 / 编码格式）
+struct QualityControlsSections: View {
+    @Binding var quality: Quality
+    let usableCodecs: [Codec]
+
+    private var currentPreset: Preset? { Preset.match(quality) }
+
+    var body: some View {
+        Section(L.t("menu_quality")) {
+            ForEach(Preset.allCases) { p in
+                Button {
+                    quality = p.quality(quality.codec)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("preset_\(p.rawValue)")).foregroundStyle(Theme.text)
+                            Text(L.t("preset_\(p.rawValue)_desc")).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                        Spacer()
+                        if currentPreset == p {
+                            Image(systemName: "checkmark").foregroundStyle(Theme.accent)
+                        }
+                    }
+                }
+            }
+            if currentPreset == nil {
+                HStack {
+                    Text(L.t("preset_custom")).foregroundStyle(Theme.accent).fontWeight(.semibold)
+                    Spacer()
+                    Image(systemName: "checkmark").foregroundStyle(Theme.accent)
+                }
+            }
+        }
+
+        Section {
+            Picker(L.t("quality_resolution"), selection: $quality.maxShort) {
+                ForEach(Quality.resOptions, id: \.self) { res in
+                    Text(res == 0 ? L.t("quality_native") : (res == 2160 ? "4K" : "\(res)p")).tag(res)
+                }
+            }
+            Picker(L.t("quality_fps"), selection: $quality.fps) {
+                ForEach(Quality.fpsOptions, id: \.self) { fps in
+                    Text("\(fps) fps").tag(fps)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(L.t("quality_bitrate")).foregroundStyle(Theme.text)
+                    Spacer()
+                    Text(Quality.formatKbps(quality.kbps)).font(.subheadline.monospacedDigit()).foregroundStyle(Theme.accent)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Quality.kbpsToSlider(quality.kbps) },
+                        set: { quality.kbps = Quality.sliderToKbps($0) },
+                    ),
+                    in: 0...100,
+                )
+            }
+            Toggle(L.t("quality_adaptive"), isOn: $quality.adaptive)
+        }
+
+        Section(L.t("codec")) {
+            ForEach(usableCodecs) { c in
+                Button {
+                    quality.codec = c
+                } label: {
+                    HStack {
+                        Text(c.label).foregroundStyle(Theme.text)
+                        Spacer()
+                        if quality.codec == c { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                    }
+                }
+            }
+        }
+    }
 }

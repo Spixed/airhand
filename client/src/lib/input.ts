@@ -156,6 +156,8 @@ export class RemoteInput {
   private escHeld = false;
   /** 按住 Esc 够久就解除锁定的定时器 */
   private escTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 上一次上报给被控端的 Caps Lock 状态（Issue #122 同步大小写状态） */
+  private lastCaps: boolean | null = null;
 
   /** 鼠标的方式变了（相对移动 / 锁定 / 鼠标模式），界面据此刷新指针和工具栏 */
   onModeChange: (() => void) | null = null;
@@ -563,6 +565,13 @@ export class RemoteInput {
         this.swallowed.add(code);
         return;
       }
+      if (typeof e.getModifierState === "function") {
+        const caps = e.getModifierState("CapsLock");
+        if (caps !== this.lastCaps && code !== "CapsLock") {
+          this.lastCaps = caps;
+          this.enqueue([{ type: "syncLocks", capsLock: caps }], true);
+        }
+      }
       // 锁定时的 Esc（全屏时浏览器不再用它解除锁定）：照常发给对方，按住够久就解除，松开之前不发自动重复
       if (code === "Escape" && (this.escHeld || this.locked)) {
         if (e.repeat) return;
@@ -593,7 +602,7 @@ export class RemoteInput {
       events.push({ type: "key", code: this.outgoingCode(code), down: false });
       this.enqueue(events, true);
     });
-    on("blur", () => { this.cancelEscHold(); this.releaseAll(); });
+    on("blur", () => { this.lastCaps = null; this.cancelEscHold(); this.releaseAll(); });
   }
 
   private tapCaps() {

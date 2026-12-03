@@ -52,7 +52,10 @@ use crate::wire::{read_msg, write_msg};
 pub use crate::secure::{Admission, Gate};
 pub use clock::InputClock;
 pub use cursor::CursorCache;
-pub use pairing::{Paired, Pairing, PairingState, PairingStore};
+pub use pairing::{
+    AuthMode, FIXED_CODE_TTL_DAYS, FIXED_CODE_TTL_MS, FixedCodeStatus, Paired, Pairing,
+    PairingState, PairingStore, RefreshPolicy,
+};
 pub use queue::{Encoded, Outbox, SendError};
 pub use session::{
     Acks, Flows, MicSink, PEER_TIMEOUT, Platform, Request, Senders, Start, resolve_view, serve,

@@ -57,6 +57,11 @@ impl Injector {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         self.inner.release_all();
     }
+
+    #[cfg(windows)]
+    pub fn set_admin_uac(&mut self, allow: bool) {
+        self.inner.set_admin_uac(allow);
+    }
 }
 
 impl Drop for Injector {

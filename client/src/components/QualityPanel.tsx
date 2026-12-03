@@ -3,32 +3,26 @@ import type { Codec, QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
 import { ENHANCE_LEVELS } from "../lib/enhance";
-import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
+import {
+  CODEC_LABEL,
+  FPS_OPTIONS,
+  PRESETS,
+  RES_OPTIONS,
+  codecHint,
+  fmtKbps,
+  fromSlider,
+  matchPreset,
+  presetDesc,
+  presetName,
+  presetSettings,
+  toSlider,
+} from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore } from "../lib/store";
 import { IconInfo } from "./Icons";
 import { Popover } from "./Popover";
 
-const FPS = [15, 24, 30, 60, 90, 120];
-/** 没有 label 的是"原始分辨率"（文字随界面语言） */
-const RES: { v: number; label?: string }[] = [
-  { v: 720, label: "720p" },
-  { v: 1080, label: "1080p" },
-  { v: 1440, label: "1440p" },
-  { v: 2160, label: "4K" },
-  { v: 0 },
-];
-
-// 码率滑块使用对数刻度：0.5 ~ 100 Mbps（与协议里 QualitySettings 的上限 100_000 kbps 一致）
-const MIN_KBPS = 500;
-const MAX_KBPS = 100000;
-const toSlider = (kbps: number) => (Math.log(kbps / MIN_KBPS) / Math.log(MAX_KBPS / MIN_KBPS)) * 100;
-const fromSlider = (v: number) => {
-  const k = MIN_KBPS * Math.pow(MAX_KBPS / MIN_KBPS, v / 100);
-  return k >= 10000 ? Math.round(k / 1000) * 1000 : Math.round(k / 100) * 100;
-};
-export const fmtKbps = (k: number) =>
-  k >= 1000 ? `${(k / 1000).toFixed(k >= 10000 ? 0 : 1)} Mbps` : `${Math.round(k)} kbps`;
+export { fmtKbps } from "../lib/presets";
 
 /**
  * 左边一列的名称。有说明的带一个 ⓘ，鼠标停在名称上显示说明：说明文字不再平铺在面板里，窗口矮时也放得下。
@@ -75,7 +69,10 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   return (
     <Popover className="quality-panel" onClose={onClose}>
-      <div className="qp-head pop-title">{t("quality.title")}</div>
+      <div className="qp-head pop-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span>{t("quality.title")}</span>
+        {preset === null && <span className="badge info">{t("quality.custom")}</span>}
+      </div>
 
       <div className="qp-body">
         <div className="segmented wrap" role="group" aria-label={t("quality.preset")}>
@@ -89,15 +86,12 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               {presetName(p.id)}
             </button>
           ))}
-          <button className={preset === null ? "active" : ""} disabled>
-            {t("quality.custom")}
-          </button>
         </div>
 
         <div className="qp-grid">
           <Label text={t("quality.resolution")} />
           <div className="segmented">
-            {RES.map((r) => (
+            {RES_OPTIONS.map((r) => (
               <button key={r.v} className={cur.maxShort === r.v ? "active" : ""} onClick={() => apply({ maxShort: r.v })}>
                 {r.label ?? t("quality.native")}
               </button>
@@ -106,7 +100,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
           <Label text={t("quality.fps")} />
           <div className="segmented">
-            {FPS.map((f) => (
+            {FPS_OPTIONS.map((f) => (
               <button key={f} className={cur.fps === f ? "active" : ""} onClick={() => apply({ fps: f })}>
                 {f}
               </button>

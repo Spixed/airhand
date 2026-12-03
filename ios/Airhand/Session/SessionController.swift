@@ -238,7 +238,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyField.onEnter = { [weak self] in self?.keyboard.press("Enter") }
         keyField.onComposing = { [weak self] s in self?.keyboard.composing = s }
         keyField.onPresses = { [weak self] p, down in self?.hardwareKeys(p, down) ?? false }
-        accessory = UIHostingController(rootView: KeyBar(state: keyboard, os: session.os, hide: { [weak self] in self?.setKeyboard(false) }))
+        accessory = UIHostingController(rootView: KeyBar(app: app, state: keyboard, os: session.os, hide: { [weak self] in self?.setKeyboard(false) }))
         accessory.view.backgroundColor = .clear
         accessory.sizingOptions = [.intrinsicContentSize]
         accessory.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 54)
@@ -1058,7 +1058,6 @@ final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {
 final class FloatingMenuButton: UIView {
     var onTap: () -> Void = {}
     private let icon = UIImageView(image: UIImage(systemName: "circle.grid.2x2.fill"))
-    private let gradient = CAGradientLayer()
     private var right = UserDefaults.standard.object(forKey: "menu.right") as? Bool ?? true
     private var yFraction = UserDefaults.standard.object(forKey: "menu.y") as? CGFloat ?? 0.42
     private var area: CGRect = .zero
@@ -1068,14 +1067,10 @@ final class FloatingMenuButton: UIView {
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: Self.size, height: Self.size))
-        gradient.colors = [UIColor(Theme.c1).cgColor, UIColor(Theme.c2).cgColor, UIColor(Theme.c3).cgColor]
-        gradient.startPoint = CGPoint(x: 0, y: 0)
-        gradient.endPoint = CGPoint(x: 1, y: 1)
-        gradient.cornerRadius = Self.size / 2
-        gradient.opacity = 0.92
-        layer.addSublayer(gradient)
+        backgroundColor = UIColor(red: 37 / 255, green: 99 / 255, blue: 235 / 255, alpha: 0.92)
+        layer.cornerRadius = Self.size / 2
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.4
+        layer.shadowOpacity = 0.35
         layer.shadowRadius = 8
         layer.shadowOffset = CGSize(width: 0, height: 3)
         icon.tintColor = .white
@@ -1091,7 +1086,6 @@ final class FloatingMenuButton: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        gradient.frame = bounds
         icon.frame = bounds.insetBy(dx: 13, dy: 13)
     }
 

@@ -220,6 +220,71 @@ export const IconSearch = (p: P) =>
       <path d="M16 16l4.5 4.5" />
     </>,
   );
+export const IconSun = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </>,
+  );
+export const IconMoon = (p: P) =>
+  base(p, <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z" />);
+export const IconStar = (p: P & { filled?: boolean }) => (
+  <svg
+    width={p.size ?? 16}
+    height={p.size ?? 16}
+    viewBox="0 0 24 24"
+    fill={p.filled ? "currentColor" : "none"}
+    stroke="currentColor"
+    strokeWidth={1.75}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={p.className}
+    aria-hidden
+  >
+    <path d="M12 3.5l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.4l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3.5z" />
+  </svg>
+);
+export const IconEye = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </>,
+  );
+export const IconEyeOff = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M3 3l18 18M10.6 10.6a2.5 2.5 0 0 0 3.4 3.4M9.9 5.2A10.7 10.7 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.3M6.6 6.6A17.2 17.2 0 0 0 2 12s3.5 7 10 7c1.6 0 3-.4 4.3-1" />
+    </>,
+  );
+export const IconLock = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="4.5" y="10.5" width="15" height="10" rx="2.5" />
+      <path d="M8 10.5V7a4 4 0 0 1 8 0v3.5" />
+    </>,
+  );
+export const IconKey = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="8" cy="14.5" r="4" />
+      <path d="M11 11.5L19.5 3M16.5 6l2.5 2.5" />
+    </>,
+  );
+export const IconDesktop = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="3" y="4.5" width="18" height="12" rx="2" />
+      <path d="M8 20h8M12 16.5V20" />
+    </>,
+  );
 
 // 窗口按钮：细线图标（10×10），与 Windows 11 的标题栏按钮一致
 function win(children: React.ReactNode) {

@@ -19,6 +19,32 @@ use windows::Win32::System::StationsAndDesktops::{
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
+const DESKTOP_READOBJECTS: u32 = 0x0001;
+const DESKTOP_CREATEWINDOW: u32 = 0x0002;
+const DESKTOP_WRITEOBJECTS: u32 = 0x0040;
+const DESKTOP_SWITCHDESKTOP: u32 = 0x0100;
+
+/// 优先以 `GENERIC_ALL` 打开当前输入桌面；若因安全桌面受限 DACL 失败，则回退到注入所需最小权限集合，
+/// 避免 `admin_uac = true` 时在 Win11/SYSTEM 场景出现 `0x80070005`（Issue #117 / #96）。
+fn open_input_desktop() -> windows::core::Result<HDESK> {
+    unsafe {
+        if let Ok(d) = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
+        ) {
+            return Ok(d);
+        }
+        OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(
+                DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP | DESKTOP_CREATEWINDOW,
+            ),
+        )
+    }
+}
+
 thread_local! {
     /// 本线程切换过去的桌面（切到下一个桌面之后才能关闭它）
     static ATTACHED: Cell<Option<HDESK>> = const { Cell::new(None) };
@@ -45,11 +71,7 @@ fn name(desk: HDESK) -> Option<String> {
 /// 线程上有钩子时不能切换桌面（见模块说明）：先用它看一眼，要换的话先卸掉钩子再 [`follow`]
 pub fn on_input_desktop() -> bool {
     unsafe {
-        let Ok(input) = OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
-        ) else {
+        let Ok(input) = open_input_desktop() else {
             return true;
         };
         let target = name(input);
@@ -63,11 +85,7 @@ pub fn on_input_desktop() -> bool {
 /// 只有 SYSTEM 打得开安全桌面（见模块说明）
 pub fn input_is_secure() -> bool {
     unsafe {
-        let Ok(input) = OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
-        ) else {
+        let Ok(input) = open_input_desktop() else {
             return true;
         };
         let target = name(input);
@@ -76,14 +94,21 @@ pub fn input_is_secure() -> bool {
     }
 }
 
+/// 第 1 层 UIPI / Winlogon 隔离策略：
+/// - `allow_admin_uac == false` 且当前输入桌面为安全桌面 `Winlogon` 时，禁止切桌与注入；
+/// - `allow_admin_uac == true` 时，以开放后的权限尝试切到安全桌面或输入桌面。
+pub fn follow_for_uac(allow_admin_uac: bool) -> bool {
+    if !allow_admin_uac && input_is_secure() {
+        debug!("blocking desktop switch to Winlogon (admin_uac=false)");
+        return false;
+    }
+    follow()
+}
+
 /// 把当前线程切到输入桌面。返回线程现在是否在输入桌面上（打不开输入桌面、切换失败时为 false）。
 pub fn follow() -> bool {
     unsafe {
-        let Ok(input) = OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
-        ) else {
+        let Ok(input) = open_input_desktop() else {
             return false;
         };
         let current = GetThreadDesktop(GetCurrentThreadId()).ok();

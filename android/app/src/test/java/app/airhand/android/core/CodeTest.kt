@@ -55,4 +55,14 @@ class CodeTest {
         assertFalse(validServer("::1:4433"))
         assertFalse(validServer(":4433"))
     }
+
+    @Test
+    fun pairingRulesKeepHyphenatedFixedPassword() {
+        assertTrue(Pairing.isTempCode("Ab23 Cd45"))
+        assertFalse(Pairing.isTempCode("Ab23-Cd45"))
+        assertEquals("Ab23Cd45", Pairing.normalize(" Ab23 Cd45 "))
+        assertEquals("Ab23-Cd45", Pairing.normalize(" Ab23-Cd45 "))
+        assertTrue(Pairing.isValid("Ab23-Cd45"))
+        assertTrue(Pairing.isValid("Ab23 Cd45"))
+    }
 }

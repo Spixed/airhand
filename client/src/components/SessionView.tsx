@@ -2,12 +2,13 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
+import { isValidPairingInput } from "../lib/invite";
 import { LocalFiles } from "../lib/files";
 import { errorText, noticeText, problemText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
-import { store, useSession, useSessionTitle, useStore } from "../lib/store";
+import { store, type ToolbarDock, useSession, useSessionTitle, useStore } from "../lib/store";
 import {
   IconChevron,
   IconClipboard,
@@ -120,7 +121,12 @@ const KEEP_NEAR = 32;
  * 工具栏会马上收起。这里只在鼠标明确离开（在网页里移到了工具栏附近以外）时才收起。
  * `win`：工具栏在哪个窗口里（弹出窗口的工具栏也用它，见 PopoutView）
  */
-export function useToolbarReveal(active: boolean, toolbar: RefObject<HTMLElement | null>, win: Window = window) {
+export function useToolbarReveal(
+  active: boolean,
+  toolbar: RefObject<HTMLElement | null>,
+  win: Window = window,
+  dock: ToolbarDock = "top",
+) {
   // 全屏中切换到别的连接时会重新挂载，这时鼠标还在工具栏上：先显示
   const [revealed, setRevealed] = useState(active);
   const shown = useRef(active);
@@ -135,16 +141,18 @@ export function useToolbarReveal(active: boolean, toolbar: RefObject<HTMLElement
     }
     const near = (x: number, y: number) => {
       const r = toolbar.current?.getBoundingClientRect();
-      return !!r && x >= r.left - KEEP_NEAR && x <= r.right + KEEP_NEAR && y <= r.bottom + KEEP_NEAR;
+      if (!r || x < r.left - KEEP_NEAR || x > r.right + KEEP_NEAR) return false;
+      return dock === "bottom" ? y >= r.top - KEEP_NEAR : y <= r.bottom + KEEP_NEAR;
     };
     const onPointer = (e: PointerEvent) => {
-      // 按着键拖动时（例如把远程的窗口拖到顶端）不弹出；触摸屏点一下顶端也能弹出
-      if (e.clientY <= HOT_EDGE && (e.buttons === 0 || e.type === "pointerdown")) set(true);
+      const atEdge = dock === "bottom" ? e.clientY >= win.innerHeight - HOT_EDGE : e.clientY <= HOT_EDGE;
+      if (atEdge && (e.buttons === 0 || e.type === "pointerdown")) set(true);
       else if (shown.current && !near(e.clientX, e.clientY)) set(false);
     };
     const onLeave = (e: MouseEvent) => {
       if (e.relatedTarget) return; // 还在网页里
-      set(e.clientY <= LEAVE_TOP && e.buttons === 0);
+      const edgeLeave = dock === "bottom" ? e.clientY >= win.innerHeight - LEAVE_TOP : e.clientY <= LEAVE_TOP;
+      set(edgeLeave && e.buttons === 0);
     };
     const doc = win.document;
     win.addEventListener("pointermove", onPointer);
@@ -155,8 +163,8 @@ export function useToolbarReveal(active: boolean, toolbar: RefObject<HTMLElement
       win.removeEventListener("pointerdown", onPointer);
       doc.removeEventListener("mouseout", onLeave);
     };
-  }, [active, toolbar, win]);
-  return revealed;
+  }, [active, toolbar, win, dock]);
+  return [revealed, setRevealed] as const;
 }
 
 export function SessionView({ s }: { s: RemoteSession }) {
@@ -164,6 +172,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useT();
   useSession(s);
   const immersive = useStore((st) => st.immersive);
+  const toolbarDock = useStore((st) => st.toolbarDock);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
@@ -179,7 +188,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       s.closedReason?.kind === "pairingUnavailable" ||
       s.closedReason?.kind === "hostKeyChanged");
   const toolbarRef = useRef<HTMLElement>(null);
-  const revealed = useToolbarReveal(immersive, toolbarRef);
+  const [revealed, setRevealed] = useToolbarReveal(immersive, toolbarRef, window, toolbarDock);
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
   const closeMenu = useCallback(() => {
     setMenu(null);
@@ -231,8 +240,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
-      {immersive && <div className="hot-edge" />}
-      <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
+      {immersive && <div className={`hot-edge ${toolbarDock === "bottom" ? "bottom" : ""}`} />}
+      {immersive && !revealed && !menu && (
+        <button
+          className={`fullscreen-grabber ${toolbarDock === "bottom" ? "bottom" : ""}`}
+          onClick={() => setRevealed(true)}
+          aria-label={t("session.quality")}
+        >
+          <span className="dot live" />
+          <span>{title}</span>
+        </button>
+      )}
+      <header
+        ref={toolbarRef}
+        className={`toolbar ${revealed ? "revealed" : ""} ${toolbarDock === "bottom" ? "dock-bottom" : "dock-top"}`}
+      >
         {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
         <div className="addr">
           {immersive && multi ? (
@@ -630,6 +652,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>
+          {s.mode === "watch" && (
+            <>
+              <span className="watch-pill">{t("session.watchOnlyBadge")}</span>
+              <button className="chip-btn" onClick={() => s.requestControlUpgrade()}>
+                {t("session.requestUpgrade")}
+              </button>
+            </>
+          )}
+          {immersive && (
+            <button
+              className="chip-btn"
+              title={t(toolbarDock === "top" ? "toolbar.dockBottom" : "toolbar.dockTop")}
+              onClick={() => store.setToolbarDock(toolbarDock === "top" ? "bottom" : "top")}
+            >
+              {toolbarDock === "top" ? "↓" : "↑"}
+            </button>
+          )}
           <button
             className={`tb-btn icon ${immersive ? "on" : ""}`}
             title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
@@ -678,20 +717,24 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   <input
                     className="pairing-input"
                     value={pairing}
-                    inputMode="numeric"
+                    maxLength={64}
                     autoComplete="off"
-                    placeholder="000 000"
+                    placeholder={t("partner.codePlaceholder")}
                     aria-label={t("connect.pairing")}
                     autoFocus
-                    onChange={(e) => setPairing(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    onChange={(e) => setPairing(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && pairing.length === 6) s.pairWith(pairing);
+                      if (e.key === "Enter" && isValidPairingInput(pairing)) s.pairWith(pairing);
                     }}
                   />
                 )}
                 <div className="overlay-actions">
                   {needsPairing ? (
-                    <button className="primary-btn small" disabled={pairing.length !== 6} onClick={() => s.pairWith(pairing)}>
+                    <button
+                      className="primary-btn small"
+                      disabled={!isValidPairingInput(pairing)}
+                      onClick={() => s.pairWith(pairing)}
+                    >
                       <IconRefresh size={16} />
                       {t("session.pairAndReconnect")}
                     </button>

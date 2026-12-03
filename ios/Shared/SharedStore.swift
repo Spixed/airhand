@@ -67,6 +67,12 @@ struct AppSettings: Codable, Equatable {
     var trustFp: String? = nil
     var deviceName: String = ""
     var preset: String = Preset.default.rawValue
+    /// 完整默认画质参数（包含自定义帧率、码率上限、分辨率、自适应开关）
+    var customQuality: Quality? = nil
+    /// 三态主题（light / dark / system）
+    var themeMode: String = ThemeMode.system.rawValue
+    /// 可编辑键盘快捷键
+    var shortcuts: [ShortcutItem] = ShortcutItem.defaults
     /// 用户选的编码格式（空 = 自动）
     var codec: String = ""
     /// auto / trackpad / touch
@@ -93,6 +99,10 @@ struct AppSettings: Codable, Equatable {
         trustFp = try? c.decode(String.self, forKey: .trustFp)
         deviceName = (try? c.decode(String.self, forKey: .deviceName)) ?? d.deviceName
         preset = (try? c.decode(String.self, forKey: .preset)) ?? d.preset
+        customQuality = try? c.decodeIfPresent(Quality.self, forKey: .customQuality)
+        themeMode = (try? c.decode(String.self, forKey: .themeMode)) ?? d.themeMode
+        let decodedShortcuts = try? c.decode([ShortcutItem].self, forKey: .shortcuts)
+        shortcuts = decodedShortcuts?.isEmpty == false ? decodedShortcuts! : d.shortcuts
         codec = (try? c.decode(String.self, forKey: .codec)) ?? d.codec
         touchMode = (try? c.decode(String.self, forKey: .touchMode)) ?? d.touchMode
         audio = (try? c.decode(Bool.self, forKey: .audio)) ?? d.audio
@@ -106,6 +116,17 @@ struct AppSettings: Codable, Equatable {
 
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }
     func save() { SharedStore.write(SharedStore.settingsFile, self) }
+
+    func resolvedQuality(fallbackCodec: Codec) -> Quality {
+        if let q = customQuality { return q }
+        return Preset.of(preset).quality(Codec.fromWire(codec) ?? fallbackCodec)
+    }
+
+    mutating func applyQuality(_ q: Quality) {
+        customQuality = q
+        preset = Preset.match(q)?.rawValue ?? "custom"
+        codec = q.codec.wire
+    }
 
     /// 第一次连上服务器时记下的指纹（交给 Rust）
     var trustJson: Any {

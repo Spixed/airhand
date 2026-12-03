@@ -154,12 +154,18 @@ pub struct HandshakeInit {
     /// 握手的模式。被控端不认识（[`Pattern::Unknown`]）就回答 [`HandshakeError::Unsupported`]
     #[n(0)]
     pub pattern: Pattern,
-    /// SPAKE2 的第一条消息（配对时）
+    /// SPAKE2 的第一条消息（配对时，轨道 A 或主轨道）
     #[cbor(n(1), with = "minicbor::bytes")]
     pub pake: Option<Vec<u8>>,
     /// Noise 的第 1 条消息
     #[cbor(n(2), with = "minicbor::bytes")]
     pub noise: Vec<u8>,
+    /// 双轨配对备用 SPAKE2 第一条消息（轨道 B / Both 模式并发协商）
+    #[cbor(n(3), with = "minicbor::bytes")]
+    pub pake_alt: Option<Vec<u8>>,
+    /// 双轨配对备用 Noise 第 1 条消息
+    #[cbor(n(4), with = "minicbor::bytes")]
+    pub noise_alt: Option<Vec<u8>>,
 }
 
 /// 被控端 → 控制端（握手期间的每一条）
@@ -178,6 +184,15 @@ pub struct HandshakeReply {
     /// 加密的 [`HostVerdict`]：控制通道上被控端 → 控制端的第一个密封单元（计数 0，不带长度前缀）
     #[cbor(n(3), with = "minicbor::bytes")]
     pub verdict: Option<Vec<u8>>,
+    /// 双轨配对备用 SPAKE2 第二条消息
+    #[cbor(n(4), with = "minicbor::bytes")]
+    pub pake_alt: Option<Vec<u8>>,
+    /// 双轨配对备用 Noise 第 2 条消息
+    #[cbor(n(5), with = "minicbor::bytes")]
+    pub noise_alt: Option<Vec<u8>>,
+    /// 在 `Both` 双轨配对下，说明最终由备用轨道（轨道 B 固定密码）完成认证
+    #[cbor(n(6), skip_if = "crate::session::is_false", default)]
+    pub alt_used: bool,
 }
 
 /// 控制端 → 被控端：Noise 的第 3 条消息（[`Pattern::First`] / [`Pattern::Pairing`]）
@@ -185,6 +200,9 @@ pub struct HandshakeReply {
 pub struct HandshakeFinish {
     #[cbor(n(0), with = "minicbor::bytes")]
     pub noise: Vec<u8>,
+    /// 双轨配对备用 Noise 第 3 条消息
+    #[cbor(n(1), with = "minicbor::bytes", default)]
+    pub noise_alt: Option<Vec<u8>>,
 }
 
 open_enum! {
@@ -200,6 +218,8 @@ open_enum! {
         PairingUnavailable = 3 => "pairingUnavailable",
         /// 消息格式不对
         Malformed = 4 => "malformed",
+        /// 被控端未开启“允许他人远程协助”总开关
+        Disabled = 5 => "disabled",
     }
 }
 
@@ -226,6 +246,9 @@ pub struct ControllerIntro {
     /// 重连时带上，被控端就不会在重连的间隙里把本机屏幕露出来。false 时不写进线上的数组
     #[cbor(n(6), skip_if = "crate::session::is_false")]
     pub privacy: bool,
+    /// 请求接入的会话模式（控制 / 仅观摩），默认为 Control 时省略。
+    #[cbor(n(7), skip_if = "crate::session::SessionMode::is_control", default)]
+    pub mode: crate::session::SessionMode,
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。
@@ -237,6 +260,9 @@ pub struct HostVerdict {
     /// `None` 表示接受；拒绝时给出原因。
     #[n(1)]
     pub refused: Option<Refusal>,
+    /// 本次会话初始下发的权限（预留给 v11，与 [`crate::session::HostMsg::GrantPermissions`] 一致）。
+    #[cbor(n(2), default)]
+    pub permissions: Option<crate::session::SessionPermissions>,
 }
 
 open_enum! {
@@ -246,6 +272,10 @@ open_enum! {
         Incompatible = 0 => "incompatible",
         /// 这个控制端没配对过，被控端要求配对码
         PairingRequired = 1 => "pairingRequired",
+        /// 被控端未开启“允许他人远程协助”总开关
+        Disabled = 2 => "disabled",
+        /// 被控端拒绝本次连接（例如本机确认被拒绝）
+        Rejected = 3 => "rejected",
     }
 }
 
@@ -257,18 +287,26 @@ pub struct Confirm {}
 
 /// Noise 的 prologue：把握手绑定到这条 [`HandshakeInit`]（除了 Noise 消息本身）
 pub fn prologue(init: &HandshakeInit) -> Vec<u8> {
-    let mut p = b"airhand e2e 9".to_vec();
+    let mut p = b"airhand e2e 11".to_vec();
     p.extend_from_slice(&init.pattern.code().to_le_bytes());
     if let Some(pake) = &init.pake {
+        p.push(1);
         p.extend_from_slice(&(pake.len() as u32).to_le_bytes());
         p.extend_from_slice(pake);
+    } else {
+        p.push(0);
+    }
+    if let Some(pake_alt) = &init.pake_alt {
+        p.push(1);
+        p.extend_from_slice(&(pake_alt.len() as u32).to_le_bytes());
+        p.extend_from_slice(pake_alt);
     }
     p
 }
 
 /// SPAKE2 的密码：配对码，加上控制码（同一个配对码在别的控制码上算出来的不一样）
 pub fn pake_password(code: u32, pairing: &str) -> Vec<u8> {
-    let mut p = b"airhand pairing 9".to_vec();
+    let mut p = b"airhand pairing 11".to_vec();
     p.extend_from_slice(&code.to_le_bytes());
     p.extend_from_slice(pairing.as_bytes());
     p
@@ -290,6 +328,8 @@ mod tests {
             pattern: Pattern::Pairing,
             pake: Some(vec![1, 2, 3]),
             noise: vec![9; 32],
+            pake_alt: None,
+            noise_alt: None,
         };
         let p = prologue(&init);
         let other_noise = HandshakeInit {
@@ -302,6 +342,11 @@ mod tests {
             ..init.clone()
         };
         assert_ne!(prologue(&other_pake), p);
+        let with_alt = HandshakeInit {
+            pake_alt: Some(vec![4, 5]),
+            ..init.clone()
+        };
+        assert_ne!(prologue(&with_alt), p);
         let other_pattern = HandshakeInit {
             pattern: Pattern::First,
             pake: None,

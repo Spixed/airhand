@@ -229,6 +229,307 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// 宿主机实时下发/收紧本会话权限，或将控制降级为仅观摩。走控制通道。
+    #[n(15)]
+    GrantPermissions(#[n(0)] SessionPermissions),
+    /// 矢量白板/批注同步（Phase 2 预留）。
+    #[n(16)]
+    Annotation(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<AnnotationMsg>),
+    /// 双向文件管理器消息（Phase 3 预留，走文件通道）。
+    #[n(17)]
+    Fs(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FsMsg>),
+    /// 持久远程终端消息（Phase 3 预留，走终端通道）。
+    #[n(18)]
+    Term(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermMsg>),
+}
+
+open_enum! {
+    /// 会话接入模式：完整控制或仅观摩（Phase 1A/2）。
+    #[derive(Default)]
+    pub enum SessionMode {
+        #[default]
+        Control = 0 => "control",
+        Watch = 1 => "watch",
+    }
+}
+
+impl SessionMode {
+    pub fn is_control(&self) -> bool {
+        *self == Self::Control
+    }
+}
+
+/// 细粒度会话权限模型（CBOR 数组紧凑编码，默认按最小权限、`admin_uac = false` 处理）。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPermissions {
+    /// 查看画面
+    #[n(0)]
+    pub watch: bool,
+    /// 键鼠控制
+    #[n(1)]
+    pub control: bool,
+    /// 文件管理与传输
+    #[n(2)]
+    pub files: bool,
+    /// 远程终端 PTY
+    #[n(3)]
+    pub terminal: bool,
+    /// 剪贴板同步
+    #[n(4)]
+    pub clipboard: bool,
+    /// 隐私模式/黑屏（预留）
+    #[n(5)]
+    pub privacy: bool,
+    /// 管理员窗口 & UAC / 安全桌面控制权，默认 false，需宿主机显式授权
+    #[n(6)]
+    pub admin_uac: bool,
+}
+
+impl Default for SessionPermissions {
+    fn default() -> Self {
+        Self::watch_only()
+    }
+}
+
+impl SessionPermissions {
+    /// 完全拒绝所有能力（等待本机二次确认期间的占位权限）。
+    pub const fn none() -> Self {
+        Self {
+            watch: false,
+            control: false,
+            files: false,
+            terminal: false,
+            clipboard: false,
+            privacy: false,
+            admin_uac: false,
+        }
+    }
+
+    /// 仅观摩权限（只允许看画面，不允许键鼠控制、文件、终端、剪贴板、隐私黑屏和 UAC）。
+    pub const fn watch_only() -> Self {
+        Self {
+            watch: true,
+            control: false,
+            files: false,
+            terminal: false,
+            clipboard: false,
+            privacy: false,
+            admin_uac: false,
+        }
+    }
+
+    /// 标准控制权限（启用常规控制能力，但 `admin_uac` 默认仍为 false）。
+    pub const fn standard_control() -> Self {
+        Self {
+            watch: true,
+            control: true,
+            files: true,
+            terminal: true,
+            clipboard: true,
+            privacy: true,
+            admin_uac: false,
+        }
+    }
+
+    /// 全权限（仅由宿主机显式授权 `admin_uac` 时使用）。
+    pub const fn all() -> Self {
+        Self {
+            watch: true,
+            control: true,
+            files: true,
+            terminal: true,
+            clipboard: true,
+            privacy: true,
+            admin_uac: true,
+        }
+    }
+
+    /// 将当前权限收紧到 `limit` 范围内（按字段取交集）。
+    pub const fn clamp_to(self, limit: Self) -> Self {
+        Self {
+            watch: self.watch && limit.watch,
+            control: self.control && limit.control,
+            files: self.files && limit.files,
+            terminal: self.terminal && limit.terminal,
+            clipboard: self.clipboard && limit.clipboard,
+            privacy: self.privacy && limit.privacy,
+            admin_uac: self.admin_uac && limit.admin_uac,
+        }
+    }
+
+    /// 结合握手请求的会话模式裁剪权限：`Watch` 模式禁止控制与 UAC。
+    pub const fn apply_mode(mut self, mode: SessionMode) -> Self {
+        if matches!(mode, SessionMode::Watch) {
+            self.control = false;
+            self.admin_uac = false;
+        }
+        self
+    }
+
+    /// 当前是否处于已授予任意控制或观摩能力的状态。
+    pub const fn is_active(self) -> bool {
+        self.watch
+            || self.control
+            || self.files
+            || self.terminal
+            || self.clipboard
+            || self.privacy
+            || self.admin_uac
+    }
+}
+
+/// Phase 2 矢量白板批注同步消息占位。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum AnnotationMsg {
+    #[n(0)]
+    Stroke {
+        #[n(0)]
+        id: u64,
+        #[n(1)]
+        stream: u8,
+        #[n(2)]
+        color: u32,
+        #[n(3)]
+        width: f32,
+        #[n(4)]
+        points: Vec<f32>,
+    },
+    #[n(1)]
+    Erase {
+        #[n(0)]
+        id: u64,
+    },
+    #[n(2)]
+    Clear {
+        #[n(0)]
+        stream: Option<u8>,
+    },
+}
+
+/// Phase 3 双向文件管理消息占位（走 [`SessionLane::File`]）。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub enum FsMsg {
+    #[n(0)]
+    ListReq {
+        #[n(0)]
+        req_id: u64,
+        #[n(1)]
+        path: String,
+    },
+    #[n(1)]
+    ListResp {
+        #[n(0)]
+        req_id: u64,
+        #[n(1)]
+        entries: Vec<crate::files::FileEntry>,
+    },
+    #[n(2)]
+    Mkdir {
+        #[n(0)]
+        req_id: u64,
+        #[n(1)]
+        path: String,
+    },
+    #[n(3)]
+    Rename {
+        #[n(0)]
+        req_id: u64,
+        #[n(1)]
+        from: String,
+        #[n(2)]
+        to: String,
+    },
+    #[n(4)]
+    Delete {
+        #[n(0)]
+        req_id: u64,
+        #[n(1)]
+        path: String,
+    },
+    #[n(5)]
+    Pull {
+        #[n(0)]
+        req_id: u64,
+        #[n(1)]
+        path: String,
+        #[n(2)]
+        offset: u64,
+        #[n(3)]
+        len: u64,
+    },
+    #[n(6)]
+    Push {
+        #[n(0)]
+        req_id: u64,
+        #[n(1)]
+        path: String,
+        #[n(2)]
+        offset: u64,
+        #[cbor(n(3), with = "minicbor::bytes")]
+        data: Vec<u8>,
+        #[n(4)]
+        eof: bool,
+    },
+    #[n(7)]
+    Error {
+        #[n(0)]
+        req_id: u64,
+        #[n(1)]
+        message: String,
+    },
+}
+
+/// Phase 3 持久远程终端 PTY 消息占位（走 [`SessionLane::Terminal`]）。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub enum TermMsg {
+    #[n(0)]
+    Open {
+        #[n(0)]
+        term_id: u32,
+        #[n(1)]
+        cols: u16,
+        #[n(2)]
+        rows: u16,
+        #[n(3)]
+        shell: Option<String>,
+    },
+    #[n(1)]
+    Input {
+        #[n(0)]
+        term_id: u32,
+        #[cbor(n(1), with = "minicbor::bytes")]
+        data: Vec<u8>,
+    },
+    #[n(2)]
+    Resize {
+        #[n(0)]
+        term_id: u32,
+        #[n(1)]
+        cols: u16,
+        #[n(2)]
+        rows: u16,
+    },
+    #[n(3)]
+    Output {
+        #[n(0)]
+        term_id: u32,
+        #[cbor(n(1), with = "minicbor::bytes")]
+        data: Vec<u8>,
+    },
+    #[n(4)]
+    Detach {
+        #[n(0)]
+        term_id: u32,
+    },
+    #[n(5)]
+    Close {
+        #[n(0)]
+        term_id: u32,
+        #[n(1)]
+        code: Option<i32>,
+    },
 }
 
 open_enum! {
@@ -294,6 +595,8 @@ impl HostMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
             HostMsg::Files(Some(m)) => m.lane(),
+            HostMsg::Fs(_) => SessionLane::File,
+            HostMsg::Term(_) => SessionLane::Terminal,
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
@@ -304,7 +607,9 @@ impl HostMsg {
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
-            | HostMsg::Privacy { .. } => SessionLane::Control,
+            | HostMsg::Privacy { .. }
+            | HostMsg::GrantPermissions(_)
+            | HostMsg::Annotation(_) => SessionLane::Control,
         }
     }
 }
@@ -390,6 +695,10 @@ open_enum! {
         /// 被控端的用户更换了控制码（所有控制端随之断开）
         CodeChanged = 1 => "codeChanged",
         // 2–4：以前请本机用户同意时的拒绝 / 没人回答 / 请求太多，已经去掉了，编号不再用
+        /// 宿主机单设备撤销授权，立即踢出活跃会话
+        Revoked = 5 => "revoked",
+        /// 宿主机二次确认拒绝或超时
+        Rejected = 6 => "rejected",
     }
 }
 
@@ -679,6 +988,18 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 观摩端请求升级为控制权限（由宿主机浮窗确认）。
+    #[n(14)]
+    RequestControlUpgrade,
+    /// 矢量白板/批注同步（Phase 2 预留）。
+    #[n(15)]
+    Annotation(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<AnnotationMsg>),
+    /// 双向文件管理器消息（Phase 3 预留，走文件通道）。
+    #[n(16)]
+    Fs(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<FsMsg>),
+    /// 持久远程终端消息（Phase 3 预留，走终端通道）。
+    #[n(17)]
+    Term(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermMsg>),
 }
 
 impl ControllerMsg {
@@ -686,6 +1007,8 @@ impl ControllerMsg {
         match self {
             Self::Files(Some(m)) => m.lane(),
             Self::Files(None) => SessionLane::Control,
+            Self::Fs(_) => SessionLane::File,
+            Self::Term(_) => SessionLane::Terminal,
             Self::Clipboard { .. } => SessionLane::Bulk,
             Self::Input { .. }
             | Self::Settings(_)
@@ -695,7 +1018,9 @@ impl ControllerMsg {
             | Self::Audio { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
-            | Self::Privacy { .. } => SessionLane::Control,
+            | Self::Privacy { .. }
+            | Self::RequestControlUpgrade
+            | Self::Annotation(_) => SessionLane::Control,
         }
     }
 }
@@ -964,6 +1289,12 @@ pub enum InputEvent {
     System {
         #[n(0)]
         action: SystemAction,
+    },
+    /// 同步锁定键状态（例如 Caps Lock），修复重连或切窗后大小写反转。
+    #[n(9)]
+    SyncLocks {
+        #[n(0)]
+        caps_lock: bool,
     },
 }
 

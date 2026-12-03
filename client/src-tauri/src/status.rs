@@ -5,6 +5,8 @@
 use std::sync::Arc;
 
 use airhand_link::ServerState;
+use airhand_link::host::{AuthMode, FixedCodeStatus, Paired, RefreshPolicy};
+use airhand_proto::session::{SessionMode, SessionPermissions};
 use airhand_proto::signal::Peer;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -54,6 +56,31 @@ pub struct HostStatus {
     /// 被控端还没启动，菜单里不显示这一项
     #[serde(default)]
     pub prevent_sleep: Option<bool>,
+    /// 被控总开关：允许他人远程协助（关闭后拒绝新入站连接，不暴露可用控制码）
+    #[serde(default = "default_true")]
+    pub allow_remote_assist: bool,
+    /// 验证码 + 本机弹窗二次确认开关
+    #[serde(default)]
+    pub require_local_confirm: bool,
+    /// 双轨验证模式（仅临时码 / 仅固定密码 / 双轨并行）
+    #[serde(default)]
+    pub auth_mode: AuthMode,
+    /// 轨道 A 随机码自动刷新策略
+    #[serde(default)]
+    pub refresh_policy: RefreshPolicy,
+    /// 轨道 B 固定密码状态（含 180 天到期情况与剩余天数）
+    #[serde(default)]
+    pub fixed_code_status: FixedCodeStatus,
+    /// 已配对设备及各自权限列表
+    #[serde(default)]
+    pub paired_devices: Vec<Paired>,
+    /// 本机剪贴板识别/同步开关
+    #[serde(default = "default_true")]
+    pub clipboard_sync: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for HostStatus {
@@ -67,6 +94,13 @@ impl Default for HostStatus {
             paired: 0,
             lock_on_end: None,
             prevent_sleep: None,
+            allow_remote_assist: true,
+            require_local_confirm: false,
+            auth_mode: AuthMode::default(),
+            refresh_policy: RefreshPolicy::default(),
+            fixed_code_status: FixedCodeStatus::default(),
+            paired_devices: Vec::new(),
+            clipboard_sync: true,
         }
     }
 }
@@ -85,12 +119,28 @@ pub struct ServiceStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Controller {
     pub session_id: u64,
     pub peer: Peer,
     /// 端到端握手之后才有：安全码（控制端显示的是同一个，见 `airhand_proto::handshake`）
     #[serde(default)]
     pub safety: Option<String>,
+    /// 控制端公钥十六进制标识
+    #[serde(default)]
+    pub key: String,
+    /// 会话接入模式（控制 / 仅观摩）
+    #[serde(default)]
+    pub mode: SessionMode,
+    /// 当前生效的细粒度权限
+    #[serde(default)]
+    pub permissions: SessionPermissions,
+    /// 是否正等待本机确认（二次确认 / 新设备首连）
+    #[serde(default)]
+    pub pending_approval: bool,
+    /// 观摩端是否正在请求升级为控制权
+    #[serde(default)]
+    pub upgrade_requested: bool,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;

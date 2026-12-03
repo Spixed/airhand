@@ -56,6 +56,7 @@ class VideoDecoder(
     private val onError: (String) -> Unit = {},
     private val onTooLarge: (Codec, Int, Int) -> Unit = { _, _, _ -> },
     private val onStats: (DecoderStats?) -> Unit = {},
+    initialFps: Int = 60,
 ) {
     private val thread = HandlerThread("airhand-decode").apply { start() }
     private val handler = Handler(thread.looper)
@@ -63,6 +64,7 @@ class VideoDecoder(
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
     private var config: Triple<Codec, Int, Int>? = null
+    private var targetFps = initialFps.coerceIn(1, 120)
 
     /** 现在用的解码器（[onStats] 报的）和上次报的时刻（elapsedRealtime） */
     private var active: DecoderStats? = null
@@ -82,10 +84,29 @@ class VideoDecoder(
         handler.post { feed() }
     }
 
+    /** 根据会话目标帧率动态调整显示刷新率，避免 LTPO 屏幕在 30/60fps 场景锁死 120Hz。 */
+    fun setTargetFps(fps: Int) {
+        val clamped = fps.coerceIn(1, 120)
+        handler.post {
+            if (targetFps == clamped) return@post
+            targetFps = clamped
+            applySurfaceFrameRate(surface, clamped)
+        }
+    }
+
+    private fun applySurfaceFrameRate(s: Surface?, fps: Int) {
+        if (s != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                s.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            }
+        }
+    }
+
     fun setSurface(s: Surface?) {
         handler.post {
             if (surface === s) return@post
             surface = s
+            applySurfaceFrameRate(s, targetFps)
             pending.forEach { it.ack() }
             pending.clear()
             releaseCodec()
@@ -232,9 +253,16 @@ class VideoDecoder(
             parameterSets.forEachIndexed { i, b -> setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
         }
         val format = basic()
+        val fps = targetFps.coerceIn(1, 120)
         val lowLatency = basic().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                if (fps > 60) {
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+                }
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            }
             // 各家芯片自己的低延迟开关（不认识的键会被忽略），与 Moonlight 相同
             setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
             setInteger("vendor.qti-ext-dec-picture-order.enable", 1)

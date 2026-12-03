@@ -213,6 +213,49 @@ class WebConsole extends ConsoleLink implements Backend {
     return null;
   }
   async saveDevices() {}
+
+  // 网页版不运行本机被控端 / 桌面宿主设置
+  async hostState() {
+    return null;
+  }
+  onHostStateChanged() {
+    return () => {};
+  }
+  async hostSetAllowRemoteAssist() {}
+  async hostSetRequireLocalConfirm() {}
+  async hostSetAuthMode() {}
+  async hostSetRefreshPolicy() {}
+  async hostRefreshPairingCode() {}
+  async hostSetFixedCode() {}
+  async hostPairedList() {
+    return [];
+  }
+  async hostPairedUpdate() {}
+  async hostPairedRevoke() {}
+  async hostForgetPaired() {}
+  async hostSessionGrantPermissions() {}
+  async hostSessionDowngradeWatch() {}
+  async hostSessionDecision() {}
+  async hostSessionDisconnect() {}
+  async recentDevicesList() {
+    return [];
+  }
+  async recentDeviceStar() {
+    return [];
+  }
+  async recentDeviceUpdate() {
+    return [];
+  }
+  async recentDeviceRemove() {
+    return [];
+  }
+  async recentDevicesClear() {}
+  async generalSettingsGet() {
+    return null;
+  }
+  async generalSettingsUpdate() {
+    return null;
+  }
 }
 
 export function webBackend(): Backend {

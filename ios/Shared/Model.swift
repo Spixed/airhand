@@ -19,7 +19,7 @@ enum Codec: Int, CaseIterable, Codable, Identifiable {
 }
 
 /// 画质设置，与 `QualitySettings` 对应
-struct Quality: Equatable {
+struct Quality: Codable, Equatable {
     var fps: Int
     var kbps: Int
     var maxShort: Int
@@ -29,23 +29,123 @@ struct Quality: Equatable {
     var json: JSON {
         ["fps": fps, "bitrateKbps": kbps, "maxShort": maxShort, "adaptive": adaptive, "codec": codec.wire]
     }
+
+    static let fpsOptions = [15, 24, 30, 60, 90, 120]
+    static let resOptions = [720, 1080, 1440, 2160, 0]
+    static let minKbps = 500
+    static let maxKbps = 100_000
+
+    static func kbpsToSlider(_ kbps: Int) -> Double {
+        let clamped = Double(min(max(kbps, minKbps), maxKbps))
+        return (log(clamped / Double(minKbps)) / log(Double(maxKbps) / Double(minKbps))) * 100.0
+    }
+
+    static func sliderToKbps(_ v: Double) -> Int {
+        let pct = min(max(v, 0.0), 100.0) / 100.0
+        let raw = Double(minKbps) * pow(Double(maxKbps) / Double(minKbps), pct)
+        let rounded = raw >= 10_000 ? (raw / 1000.0).rounded() * 1000.0 : (raw / 100.0).rounded() * 100.0
+        return min(max(Int(rounded), minKbps), maxKbps)
+    }
+
+    static func formatKbps(_ kbps: Int) -> String {
+        if kbps >= 10_000 { return "\(kbps / 1000) Mbps" }
+        if kbps >= 1000 { return String(format: "%.1f Mbps", Double(kbps) / 1000.0) }
+        return "\(kbps) kbps"
+    }
 }
 
-/// 画质预设：与桌面控制台（client/src/lib/presets.ts）、Android 相同
+/// 画质预设：与桌面控制台、Android 相同
 enum Preset: String, CaseIterable, Identifiable {
-    case saver, balanced, smooth, hd, native
+    case saver, balanced, smooth, hd, native, ultra
 
     var id: String { rawValue }
-    var fps: Int { [24, 30, 60, 60, 60][index] }
-    var kbps: Int { [1200, 4000, 8000, 16000, 30000][index] }
-    var maxShort: Int { [720, 1080, 1080, 1440, 0][index] }
+    var fps: Int { [24, 30, 60, 60, 60, 120][index] }
+    var kbps: Int { [1200, 4000, 8000, 16000, 30000, 40000][index] }
+    var maxShort: Int { [720, 1080, 1080, 1440, 0, 0][index] }
     private var index: Int { Preset.allCases.firstIndex(of: self)! }
 
     func quality(_ codec: Codec) -> Quality { Quality(fps: fps, kbps: kbps, maxShort: maxShort, adaptive: true, codec: codec) }
 
     static let `default` = Preset.balanced
     static func of(_ id: String?) -> Preset { Preset(rawValue: id ?? "") ?? .default }
-    static func match(_ q: Quality) -> Preset? { allCases.first { $0.fps == q.fps && $0.kbps == q.kbps && $0.maxShort == q.maxShort } }
+    static func match(_ q: Quality) -> Preset? {
+        allCases.first { $0.fps == q.fps && $0.kbps == q.kbps && $0.maxShort == q.maxShort && q.adaptive }
+    }
+}
+
+enum ThemeMode: String, CaseIterable, Identifiable {
+    case light, dark, system
+    var id: String { rawValue }
+    static func of(_ id: String?) -> ThemeMode { ThemeMode(rawValue: id ?? "") ?? .system }
+}
+
+struct ShortcutItem: Codable, Equatable, Identifiable {
+    var id: String
+    var label: String
+    var keys: [String]
+
+    static let defaults: [ShortcutItem] = [
+        ShortcutItem(id: "esc", label: "Esc", keys: ["Escape"]),
+        ShortcutItem(id: "tab", label: "Tab", keys: ["Tab"]),
+        ShortcutItem(id: "ctrl_c", label: "Ctrl+C", keys: ["ControlLeft", "KeyC"]),
+        ShortcutItem(id: "ctrl_v", label: "Ctrl+V", keys: ["ControlLeft", "KeyV"]),
+        ShortcutItem(id: "ctrl_z", label: "Ctrl+Z", keys: ["ControlLeft", "KeyZ"]),
+        ShortcutItem(id: "alt_tab", label: "Alt+Tab", keys: ["AltLeft", "Tab"]),
+        ShortcutItem(id: "win_d", label: "Win+D", keys: ["MetaLeft", "KeyD"]),
+        ShortcutItem(id: "del", label: "Del", keys: ["Delete"]),
+        ShortcutItem(id: "home", label: "Home", keys: ["Home"]),
+        ShortcutItem(id: "end", label: "End", keys: ["End"]),
+        ShortcutItem(id: "pgup", label: "PgUp", keys: ["PageUp"]),
+        ShortcutItem(id: "pgdn", label: "PgDn", keys: ["PageDown"]),
+        ShortcutItem(id: "taskmgr", label: "Ctrl+Shift+Esc", keys: ["ControlLeft", "ShiftLeft", "Escape"]),
+        ShortcutItem(id: "cad", label: "Ctrl+Alt+Del", keys: ["ControlLeft", "AltLeft", "Delete"]),
+    ]
+
+    static let presetAddons: [ShortcutItem] = [
+        ShortcutItem(id: "ctrl_c", label: "Ctrl+C", keys: ["ControlLeft", "KeyC"]),
+        ShortcutItem(id: "ctrl_v", label: "Ctrl+V", keys: ["ControlLeft", "KeyV"]),
+        ShortcutItem(id: "ctrl_x", label: "Ctrl+X", keys: ["ControlLeft", "KeyX"]),
+        ShortcutItem(id: "ctrl_z", label: "Ctrl+Z", keys: ["ControlLeft", "KeyZ"]),
+        ShortcutItem(id: "ctrl_a", label: "Ctrl+A", keys: ["ControlLeft", "KeyA"]),
+        ShortcutItem(id: "alt_tab", label: "Alt+Tab", keys: ["AltLeft", "Tab"]),
+        ShortcutItem(id: "alt_f4", label: "Alt+F4", keys: ["AltLeft", "F4"]),
+        ShortcutItem(id: "win_d", label: "Win+D", keys: ["MetaLeft", "KeyD"]),
+        ShortcutItem(id: "taskmgr", label: "Ctrl+Shift+Esc", keys: ["ControlLeft", "ShiftLeft", "Escape"]),
+        ShortcutItem(id: "cad", label: "Ctrl+Alt+Del", keys: ["ControlLeft", "AltLeft", "Delete"]),
+        ShortcutItem(id: "prtsc", label: "PrtSc", keys: ["PrintScreen"]),
+        ShortcutItem(id: "f5", label: "F5", keys: ["F5"]),
+        ShortcutItem(id: "f11", label: "F11", keys: ["F11"]),
+    ]
+}
+
+enum Pairing {
+    private static let charset = Set("23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+
+    static func isTempCode(_ raw: String) -> Bool {
+        let stripped = raw.filter { !$0.isWhitespace }
+        return stripped.count == 8 && stripped.allSatisfy { charset.contains($0) }
+    }
+
+    static func normalize(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if isTempCode(trimmed) {
+            return trimmed.filter { !$0.isWhitespace }
+        }
+        let stripped = trimmed.filter { !$0.isWhitespace && $0 != "-" }
+        if stripped.count == 6 && stripped.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return stripped
+        }
+        return trimmed
+    }
+
+    static func isValid(_ raw: String) -> Bool {
+        let norm = normalize(raw)
+        if isTempCode(norm) { return true }
+        return (8...64).contains(norm.count) && norm.unicodeScalars.allSatisfy {
+            !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0)
+        }
+    }
 }
 
 /// 显示给用户的问题，与 Rust 的 `airhand_link::Problem` 对应（JSON 以 kind 区分）
@@ -66,7 +166,8 @@ struct Problem: Equatable, Error {
     }
 
     static let final: Set<String> = [
-        "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+        "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable",
+        "remoteAssistDisabled", "connectionRejected", "peerIncompatible",
     ]
 
     static func parse(_ o: JSON?) -> Problem {

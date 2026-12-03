@@ -33,6 +33,7 @@ const TEXT_PIECE: usize = 512;
 pub(super) trait Inject {
     fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo);
     fn release_all(&mut self);
+    fn set_admin_uac(&mut self, _allow: bool) {}
 }
 
 impl Inject for Injector {
@@ -42,6 +43,11 @@ impl Inject for Injector {
 
     fn release_all(&mut self) {
         Injector::release_all(self);
+    }
+
+    #[cfg(windows)]
+    fn set_admin_uac(&mut self, allow: bool) {
+        Injector::set_admin_uac(self, allow);
     }
 }
 
@@ -54,6 +60,7 @@ enum Job {
         cost: usize,
     },
     ReleaseAll,
+    SetAdminUac(bool),
 }
 
 /// 会话和注入线程都看得到的
@@ -135,6 +142,11 @@ impl InjectorThread {
         self.send(Job::ReleaseAll);
     }
 
+    /// 实时更新本会话的 `admin_uac` 注入权限
+    pub fn set_admin_uac(&mut self, allow: bool) {
+        self.send(Job::SetAdminUac(allow));
+    }
+
     /// 马上取消尚未注入的事件，并唤醒空闲线程。停止编码器之前就应调用。
     pub fn cancel(&mut self) {
         self.shared.closed.store(true, Ordering::Release);
@@ -189,6 +201,7 @@ fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Shared) {
                 shared.queued.fetch_sub(cost, Ordering::AcqRel);
             }
             Job::ReleaseAll => injector.release_all(),
+            Job::SetAdminUac(allow) => injector.set_admin_uac(allow),
         }
     }
     injector.release_all();

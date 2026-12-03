@@ -129,7 +129,7 @@ pub fn apply_autostart(on: bool) -> Result<()> {
         let (run, _) = hkcu
             .create_subkey(RUN_KEY)
             .context("can't open the Run key")?;
-        run.set_value(SERVICE_NAME, &format!("\"{}\"", exe.display()))
+        run.set_value(SERVICE_NAME, &format!("\"{}\" --minimized", exe.display()))
             .context("can't write the Run key")?;
     } else {
         let r = hkcu

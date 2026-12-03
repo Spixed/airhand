@@ -350,6 +350,9 @@ class ScreenCapture(
                     setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LATENCY, 1)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && fps > 60) {
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+                }
                 if (tuned) tune(codec, caps, width, height, fps)
             }
             // 有的编码器不接受某个可选参数：去掉一些再试，最后只留必需的

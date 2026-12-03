@@ -10,11 +10,13 @@ pub mod encoder;
 pub(crate) mod ending;
 pub mod gate;
 mod input;
+pub mod input_guard;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 pub(crate) mod mic;
 mod pace;
 mod pipeline;
+pub mod popup;
 mod power;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
@@ -267,12 +269,17 @@ async fn run(
                 rx,
             );
             tokio::pin!(host);
+            let mut sync_tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            sync_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     // 不会结束（一直重连）
                     () = &mut host => break,
                     Some(cmd) = cmds.recv() => {
                         let _ = tx.send(cmd);
+                    }
+                    _ = sync_tick.tick() => {
+                        events.gate.sync_status();
                     }
                     // 控制台里换了服务器设置（见 config::set_server）
                     Ok(()) = links.changed() => {

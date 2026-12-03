@@ -39,7 +39,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Keyboard
@@ -54,6 +59,7 @@ import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -64,11 +70,13 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -110,6 +118,7 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
+import app.airhand.android.core.ShortcutItem
 import app.airhand.android.core.SystemAction
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
@@ -117,6 +126,7 @@ import app.airhand.android.data.WheelMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
+import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.phone.presetDesc
 import app.airhand.android.ui.phone.presetName
 import app.airhand.android.ui.phone.wheelModeDesc
@@ -303,9 +313,11 @@ fun PhoneSession(
 
         if (imeVisible) {
             KeysBar(
-                kb,
-                os,
+                kb = kb,
+                os = os,
+                shortcuts = settings.shortcuts,
                 compact = landscape,
+                onSaveShortcuts = { list -> app.updateSettings { it.copy(shortcuts = list) } },
                 onHide = { keyboardOpen.value = false },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -548,7 +560,7 @@ private fun MenuHandle(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Brand.gradient), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Brand.accent), contentAlignment = Alignment.Center) {
                 androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), stringResource(R.string.menu), Modifier.size(44.dp))
             }
         }
@@ -922,43 +934,19 @@ private fun Displays(session: RemoteSession, onDone: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Quality(session: RemoteSession) {
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
     val encoder by session.encoder.collectAsState()
-    val current = Preset.match(q)
-    Preset.entries.forEach { p ->
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { session.setQuality(p.quality(q.codec)) }
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RadioButton(selected = p == current, onClick = null)
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text(presetName(p), style = MaterialTheme.typography.bodyLarge)
-                Text(presetDesc(p), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-    HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
-    Text(stringResource(R.string.codec), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
     val hostCodecs = hello?.codecs ?: listOf(Codec.H264)
-    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Codec.PRIORITY.reversed().forEach { c ->
-            val ok = c in hostCodecs && c in VideoDecoder.decodable
-            FilterChip(
-                selected = q.codec == c,
-                onClick = { session.setQuality(q.copy(codec = c)) },
-                enabled = ok,
-                label = { Text(c.label) },
-            )
-        }
-    }
+    val usable = Codec.PRIORITY.reversed().filter { it in hostCodecs && it in VideoDecoder.decodable }
+    QualityControls(
+        quality = q,
+        usableCodecs = usable,
+        onChange = { session.setQuality(it) },
+        modifier = Modifier.padding(horizontal = 20.dp),
+    )
     encoder?.let { e ->
         Text(
             stringResource(R.string.encoder_info, e.codec.label, e.width, e.height, e.name, stringResource(if (e.hardware) R.string.hardware else R.string.software)),
@@ -1382,12 +1370,22 @@ private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
 // ───────────────────────────── 键盘上方的特殊键 / 手机导航键 ─────────────────────────────
 
 @Composable
-private fun KeysBar(kb: KeyboardController, os: OsKind, compact: Boolean = false, onHide: () -> Unit, modifier: Modifier) {
+private fun KeysBar(
+    kb: KeyboardController,
+    os: OsKind,
+    shortcuts: List<ShortcutItem>,
+    compact: Boolean = false,
+    onSaveShortcuts: (List<ShortcutItem>) -> Unit,
+    onHide: () -> Unit,
+    modifier: Modifier,
+) {
     val meta = if (os == OsKind.MAC) "⌘" else if (os == OsKind.ANDROID) "◯" else "Win"
+    var editing by remember { mutableStateOf(false) }
+
     Row(
         modifier
             .fillMaxWidth()
-            .background(Color(0xFF1B1F2B)),
+            .background(Color(0xFF1A1D21)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -1397,27 +1395,157 @@ private fun KeysBar(kb: KeyboardController, os: OsKind, compact: Boolean = false
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Key("Esc", compact) { kb.press("Escape") }
-            Key("Tab", compact) { kb.press("Tab") }
             ModKey("Ctrl", kb, KeyboardController.Mod.CTRL, compact)
             ModKey(if (os == OsKind.MAC) "⌥" else "Alt", kb, KeyboardController.Mod.ALT, compact)
             ModKey("⇧", kb, KeyboardController.Mod.SHIFT, compact)
             ModKey(meta, kb, KeyboardController.Mod.META, compact)
-            Key("←", compact) { kb.press("ArrowLeft") }
-            Key("↑", compact) { kb.press("ArrowUp") }
-            Key("↓", compact) { kb.press("ArrowDown") }
-            Key("→", compact) { kb.press("ArrowRight") }
-            Key("Del", compact) { kb.press("Delete") }
-            Key("Home", compact) { kb.press("Home") }
-            Key("End", compact) { kb.press("End") }
-            Key("PgUp", compact) { kb.press("PageUp") }
-            Key("PgDn", compact) { kb.press("PageDown") }
-            for (i in 1..12) Key("F$i", compact) { kb.press("F$i") }
+            shortcuts.forEach { item ->
+                Key(item.label, compact) {
+                    if (item.keys.size == 1) kb.press(item.keys[0])
+                    else kb.chord(item.keys)
+                }
+            }
+        }
+        IconButton(onClick = { editing = true }, modifier = Modifier.size(if (compact) 36.dp else 44.dp)) {
+            Icon(Icons.Outlined.Edit, stringResource(R.string.shortcuts_edit), tint = Color.White)
         }
         IconButton(onClick = onHide, modifier = Modifier.size(if (compact) 36.dp else 44.dp)) {
             Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard), tint = Color.White)
         }
     }
+
+    if (editing) {
+        ShortcutEditorDialog(
+            initial = shortcuts,
+            onDismiss = { editing = false },
+            onSave = { next ->
+                editing = false
+                onSaveShortcuts(next)
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ShortcutEditorDialog(
+    initial: List<ShortcutItem>,
+    onDismiss: () -> Unit,
+    onSave: (List<ShortcutItem>) -> Unit,
+) {
+    var list by remember { mutableStateOf(initial) }
+    var ctrl by remember { mutableStateOf(true) }
+    var alt by remember { mutableStateOf(false) }
+    var shift by remember { mutableStateOf(false) }
+    var meta by remember { mutableStateOf(false) }
+    var selectedKey by remember { mutableStateOf("KeyC") }
+    var customLabel by remember { mutableStateOf("") }
+    val keyChoices = listOf("KeyA", "KeyC", "KeyD", "KeyE", "KeyR", "KeyV", "KeyW", "KeyX", "KeyZ", "Tab", "Escape", "Delete", "Enter", "F4", "F5", "F11", "PrintScreen")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.shortcuts_edit)) },
+        text = {
+            Column(Modifier.height(380.dp).verticalScroll(rememberScrollState())) {
+                list.forEachIndexed { idx, item ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(item.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        IconButton(onClick = {
+                            if (idx > 0) {
+                                val mut = list.toMutableList()
+                                val swapped = mut.removeAt(idx)
+                                mut.add(idx - 1, swapped)
+                                list = mut
+                            }
+                        }, enabled = idx > 0) {
+                            Icon(Icons.Outlined.ArrowUpward, stringResource(R.string.shortcuts_move_up))
+                        }
+                        IconButton(onClick = {
+                            if (idx < list.lastIndex) {
+                                val mut = list.toMutableList()
+                                val swapped = mut.removeAt(idx)
+                                mut.add(idx + 1, swapped)
+                                list = mut
+                            }
+                        }, enabled = idx < list.lastIndex) {
+                            Icon(Icons.Outlined.ArrowDownward, stringResource(R.string.shortcuts_move_down))
+                        }
+                        IconButton(onClick = { list = list.filterIndexed { i, _ -> i != idx } }) {
+                            Icon(Icons.Outlined.Delete, stringResource(R.string.delete))
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text(stringResource(R.string.shortcuts_add), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ShortcutItem.PRESET_ADDONS.forEach { addon ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { list = list + addon.copy(id = "${addon.id}_${System.nanoTime()}") },
+                            label = { Text(addon.label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = ctrl, onClick = { ctrl = !ctrl }, label = { Text("Ctrl") })
+                    FilterChip(selected = alt, onClick = { alt = !alt }, label = { Text("Alt") })
+                    FilterChip(selected = shift, onClick = { shift = !shift }, label = { Text("Shift") })
+                    FilterChip(selected = meta, onClick = { meta = !meta }, label = { Text("Win") })
+                }
+                Spacer(Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    keyChoices.forEach { k ->
+                        val short = k.removePrefix("Key")
+                        FilterChip(selected = selectedKey == k, onClick = { selectedKey = k }, label = { Text(short) })
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = customLabel,
+                        onValueChange = { customLabel = it },
+                        placeholder = { Text(stringResource(R.string.shortcuts_label_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = {
+                        val keys = buildList {
+                            if (ctrl) add("ControlLeft")
+                            if (alt) add("AltLeft")
+                            if (shift) add("ShiftLeft")
+                            if (meta) add("MetaLeft")
+                            add(selectedKey)
+                        }
+                        val autoLabel = buildList {
+                            if (ctrl) add("Ctrl")
+                            if (alt) add("Alt")
+                            if (shift) add("Shift")
+                            if (meta) add("Win")
+                            add(selectedKey.removePrefix("Key"))
+                        }.joinToString("+")
+                        val label = customLabel.trim().ifEmpty { autoLabel }
+                        list = list + ShortcutItem("custom_${System.nanoTime()}", label, keys)
+                        customLabel = ""
+                    }) {
+                        Icon(Icons.Outlined.Add, stringResource(R.string.shortcuts_add))
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { list = ShortcutItem.DEFAULTS }) {
+                Text(stringResource(R.string.shortcuts_reset))
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { onSave(list) }) { Text(stringResource(R.string.save)) }
+            }
+        },
+    )
 }
 
 @Composable

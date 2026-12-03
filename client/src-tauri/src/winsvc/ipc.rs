@@ -111,6 +111,50 @@ pub enum ToAgent {
         server: String,
         fingerprint: String,
     },
+    SetAllowRemoteAssist {
+        on: bool,
+    },
+    SetRequireLocalConfirm {
+        on: bool,
+    },
+    SetAuthMode {
+        mode: airhand_link::host::AuthMode,
+    },
+    SetRefreshPolicy {
+        policy: airhand_link::host::RefreshPolicy,
+    },
+    SetFixedCode {
+        code: Option<String>,
+        allow_permanent: Option<bool>,
+    },
+    UpdatePaired {
+        key: String,
+        note: Option<String>,
+        starred: Option<bool>,
+        permissions: Option<airhand_proto::session::SessionPermissions>,
+    },
+    RevokePaired {
+        key: String,
+    },
+    SessionGrantPermissions {
+        session_id: u64,
+        permissions: airhand_proto::session::SessionPermissions,
+    },
+    SessionDecision {
+        session_id: u64,
+        decision: crate::host::gate::SessionDecision,
+    },
+    DisconnectSession {
+        session_id: u64,
+    },
+    SetClipboardSync {
+        on: bool,
+    },
+    SetStartMinimized {
+        on: bool,
+    },
+    /// 托盘明确选择“退出”时（非管理员无法直接 Stop 服务 DACL）由 SYSTEM 代理停止服务。
+    StopServiceForQuit,
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -331,6 +375,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Ok(Ok(())) => {
                     info!(on, "autostart changed");
                     autostart.send_replace(on);
+                    if !on {
+                        // Issue #105：关闭“开机自启”时同步停止后台自启服务，不再静默驻留
+                        let _ = tokio::task::spawn_blocking(|| {
+                            if let Err(e) = super::stop() {
+                                warn!("can't stop service after disabling autostart: {e:#}");
+                            }
+                        })
+                        .await;
+                    }
                 }
                 Ok(Err(e)) => warn!("can't change autostart: {e:#}"),
                 Err(e) => warn!("can't change autostart: {e}"),
@@ -346,6 +399,99 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Ok(Err(e)) => warn!("can't save the devices: {e:#}"),
                 Err(e) => warn!("can't save the devices: {e}"),
             }
+        }
+        ToAgent::SetAllowRemoteAssist { on } => {
+            let gate = agent.gate.clone();
+            let _ = tokio::task::spawn_blocking(move || gate.set_allow_remote_assist(on)).await;
+        }
+        ToAgent::SetRequireLocalConfirm { on } => {
+            let gate = agent.gate.clone();
+            let _ = tokio::task::spawn_blocking(move || gate.set_require_local_confirm(on)).await;
+        }
+        ToAgent::SetAuthMode { mode } => {
+            let gate = agent.gate.clone();
+            let _ = tokio::task::spawn_blocking(move || gate.set_auth_mode(mode)).await;
+        }
+        ToAgent::SetRefreshPolicy { policy } => {
+            let gate = agent.gate.clone();
+            let _ = tokio::task::spawn_blocking(move || gate.set_refresh_policy(policy)).await;
+        }
+        ToAgent::SetFixedCode {
+            code,
+            allow_permanent,
+        } => {
+            let gate = agent.gate.clone();
+            let r = tokio::task::spawn_blocking(move || gate.set_fixed_code(code, allow_permanent))
+                .await;
+            if let Ok(Err(e)) = r {
+                warn!("can't set fixed code: {e}");
+            }
+        }
+        ToAgent::UpdatePaired {
+            key,
+            note,
+            starred,
+            permissions,
+        } => {
+            let gate = agent.gate.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                gate.update_paired(&key, note, starred, permissions);
+            })
+            .await;
+        }
+        ToAgent::RevokePaired { key } => {
+            let gate = agent.gate.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                gate.revoke_paired(&key);
+            })
+            .await;
+        }
+        ToAgent::SessionGrantPermissions {
+            session_id,
+            permissions,
+        } => {
+            agent
+                .gate
+                .grant_session_permissions(session_id, permissions);
+        }
+        ToAgent::SessionDecision {
+            session_id,
+            decision,
+        } => {
+            agent.gate.respond_approval(session_id, decision);
+        }
+        ToAgent::DisconnectSession { session_id } => {
+            agent.gate.disconnect_session(
+                session_id,
+                airhand_proto::session::ByeReason::Kicked,
+            );
+        }
+        ToAgent::SetClipboardSync { on } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_clipboard_sync(on) {
+                    warn!("can't save clipboard_sync: {e:#}");
+                } else {
+                    hub.send_modify(|s| s.host.clipboard_sync = on);
+                }
+            })
+            .await;
+        }
+        ToAgent::SetStartMinimized { on } => {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_start_minimized(on) {
+                    warn!("can't save start_minimized: {e:#}");
+                }
+            })
+            .await;
+        }
+        ToAgent::StopServiceForQuit => {
+            let _ = tokio::task::spawn_blocking(|| {
+                if let Err(e) = super::stop() {
+                    warn!("can't stop service for quit: {e:#}");
+                }
+            })
+            .await;
         }
     }
 }
@@ -555,10 +701,16 @@ mod tests {
         tokio::spawn(serve_on(name.clone(), hub.clone(), agent));
 
         // 只用托盘的权限（读 + 写数据）就能收发消息
+        let start = std::time::Instant::now();
         let pipe = loop {
             match open_pipe(&name, false) {
                 Ok(p) => break p,
-                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(e) => {
+                    if start.elapsed() > Duration::from_secs(3) {
+                        panic!("open_pipe({name}) timed out: {e:?}");
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
             }
         };
         let (r, mut w) = tokio::io::split(pipe);

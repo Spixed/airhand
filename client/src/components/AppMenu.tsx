@@ -12,18 +12,7 @@ import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
 import { serverStatus, store, useStore } from "../lib/store";
-import {
-  IconCheck,
-  IconChevron,
-  IconCopy,
-  IconKeyboard,
-  IconPencil,
-  IconRefresh,
-  IconServer,
-  IconSettings,
-  IconWarn,
-} from "./Icons";
-import { Logo } from "./Logo";
+import { IconCheck, IconCopy, IconPencil, IconRefresh, IconServer, IconWarn } from "./Icons";
 import { Popover } from "./Popover";
 
 /** 弹出层的开关：关掉后键盘回到远程画面 */
@@ -37,100 +26,6 @@ function useMenu() {
   return { open, close, toggle };
 }
 
-// ───────────────────────── 设置 ─────────────────────────
-
-export function SettingsButton() {
-  const t = useT();
-  const { open, close, toggle } = useMenu();
-  // 找到了新版本：齿轮上一个小点，提示里写着版本号
-  const update = useStore((s) => (s.update?.enabled && s.update.state === "available" ? s.update.release.version : null));
-  const title = update ? `${t("menu.title")} · ${t("update.badge", { version: update })}` : t("menu.title");
-  return (
-    <div className="menu-anchor">
-      <button
-        className={`title-btn ${open ? "on" : ""}`}
-        title={title}
-        aria-label={title}
-        aria-expanded={open}
-        onClick={toggle}
-      >
-        <IconSettings size={17} />
-        {update && <span className="title-dot" />}
-      </button>
-      {open && <AppMenu onClose={close} />}
-    </div>
-  );
-}
-
-function AppMenu({ onClose }: { onClose: () => void }) {
-  const t = useT();
-  const app = useStore((s) => s.app);
-  const web = api.kind === "web";
-  const [keys, setKeys] = useState(false);
-
-  return (
-    <Popover className="app-menu" onClose={onClose}>
-      <div className="am-head">
-        <Logo size={38} />
-        <div className="am-head-text">
-          <div className="am-name">Airhand</div>
-          <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "—" })}</div>
-        </div>
-      </div>
-
-      <div className="am-group">
-        <div className="am-row">
-          <span className="am-label">{t("menu.name")}</span>
-          <span className="am-value" title={web ? t("menu.nameHintWeb") : (app?.hostname ?? undefined)}>
-            {app?.hostname || t("common.thisComputer")}
-          </span>
-        </div>
-        <div className="am-row">
-          <span className="am-label">{t("menu.language")}</span>
-          <LangSwitch />
-        </div>
-        {/* 设置、本机的控制码、我的设备都在这个文件里 */}
-        {app?.configPath && (
-          <div className="am-row am-stack" title={t("menu.configHint")}>
-            <div className="am-row-line">
-              <span className="am-label">{t("menu.config")}</span>
-              <CopyButton text={app.configPath} />
-            </div>
-            <div className="am-path">{breakablePath(app.configPath)}</div>
-          </div>
-        )}
-      </div>
-
-      <UpdateGroup />
-
-      {/* 网页版：浏览器会拦下这些快捷键。桌面版没有“切换为被控端”：被控端一直运行，打开控制台时本机照样能被控制 */}
-      {!web && (
-        <div className="am-actions">
-          <button className={`am-item ${keys ? "open" : ""}`} aria-expanded={keys} onClick={() => setKeys((k) => !k)}>
-            <span className="am-item-icon">
-              <IconKeyboard size={16} />
-            </span>
-            <span className="am-item-text">
-              {t("menu.shortcuts")}
-              <span className="muted small block">{t("menu.shortcutsHint")}</span>
-            </span>
-            <IconChevron size={15} className="am-chevron" />
-          </button>
-          {keys && (
-            <div className="am-keys">
-              <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
-              <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
-              <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
-              <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
-              <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
-            </div>
-          )}
-        </div>
-      )}
-    </Popover>
-  );
-}
-
 // ───────────────────────── 自动更新 ─────────────────────────
 
 const CHANNELS: UpdateChannel[] = ["stable", "prerelease"];
@@ -139,7 +34,7 @@ const CHANNELS: UpdateChannel[] = ["stable", "prerelease"];
  * 自动更新（桌面版，有更新源的构建才有）：现在怎么样、一个按钮（检查 / 更新 / 重试）、更新通道、自动检查。
  * 检查、下载、安装都在 Rust 里（托盘菜单里也有同样的选项），这里只显示和转达
  */
-function UpdateGroup() {
+export function UpdateGroup() {
   const t = useT();
   const u = useStore((s) => s.update);
   const updates = api.updates;
@@ -256,7 +151,7 @@ function UpdateButton({ u }: { u: UpdateStatus }) {
 }
 
 /** 长路径只在分隔符后面换行，不把文件名从中间断开 */
-function breakablePath(path: string): ReactNode[] {
+export function breakablePath(path: string): ReactNode[] {
   return path.split(/(?<=[\\/])/).map((part, i) => (
     <span key={i}>
       {part}
@@ -266,7 +161,7 @@ function breakablePath(path: string): ReactNode[] {
 }
 
 /** 复制配置文件的路径（复制不了就什么也不做，路径本身也可以选中复制） */
-function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text }: { text: string }) {
   const t = useT();
   const [done, setDone] = useState(false);
   useEffect(() => {
@@ -290,7 +185,7 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function Keys({ keys, children }: { keys: string[]; children: ReactNode }) {
+export function Keys({ keys, children }: { keys: string[]; children: ReactNode }) {
   return (
     <>
       <span className="keys">
@@ -430,7 +325,7 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
  * 改服务器地址和证书指纹（桌面版）。规则和 Rust 的一样（见 server-config.ts），填得不对时就在输入框下面说明、不让保存。
  * 保存后 Rust 写进 config.toml，本机的被控端和控制台马上换过去；`changed`：设置变了（和控制端服务的连接会断开一下）
  */
-function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg: ServerConfig, changed: boolean) => void }) {
+export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSaved: (cfg: ServerConfig, changed: boolean) => void }) {
   const t = useT();
   const settings = api.serverSettings!;
   const [cfg, setCfg] = useState<ServerConfig | null>(null);
@@ -584,9 +479,11 @@ function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg
           </button>
         )}
         <span className="sp-spacer" />
-        <button type="button" className="ghost-btn small" disabled={busy} onClick={onCancel}>
-          {t("confirm.cancel")}
-        </button>
+        {onCancel && (
+          <button type="button" className="ghost-btn small" disabled={busy} onClick={onCancel}>
+            {t("confirm.cancel")}
+          </button>
+        )}
         <button type="submit" className="primary-btn small" disabled={!canSave}>
           {busy && <span className="spinner tiny" />}
           {t("server.save")}

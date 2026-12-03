@@ -129,6 +129,18 @@ pub struct Settings {
     pub update_channel: crate::update::Channel,
     /// 自动检查更新（`check_updates`）。同上
     pub check_updates: bool,
+    /// 允许他人远程协助总开关（关闭时拒绝新入站连接，不暴露可用控制码）
+    pub allow_remote_assist: bool,
+    /// 验证码 + 本机弹窗二次确认开关
+    pub require_local_confirm: bool,
+    /// 无头模式豁免轨道 B 固定密码 180 天有效期（默认 false）
+    pub allow_permanent_fixed_code: bool,
+    /// 控制端剪贴板识别/同步开关
+    pub clipboard_sync: bool,
+    /// 看门狗触发熔断后是否自动锁屏（默认 true）
+    pub lock_on_circuit_break: bool,
+    /// 启动时是否静默最小化到系统托盘（默认 true；关闭后启动直接打开控制台窗口）
+    pub start_minimized: bool,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -146,6 +158,12 @@ impl Default for Settings {
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
             check_updates: true,
+            allow_remote_assist: true,
+            require_local_confirm: false,
+            allow_permanent_fixed_code: false,
+            clipboard_sync: true,
+            lock_on_circuit_break: true,
+            start_minimized: true,
             saved_code: None,
         }
     }
@@ -273,6 +291,26 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("check_updates").and_then(|v| v.as_bool()) {
         s.check_updates = v;
+    }
+    if let Some(v) = doc.get("clipboard_sync").and_then(|v| v.as_bool()) {
+        s.clipboard_sync = v;
+    }
+    if let Some(v) = doc.get("lock_on_circuit_break").and_then(|v| v.as_bool()) {
+        s.lock_on_circuit_break = v;
+    }
+    if let Some(v) = doc.get("start_minimized").and_then(|v| v.as_bool()) {
+        s.start_minimized = v;
+    }
+    if let Some(t) = doc.get("host").and_then(|v| v.as_table_like()) {
+        if let Some(v) = t.get("allow_remote_assist").and_then(|v| v.as_bool()) {
+            s.allow_remote_assist = v;
+        }
+        if let Some(v) = t.get("require_local_confirm").and_then(|v| v.as_bool()) {
+            s.require_local_confirm = v;
+        }
+        if let Some(v) = t.get("allow_permanent_fixed_code").and_then(|v| v.as_bool()) {
+            s.allow_permanent_fixed_code = v;
+        }
     }
     if let Some(v) = doc.get("language").and_then(|v| v.as_str()) {
         s.language = Lang::from_code(v);
@@ -753,6 +791,15 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(on) = old.get("check_updates").and_then(Item::as_bool) {
         put_check_updates(&mut doc, on);
+    }
+    if let Some(on) = old.get("clipboard_sync").and_then(Item::as_bool) {
+        doc["clipboard_sync"] = toml_edit::value(on);
+    }
+    if let Some(on) = old.get("lock_on_circuit_break").and_then(Item::as_bool) {
+        doc["lock_on_circuit_break"] = toml_edit::value(on);
+    }
+    if let Some(on) = old.get("start_minimized").and_then(Item::as_bool) {
+        put_start_minimized(&mut doc, on);
     }
     if let (Some(from), Some(to)) = (
         old.get("code").and_then(Item::as_table_like),
@@ -1248,15 +1295,58 @@ fn put_devices(doc: &mut DocumentMut, list: &[crate::devices::Device]) {
 
 // ───────────────────────────── 端到端加密的身份和配对 ─────────────────────────────
 
-pub use airhand_link::host::{Paired, PairingState};
+pub use airhand_link::host::{AuthMode, Paired, PairingState, RefreshPolicy};
+use airhand_proto::session::SessionPermissions;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+static CLI_PERMANENT_FIXED_CODE: AtomicBool = AtomicBool::new(false);
+
+/// 无头/CLI 通过 `--allow-permanent-fixed-code` 传入时，运行时覆盖固定密码 180 天有效期限制。
+pub fn set_cli_allow_permanent_fixed_code(allow: bool) {
+    CLI_PERMANENT_FIXED_CODE.store(allow, AtomicOrdering::Release);
+}
+
+pub fn cli_allow_permanent_fixed_code() -> bool {
+    CLI_PERMANENT_FIXED_CODE.load(AtomicOrdering::Acquire)
+}
+
+#[cfg(windows)]
+pub fn program_data_host_path() -> Option<PathBuf> {
+    let base = std::env::var_os("ProgramData")?;
+    Some(PathBuf::from(base).join("Airhand").join("host.toml"))
+}
 
 /// 本机作为被控端的端到端状态（`[host]` 和 `[[paired]]`）
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct HostSecurity {
     /// 身份密钥（私钥）；没有、解不开时为 `None`
     pub key: Option<[u8; 32]>,
     /// 配对码（没有、解不开时是空的：换一个新的，配对过的控制端照样记得）、有没有暂停、配对过的控制端
     pub pairing: PairingState,
+    /// 轨道 B 自定义固定密码（已解密，仅内存中持有）
+    pub fixed_code: Option<String>,
+    /// 轨道 B 固定密码到期时间戳（Unix 毫秒）
+    pub fixed_code_expires_at: Option<i64>,
+    /// 被控总开关：允许他人远程协助（关闭后拒绝入站连接）
+    pub allow_remote_assist: bool,
+    /// 验证码 + 本机弹窗二次确认开关
+    pub require_local_confirm: bool,
+    /// 无头豁免：是否允许永久固定密码
+    pub allow_permanent_fixed_code: bool,
+}
+
+impl Default for HostSecurity {
+    fn default() -> Self {
+        Self {
+            key: None,
+            pairing: PairingState::default(),
+            fixed_code: None,
+            fixed_code_expires_at: None,
+            allow_remote_assist: true,
+            require_local_confirm: false,
+            allow_permanent_fixed_code: false,
+        }
+    }
 }
 /// 写在 `[host]` 前面的说明
 fn host_comment() -> String {
@@ -1274,10 +1364,63 @@ fn paired_comment() -> String {
     )
 }
 
+fn auth_mode_str(m: AuthMode) -> &'static str {
+    match m {
+        AuthMode::TemporaryOnly => "temporaryOnly",
+        AuthMode::FixedOnly => "fixedOnly",
+        AuthMode::Both => "both",
+    }
+}
+
+fn parse_auth_mode(s: &str) -> Option<AuthMode> {
+    match s.trim() {
+        "temporaryOnly" => Some(AuthMode::TemporaryOnly),
+        "fixedOnly" => Some(AuthMode::FixedOnly),
+        "both" => Some(AuthMode::Both),
+        _ => None,
+    }
+}
+
+fn refresh_policy_str(p: RefreshPolicy) -> &'static str {
+    match p {
+        RefreshPolicy::AfterSession => "afterSession",
+        RefreshPolicy::Hourly => "hourly",
+        RefreshPolicy::Daily => "daily",
+    }
+}
+
+fn parse_refresh_policy(s: &str) -> Option<RefreshPolicy> {
+    match s.trim() {
+        "afterSession" => Some(RefreshPolicy::AfterSession),
+        "hourly" => Some(RefreshPolicy::Hourly),
+        "daily" => Some(RefreshPolicy::Daily),
+        _ => None,
+    }
+}
+
+fn permissions_from_item(item: Option<&Item>) -> SessionPermissions {
+    let Some(t) = item.and_then(Item::as_table_like) else {
+        return SessionPermissions::standard_control();
+    };
+    let bool_or = |k: &str, def: bool| t.get(k).and_then(Item::as_bool).unwrap_or(def);
+    SessionPermissions {
+        watch: bool_or("watch", true),
+        control: bool_or("control", true),
+        files: bool_or("files", true),
+        terminal: bool_or("terminal", true),
+        clipboard: bool_or("clipboard", true),
+        privacy: bool_or("privacy", true),
+        // admin_uac 默认必须显式为 true 才开放
+        admin_uac: bool_or("admin_uac", false),
+    }
+}
+
 /// 本机作为被控端的端到端状态（每次重新读文件）。密钥解不开（例如配置文件是从别的电脑拷来的）当作没有
 pub fn host_security() -> HostSecurity {
     let Some(doc) = read_text().and_then(|t| t.parse::<DocumentMut>().ok()) else {
-        return HostSecurity::default();
+        let mut s = HostSecurity::default();
+        s.allow_permanent_fixed_code = cli_allow_permanent_fixed_code();
+        return s;
     };
     host_security_in(&doc)
 }
@@ -1298,12 +1441,46 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
         s.key = open("key", secret::Kind::HostKey).and_then(|b| <[u8; 32]>::try_from(b).ok());
         s.pairing.code = open("pairing", secret::Kind::Pairing)
             .and_then(|b| String::from_utf8(b).ok())
-            .and_then(|p| airhand_proto::parse_pairing(&p))
+            .and_then(|p| airhand_proto::parse_temp_code(&p))
             .unwrap_or_default();
+        s.pairing.code_created_at = t
+            .get("pairing_created_at")
+            .and_then(Item::as_integer)
+            .unwrap_or(0);
+        if let Some(m) = t
+            .get("auth_mode")
+            .and_then(Item::as_str)
+            .and_then(parse_auth_mode)
+        {
+            s.pairing.auth_mode = m;
+        }
+        if let Some(p) = t
+            .get("refresh_policy")
+            .and_then(Item::as_str)
+            .and_then(parse_refresh_policy)
+        {
+            s.pairing.refresh_policy = p;
+        }
         s.pairing.locked = t
             .get("pairing_locked")
             .and_then(Item::as_bool)
             .unwrap_or(false);
+        s.fixed_code = open("fixed_code", secret::Kind::FixedCode)
+            .and_then(|b| String::from_utf8(b).ok())
+            .filter(|c| airhand_proto::validate_fixed_code(c).is_ok());
+        s.fixed_code_expires_at = t.get("fixed_code_expires_at").and_then(Item::as_integer);
+        if let Some(v) = t.get("allow_remote_assist").and_then(Item::as_bool) {
+            s.allow_remote_assist = v;
+        }
+        if let Some(v) = t.get("require_local_confirm").and_then(Item::as_bool) {
+            s.require_local_confirm = v;
+        }
+        if let Some(v) = t.get("allow_permanent_fixed_code").and_then(Item::as_bool) {
+            s.allow_permanent_fixed_code = v;
+        }
+    }
+    if cli_allow_permanent_fixed_code() {
+        s.allow_permanent_fixed_code = true;
     }
     if let Some(arr) = doc.get("paired").and_then(Item::as_array_of_tables) {
         s.pairing.paired = arr
@@ -1311,6 +1488,18 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
             .filter_map(|t| {
                 let key = t.get("key")?.as_str()?.trim().to_ascii_lowercase();
                 airhand_link::secure::unhex32(&key)?;
+                let since = match t.get("since") {
+                    Some(Item::Value(toml_edit::Value::Datetime(d))) => {
+                        crate::devices::to_millis(d.value()).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                let last_connected = match t.get("last_connected") {
+                    Some(Item::Value(toml_edit::Value::Datetime(d))) => {
+                        crate::devices::to_millis(d.value()).unwrap_or(since)
+                    }
+                    _ => since,
+                };
                 Some(Paired {
                     key,
                     name: t
@@ -1320,12 +1509,17 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
                         .chars()
                         .take(64)
                         .collect(),
-                    since: match t.get("since") {
-                        Some(Item::Value(toml_edit::Value::Datetime(d))) => {
-                            crate::devices::to_millis(d.value()).unwrap_or(0)
-                        }
-                        _ => 0,
-                    },
+                    since,
+                    note: t
+                        .get("note")
+                        .and_then(Item::as_str)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(64)
+                        .collect(),
+                    last_connected,
+                    starred: t.get("starred").and_then(Item::as_bool).unwrap_or(false),
+                    permissions: permissions_from_item(t.get("permissions")),
                 })
             })
             .collect();
@@ -1333,25 +1527,155 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
     s
 }
 
+/// 将宿主配置变更同步写入 `%ProgramData%\Airhand\host.toml` 并加固 NTFS ACL（仅在 SYSTEM 服务 agent 模式下）。
+fn mirror_program_data_host(doc: &DocumentMut) {
+    #[cfg(windows)]
+    if crate::winsvc::is_agent()
+        && let Some(dst) = program_data_host_path()
+    {
+        let mut host_doc = DocumentMut::new();
+        if let Some(h) = doc.get("host") {
+            host_doc["host"] = h.clone();
+        }
+        if let Some(p) = doc.get("paired") {
+            host_doc["paired"] = p.clone();
+        }
+        if let Err(e) = write(&dst, &host_doc.to_string()) {
+            warn!(path = %dst.display(), "can't mirror host.toml: {e:#}");
+        } else if let Err(e) = crate::winsvc::protect_host_file_acl(&dst) {
+            warn!(path = %dst.display(), "can't apply host.toml ACL: {e:#}");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = doc;
+}
+
 /// 保存本机作为被控端的身份密钥
 pub fn save_host_key(key: &[u8; 32]) -> Result<()> {
     let sealed = secret::seal_bytes(key, secret::Kind::HostKey)?;
     edit(|doc| {
         host_table(doc)?["key"] = toml_edit::value(sealed);
+        mirror_program_data_host(doc);
         Ok(())
     })
 }
 
-/// 保存配对状态：配对码和它有没有暂停（`[host]`），配对过的控制端（`[[paired]]`，整个换掉）
+/// 保存配对状态：轨道 A 临时码/策略/锁定状态与 `[[paired]]` 权限表
 pub fn save_pairing_state(s: &PairingState) -> Result<()> {
     let sealed = secret::seal_bytes(s.code.as_bytes(), secret::Kind::Pairing)?;
     edit(|doc| {
         let t = host_table(doc)?;
         t["pairing"] = toml_edit::value(sealed);
+        t["pairing_created_at"] = toml_edit::value(s.code_created_at);
+        t["refresh_policy"] = toml_edit::value(refresh_policy_str(s.refresh_policy));
+        t["auth_mode"] = toml_edit::value(auth_mode_str(s.auth_mode));
         t["pairing_locked"] = toml_edit::value(s.locked);
         put_paired(doc, &s.paired);
+        mirror_program_data_host(doc);
         Ok(())
     })
+}
+
+pub fn save_fixed_code(code: Option<&str>, expires_at: Option<i64>) -> Result<()> {
+    let sealed = match code {
+        Some(c) => Some(secret::seal_bytes(c.as_bytes(), secret::Kind::FixedCode)?),
+        None => None,
+    };
+    edit(|doc| {
+        let t = host_table(doc)?;
+        if let Some(s) = sealed {
+            t["fixed_code"] = toml_edit::value(s);
+        } else {
+            t.remove("fixed_code");
+        }
+        if let Some(exp) = expires_at {
+            t["fixed_code_expires_at"] = toml_edit::value(exp);
+        } else {
+            t.remove("fixed_code_expires_at");
+        }
+        mirror_program_data_host(doc);
+        Ok(())
+    })
+}
+
+pub fn save_allow_remote_assist(on: bool) -> Result<()> {
+    edit(|doc| {
+        host_table(doc)?["allow_remote_assist"] = toml_edit::value(on);
+        mirror_program_data_host(doc);
+        Ok(())
+    })
+}
+
+pub fn save_require_local_confirm(on: bool) -> Result<()> {
+    edit(|doc| {
+        host_table(doc)?["require_local_confirm"] = toml_edit::value(on);
+        mirror_program_data_host(doc);
+        Ok(())
+    })
+}
+
+pub fn save_allow_permanent_fixed_code(on: bool) -> Result<()> {
+    edit(|doc| {
+        host_table(doc)?["allow_permanent_fixed_code"] = toml_edit::value(on);
+        mirror_program_data_host(doc);
+        Ok(())
+    })
+}
+
+pub fn save_clipboard_sync(on: bool) -> Result<()> {
+    edit(|doc| {
+        doc["clipboard_sync"] = toml_edit::value(on);
+        Ok(())
+    })
+}
+
+pub fn save_lock_on_circuit_break(on: bool) -> Result<()> {
+    edit(|doc| {
+        doc["lock_on_circuit_break"] = toml_edit::value(on);
+        Ok(())
+    })
+}
+
+static START_MINIMIZED_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicBool> =
+    std::sync::OnceLock::new();
+
+fn start_minimized_cell() -> &'static std::sync::atomic::AtomicBool {
+    START_MINIMIZED_RUNTIME
+        .get_or_init(|| std::sync::atomic::AtomicBool::new(settings().start_minimized))
+}
+
+/// 当前生效的「启动时静默最小化到托盘」开关（运行中修改后立即可见）。
+pub fn start_minimized() -> bool {
+    start_minimized_cell().load(AtomicOrdering::Acquire)
+}
+
+pub fn set_runtime_start_minimized(on: bool) {
+    start_minimized_cell().store(on, AtomicOrdering::Release);
+}
+
+/// 保存「启动时静默最小化到托盘」设置。
+pub fn save_start_minimized(on: bool) -> Result<()> {
+    set_runtime_start_minimized(on);
+    edit(|doc| {
+        put_start_minimized(doc, on);
+        Ok(())
+    })
+}
+
+fn put_start_minimized(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "start_minimized",
+        toml_edit::value(on),
+        start_minimized_note,
+    );
+}
+
+fn start_minimized_note() -> String {
+    tr!(
+        "# 启动时静默最小化到系统托盘（默认 true）；设为 false 后手动打开 Airhand 将直接显示主控制台窗口\n",
+        "# Start minimized to system tray (default true); set to false to open the main console window on launch\n"
+    )
 }
 
 fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
@@ -1360,9 +1684,27 @@ fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
         let mut t = toml_edit::Table::new();
         t["key"] = toml_edit::value(&p.key);
         t["name"] = toml_edit::value(&p.name);
+        if !p.note.is_empty() {
+            t["note"] = toml_edit::value(&p.note);
+        }
         if let Some(dt) = crate::devices::from_millis(p.since) {
             t["since"] = toml_edit::value(dt);
         }
+        if let Some(dt) = crate::devices::from_millis(p.last_connected) {
+            t["last_connected"] = toml_edit::value(dt);
+        }
+        if p.starred {
+            t["starred"] = toml_edit::value(true);
+        }
+        let mut perms = toml_edit::InlineTable::new();
+        perms.insert("watch", p.permissions.watch.into());
+        perms.insert("control", p.permissions.control.into());
+        perms.insert("files", p.permissions.files.into());
+        perms.insert("terminal", p.permissions.terminal.into());
+        perms.insert("clipboard", p.permissions.clipboard.into());
+        perms.insert("privacy", p.permissions.privacy.into());
+        perms.insert("admin_uac", p.permissions.admin_uac.into());
+        t["permissions"] = toml_edit::value(perms);
         arr.push(t);
     }
     if let Some(first) = arr.get_mut(0) {
@@ -1482,6 +1824,8 @@ pub(crate) mod secret {
         HostKey,
         /// 配对码（同上）
         Pairing,
+        /// 轨道 B 自定义固定密码（Windows：SYSTEM 的 DPAPI）
+        FixedCode,
         /// 控制台的身份密钥（Windows：用户的 DPAPI）
         ControllerKey,
     }
@@ -1491,6 +1835,7 @@ pub(crate) mod secret {
         match kind {
             Kind::HostKey => b"airhand host identity v1",
             Kind::Pairing => b"airhand pairing code v1",
+            Kind::FixedCode => b"airhand fixed code v1",
             Kind::ControllerKey => b"airhand console identity v1",
         }
     }
@@ -1847,6 +2192,8 @@ mod tests {
             mouse: None,
             swap_ctrl_command: false,
             host_key: None,
+            starred: false,
+            group: None,
         }
     }
 
@@ -1859,12 +2206,19 @@ mod tests {
             toml_edit::value(secret::seal_bytes(&key, secret::Kind::HostKey).unwrap());
         let t = host_table(&mut doc).unwrap();
         t["pairing"] =
-            toml_edit::value(secret::seal_bytes(b"482913", secret::Kind::Pairing).unwrap());
+            toml_edit::value(secret::seal_bytes(b"Ab234CdE", secret::Kind::Pairing).unwrap());
+        t["pairing_created_at"] = toml_edit::value(1_762_597_230_000i64);
         t["pairing_locked"] = toml_edit::value(true);
+        let mut custom_perms = SessionPermissions::standard_control();
+        custom_perms.admin_uac = true;
         let paired = vec![Paired {
             key: "cd".repeat(32),
             name: "DESIGN-PC".into(),
             since: 1_762_597_230_000,
+            note: "Desk".into(),
+            last_connected: 1_762_597_230_000,
+            starred: true,
+            permissions: custom_perms,
         }];
         put_paired(&mut doc, &paired);
         let text = doc.to_string();
@@ -1873,7 +2227,10 @@ mod tests {
         let s = host_security_in(&text.parse().unwrap());
         assert_eq!(s.key, Some(key));
         let state = PairingState {
-            code: "482913".into(),
+            code: "Ab234CdE".into(),
+            code_created_at: 1_762_597_230_000,
+            refresh_policy: RefreshPolicy::AfterSession,
+            auth_mode: AuthMode::TemporaryOnly,
             locked: true,
             paired: paired.clone(),
         };
@@ -1889,13 +2246,19 @@ mod tests {
         // 一次保存整个配对状态：更换控制码之后没有配对过的了，[[paired]] 也没了，身份不动
         let mut doc = again;
         let next = PairingState {
-            code: "731205".into(),
+            code: "Xy789ZaB".into(),
+            code_created_at: 1_762_597_231_000,
+            refresh_policy: RefreshPolicy::Hourly,
+            auth_mode: AuthMode::Both,
             locked: false,
             paired: Vec::new(),
         };
         let sealed = secret::seal_bytes(next.code.as_bytes(), secret::Kind::Pairing).unwrap();
         let t = host_table(&mut doc).unwrap();
         t["pairing"] = toml_edit::value(sealed);
+        t["pairing_created_at"] = toml_edit::value(next.code_created_at);
+        t["refresh_policy"] = toml_edit::value(refresh_policy_str(next.refresh_policy));
+        t["auth_mode"] = toml_edit::value(auth_mode_str(next.auth_mode));
         t["pairing_locked"] = toml_edit::value(next.locked);
         put_paired(&mut doc, &next.paired);
         let text = doc.to_string();
@@ -2310,6 +2673,21 @@ mod tests {
         put_server(&mut doc, &mine);
         let text = doc.to_string();
         assert!(text.contains("# 我的服务器\nserver = \"relay.example.net:4433\""));
+    }
+
+    /// 启动时静默最小化到托盘：默认 true，改完写进文件并在 regenerate 时保留
+    #[test]
+    fn start_minimized_is_saved() {
+        let tpl = template();
+        assert!(parse(&tpl).unwrap().start_minimized);
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_start_minimized(&mut doc, false);
+        let text = doc.to_string();
+        assert!(!parse(&text).unwrap().start_minimized);
+
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        assert!(!parse(&again).unwrap().start_minimized);
     }
 
     /// macOS 的配置目录以 bundle ID 命名，要和 tauri.conf.json 一致

@@ -34,15 +34,53 @@ data class Quality(
         .put("maxShort", maxShort)
         .put("adaptive", adaptive)
         .put("codec", codec.wire)
+
+    companion object {
+        val FPS_OPTIONS = listOf(15, 24, 30, 60, 90, 120)
+        val RES_OPTIONS = listOf(720, 1080, 1440, 2160, 0)
+        const val MIN_KBPS = 500
+        const val MAX_KBPS = 100_000
+
+        fun kbpsToSlider(kbps: Int): Float {
+            val c = kbps.coerceIn(MIN_KBPS, MAX_KBPS).toDouble()
+            return (kotlin.math.ln(c / MIN_KBPS) / kotlin.math.ln(MAX_KBPS.toDouble() / MIN_KBPS)).toFloat() * 100f
+        }
+
+        fun sliderToKbps(v: Float): Int {
+            val pct = v.coerceIn(0f, 100f).toDouble() / 100.0
+            val raw = MIN_KBPS * Math.pow(MAX_KBPS.toDouble() / MIN_KBPS, pct)
+            val rounded = if (raw >= 10000) Math.round(raw / 1000.0) * 1000 else Math.round(raw / 100.0) * 100
+            return rounded.toInt().coerceIn(MIN_KBPS, MAX_KBPS)
+        }
+
+        fun formatKbps(kbps: Int): String = when {
+            kbps >= 10000 -> "${kbps / 1000} Mbps"
+            kbps >= 1000 -> String.format(java.util.Locale.US, "%.1f Mbps", kbps / 1000.0)
+            else -> "$kbps kbps"
+        }
+
+        fun parse(o: JSONObject?): Quality? {
+            if (o == null) return null
+            val base = Preset.DEFAULT.quality(Codec.H264)
+            return Quality(
+                fps = o.optInt("fps", base.fps).coerceIn(1, 120),
+                kbps = o.optInt("bitrateKbps", base.kbps).coerceIn(MIN_KBPS, MAX_KBPS),
+                maxShort = o.optInt("maxShort", base.maxShort).coerceAtLeast(0),
+                adaptive = o.optBoolean("adaptive", base.adaptive),
+                codec = Codec.fromWire(o.optStringOrNull("codec")) ?: Codec.H264,
+            )
+        }
+    }
 }
 
-/** 画质预设：与桌面控制台（client/src/lib/presets.ts）相同 */
+/** 画质预设：与桌面控制台（client/src/lib/quality-core.ts）相同 */
 enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int) {
     SAVER("saver", 24, 1200, 720),
     BALANCED("balanced", 30, 4000, 1080),
     SMOOTH("smooth", 60, 8000, 1080),
     HD("hd", 60, 16000, 1440),
-    NATIVE("native", 60, 30000, 0);
+    NATIVE("native", 60, 30000, 0),
+    ULTRA("ultra", 120, 40000, 0);
 
     fun quality(codec: Codec) =
         Quality(fps, kbps, maxShort, true, codec)
@@ -50,7 +88,9 @@ enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int
     companion object {
         val DEFAULT = BALANCED
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: DEFAULT
-        fun match(q: Quality) = entries.firstOrNull { it.fps == q.fps && it.kbps == q.kbps && it.maxShort == q.maxShort }
+        fun match(q: Quality) = entries.firstOrNull {
+            it.fps == q.fps && it.kbps == q.kbps && it.maxShort == q.maxShort && q.adaptive
+        }
     }
 }
 
@@ -79,7 +119,15 @@ data class Problem(
 
     companion object {
         private val FINAL = setOf(
-            "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+            "kicked",
+            "codeChanged",
+            "hostKeyChanged",
+            "pairingRequired",
+            "pairingFailed",
+            "pairingUnavailable",
+            "remoteAssistDisabled",
+            "connectionRejected",
+            "peerIncompatible",
         )
 
         fun parse(o: JSONObject?): Problem = if (o == null) Problem("failed", "?") else Problem(
@@ -262,6 +310,97 @@ object Code {
     }
 
     fun format(code: String): String = if (code.length == 6) code.substring(0, 3) + " " + code.substring(3) else code
+}
+
+enum class ThemeMode(val id: String) {
+    LIGHT("light"), DARK("dark"), SYSTEM("system");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
+
+data class ShortcutItem(
+    val id: String,
+    val label: String,
+    val keys: List<String>,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("label", label)
+        .put("keys", JSONArray(keys))
+
+    companion object {
+        val DEFAULTS = listOf(
+            ShortcutItem("esc", "Esc", listOf("Escape")),
+            ShortcutItem("tab", "Tab", listOf("Tab")),
+            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC")),
+            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV")),
+            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ")),
+            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab")),
+            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD")),
+            ShortcutItem("del", "Del", listOf("Delete")),
+            ShortcutItem("home", "Home", listOf("Home")),
+            ShortcutItem("end", "End", listOf("End")),
+            ShortcutItem("pgup", "PgUp", listOf("PageUp")),
+            ShortcutItem("pgdn", "PgDn", listOf("PageDown")),
+            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape")),
+            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete")),
+        )
+
+        val PRESET_ADDONS = listOf(
+            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC")),
+            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV")),
+            ShortcutItem("ctrl_x", "Ctrl+X", listOf("ControlLeft", "KeyX")),
+            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ")),
+            ShortcutItem("ctrl_a", "Ctrl+A", listOf("ControlLeft", "KeyA")),
+            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab")),
+            ShortcutItem("alt_f4", "Alt+F4", listOf("AltLeft", "F4")),
+            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD")),
+            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape")),
+            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete")),
+            ShortcutItem("prtsc", "PrtSc", listOf("PrintScreen")),
+            ShortcutItem("f5", "F5", listOf("F5")),
+            ShortcutItem("f11", "F11", listOf("F11")),
+        )
+
+        fun parseList(arr: JSONArray?): List<ShortcutItem> {
+            if (arr == null) return DEFAULTS
+            val out = ArrayList<ShortcutItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").ifBlank { continue }
+                val label = o.optString("label").ifBlank { continue }
+                val ks = o.optJSONArray("keys") ?: continue
+                val keys = (0 until ks.length()).mapNotNull { j -> ks.optString(j).takeIf { it.isNotBlank() } }
+                if (keys.isNotEmpty()) out += ShortcutItem(id, label, keys)
+            }
+            return out.ifEmpty { DEFAULTS }
+        }
+    }
+}
+
+object Pairing {
+    private val PAIRING_CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".toSet()
+
+    fun isTempCode(raw: String): Boolean {
+        val s = raw.filter { !it.isWhitespace() }
+        return s.length == 8 && s.all { it in PAIRING_CHARSET }
+    }
+
+    fun normalize(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        if (isTempCode(t)) return t.filter { !it.isWhitespace() }
+        val stripped = t.filter { !it.isWhitespace() && it != '-' }
+        return if (stripped.length == 6 && stripped.all(Char::isDigit)) stripped else t
+    }
+
+    fun isValid(raw: String): Boolean {
+        val n = normalize(raw)
+        if (isTempCode(n)) return true
+        return n.length in 8..64 && n.none { it.isWhitespace() || it.isISOControl() }
+    }
 }
 
 fun JSONObject.optStringOrNull(key: String): String? = if (has(key) && !isNull(key)) optString(key) else null

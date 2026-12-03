@@ -4,21 +4,35 @@
 //!（UAC 确认框、锁屏所在的安全桌面也一样，见 [`crate::host::desktop`]）。所有会话共用这个线程，事件按顺序注入。
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::mpsc;
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CAPITAL,
 };
+use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    EnumWindows, FindWindowExW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowThreadProcessId, HWND_MESSAGE, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use super::keymap::{self, Key};
 
@@ -26,11 +40,47 @@ use super::keymap::{self, Key};
 /// （见 `host::virtual_display` 的 `block`）。别的程序也能注入输入（屏幕键盘、按键精灵），只看"是不是注入的"不够
 pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
 
+const SECURITY_MANDATORY_HIGH_RID: u32 = 0x3000;
+
+static SELF_EXE: LazyLock<Option<PathBuf>> = LazyLock::new(|| std::env::current_exe().ok());
+
 #[derive(Default)]
 pub struct WinInjector {
     keys: HashSet<Key>,
     buttons: HashSet<MouseButton>,
     batch: Vec<INPUT>,
+    admin_uac: bool,
+    expected_caps: Option<bool>,
+}
+
+impl WinInjector {
+    pub fn set_admin_uac(&mut self, allow: bool) {
+        self.admin_uac = allow;
+    }
+
+    fn sync_caps_if_needed(&mut self, want: bool) {
+        let host_on = unsafe { (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 };
+        if caps_mismatch_needs_toggle(host_on, want) {
+            self.batch.push(keybd(VK_CAPITAL.0, 0, KEYBD_EVENT_FLAGS(0)));
+            self.batch.push(keybd(VK_CAPITAL.0, 0, KEYEVENTF_KEYUP));
+        }
+    }
+}
+
+/// 纯函数判定宿主机 `GetKeyState(VK_CAPITAL)` 与控制端 Caps Lock 状态是否反转，需补发一次切换脉冲。
+pub(crate) fn caps_mismatch_needs_toggle(host_caps_on: bool, controller_caps_on: bool) -> bool {
+    host_caps_on != controller_caps_on
+}
+
+/// 高完整性级别 / SYSTEM（`SECURITY_MANDATORY_HIGH_RID = 0x3000` 及以上）判定。
+pub(crate) fn is_elevated_integrity(rid: u32) -> bool {
+    rid >= SECURITY_MANDATORY_HIGH_RID
+}
+
+pub(crate) fn point_in_rects(x: i32, y: i32, rects: &[(i32, i32, i32, i32)]) -> bool {
+    rects
+        .iter()
+        .any(|&(left, top, right, bottom)| x >= left && x < right && y >= top && y < bottom)
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
@@ -160,16 +210,30 @@ impl WinInjector {
                     }
                 }
                 InputEvent::Key { code, down } => {
+                    if *down
+                        && code != "CapsLock"
+                        && let Some(want_caps) = self.expected_caps
+                    {
+                        self.sync_caps_if_needed(want_caps);
+                    }
                     let Some(k) = keymap::lookup(code) else {
                         continue;
                     };
                     if *down {
+                        if code == "CapsLock" {
+                            let host_on = unsafe { (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 };
+                            self.expected_caps = Some(!host_on);
+                        }
                         self.keys.insert(k);
                     } else if !self.keys.remove(&k) {
                         // 没按下过的键不发送抬起，避免干扰本地用户
                         continue;
                     }
                     self.batch.push(key_input(k, *down));
+                }
+                InputEvent::SyncLocks { caps_lock } => {
+                    self.expected_caps = Some(*caps_lock);
+                    self.sync_caps_if_needed(*caps_lock);
                 }
                 InputEvent::Text { text } => {
                     for unit in text.encode_utf16() {
@@ -178,12 +242,15 @@ impl WinInjector {
                             .push(keybd(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
                     }
                 }
-                InputEvent::ReleaseAll => self.push_release_all(),
+                InputEvent::ReleaseAll => {
+                    self.expected_caps = None;
+                    self.push_release_all();
+                }
                 // 桌面被控端不声明触摸和系统操作（HostHello），控制端不会发
                 InputEvent::Touch { .. } | InputEvent::System { .. } => {}
             }
         }
-        self.flush();
+        self.flush(false);
     }
 
     fn push_release_all(&mut self) {
@@ -199,30 +266,257 @@ impl WinInjector {
     pub fn release_all(&mut self) {
         self.batch.clear();
         self.push_release_all();
-        self.flush();
+        self.flush(true);
     }
 
-    fn flush(&mut self) {
+    fn flush(&mut self, release_only: bool) {
         if self.batch.is_empty() {
             return;
         }
-        let _ = INJECTOR.send(std::mem::take(&mut self.batch));
+        let _ = INJECTOR.send(InputBatch {
+            events: std::mem::take(&mut self.batch),
+            admin_uac: self.admin_uac,
+            release_only,
+        });
     }
 }
 
+struct InputBatch {
+    events: Vec<INPUT>,
+    admin_uac: bool,
+    release_only: bool,
+}
+
+fn process_image(pid: u32) -> Option<PathBuf> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            .is_ok();
+        let _ = CloseHandle(proc);
+        ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+    }
+}
+
+fn is_self_process(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let Some(self_exe) = SELF_EXE.as_ref() else {
+        return false;
+    };
+    process_image(pid).is_some_and(|p| p == *self_exe)
+}
+
+fn is_self_window(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    if crate::host::popup::current_hwnd() == Some(hwnd.0 as isize) {
+        return true;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let target = if !root.0.is_null() { root } else { hwnd };
+    if crate::host::popup::current_hwnd() == Some(target.0 as isize) {
+        return true;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(target, Some(&mut pid)) };
+    is_self_process(pid)
+}
+
+fn window_integrity_rid(hwnd: HWND) -> Option<u32> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut token = HANDLE::default();
+        if OpenProcessToken(proc, TOKEN_QUERY, &mut token).is_err() {
+            let _ = CloseHandle(proc);
+            return None;
+        }
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed);
+        let mut buf = vec![0u8; needed as usize];
+        let ok = if needed > 0 {
+            GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                Some(buf.as_mut_ptr().cast()),
+                needed,
+                &mut needed,
+            )
+            .is_ok()
+        } else {
+            false
+        };
+        let _ = CloseHandle(token);
+        let _ = CloseHandle(proc);
+        if !ok || buf.len() < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+            return None;
+        }
+        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let count = *GetSidSubAuthorityCount(label.Label.Sid) as u32;
+        if count == 0 {
+            return None;
+        }
+        Some(*GetSidSubAuthority(label.Label.Sid, count - 1))
+    }
+}
+
+/// 枚举 Airhand 进程相关窗口，通过 `Shell_NotifyIconGetRect` 获取托盘图标矩形坐标。
+fn airhand_tray_rects() -> Vec<(i32, i32, i32, i32)> {
+    let mut hwnds: Vec<HWND> = Vec::new();
+    unsafe extern "system" fn collect_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let list = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if is_self_process(pid) {
+            list.push(hwnd);
+        }
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumWindows(Some(collect_cb), LPARAM(&mut hwnds as *mut Vec<HWND> as isize));
+        let mut msg_win = HWND::default();
+        loop {
+            msg_win = match FindWindowExW(Some(HWND_MESSAGE), Some(msg_win), PCWSTR::null(), PCWSTR::null()) {
+                Ok(h) if !h.0.is_null() => {
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(h, Some(&mut pid));
+                    if is_self_process(pid) {
+                        hwnds.push(h);
+                    }
+                    h
+                }
+                _ => break,
+            };
+        }
+    }
+    let mut rects = Vec::new();
+    for hwnd in hwnds {
+        for uid in 0..=8u32 {
+            let id = NOTIFYICONIDENTIFIER {
+                cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                hWnd: hwnd,
+                uID: uid,
+                guidItem: windows::core::GUID::zeroed(),
+            };
+            if let Ok(rc) = unsafe { Shell_NotifyIconGetRect(&id) }
+                && rc.right > rc.left
+                && rc.bottom > rc.top
+            {
+                rects.push((rc.left, rc.top, rc.right, rc.bottom));
+            }
+        }
+    }
+    rects
+}
+
+fn should_block_batch(batch: &InputBatch) -> bool {
+    if batch.release_only {
+        return false;
+    }
+    let has_mouse_action = batch.events.iter().any(|e| unsafe {
+        e.r#type == INPUT_MOUSE
+            && (e.Anonymous.mi.dwFlags.0 & !MOUSEEVENTF_MOVE.0 & !MOUSEEVENTF_ABSOLUTE.0 & !MOUSEEVENTF_VIRTUALDESK.0) != 0
+    });
+    let has_keyboard = batch
+        .events
+        .iter()
+        .any(|e| e.r#type == INPUT_KEYBOARD);
+
+    if has_mouse_action {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            let tray_rects = airhand_tray_rects();
+            if point_in_rects(pt.x, pt.y, &tray_rects) {
+                tracing::debug!(x = pt.x, y = pt.y, "blocked remote click inside Airhand tray icon");
+                return true;
+            }
+            let hwnd = unsafe { WindowFromPoint(pt) };
+            if is_self_window(hwnd) {
+                tracing::debug!("blocked remote mouse click targeting Airhand window");
+                return true;
+            }
+            if !batch.admin_uac
+                && window_integrity_rid(hwnd).is_some_and(is_elevated_integrity)
+            {
+                tracing::debug!("blocked remote click targeting elevated High/SYSTEM window (admin_uac=false)");
+                return true;
+            }
+        }
+    }
+    if has_keyboard {
+        let fg = unsafe { GetForegroundWindow() };
+        if is_self_window(fg) {
+            tracing::debug!("blocked remote keyboard input targeting Airhand window");
+            return true;
+        }
+        if !batch.admin_uac
+            && window_integrity_rid(fg).is_some_and(is_elevated_integrity)
+        {
+            tracing::debug!("blocked remote keyboard input targeting elevated High/SYSTEM window (admin_uac=false)");
+            return true;
+        }
+    }
+    false
+}
+
 /// 注入线程（第一次使用时启动，随进程退出）
-static INJECTOR: LazyLock<mpsc::Sender<Vec<INPUT>>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel::<Vec<INPUT>>();
+static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::channel::<InputBatch>();
     std::thread::Builder::new()
         .name("airhand-input".into())
         .spawn(move || {
             while let Ok(batch) = rx.recv() {
-                crate::host::desktop::follow();
+                if !batch.release_only && !crate::host::desktop::follow_for_uac(batch.admin_uac) {
+                    continue;
+                }
+                if should_block_batch(&batch) {
+                    continue;
+                }
+                crate::host::input_guard::note_injected_input();
                 crate::host::dpi_aware(|| unsafe {
-                    SendInput(&batch, std::mem::size_of::<INPUT>() as i32);
+                    SendInput(&batch.events, std::mem::size_of::<INPUT>() as i32);
                 });
             }
         })
         .expect("spawn input thread");
     tx
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer1_target_and_integrity_checks() {
+        assert!(!is_elevated_integrity(0x2000)); // Medium
+        assert!(is_elevated_integrity(0x3000)); // High
+        assert!(is_elevated_integrity(0x4000)); // SYSTEM
+
+        let rects = [(1700, 1000, 1740, 1040)];
+        assert!(point_in_rects(1720, 1020, &rects));
+        assert!(!point_in_rects(1699, 1020, &rects));
+        assert!(!point_in_rects(1740, 1020, &rects));
+    }
+
+    #[test]
+    fn issue_122_caps_lock_mismatch_detection() {
+        assert!(caps_mismatch_needs_toggle(true, false));
+        assert!(caps_mismatch_needs_toggle(false, true));
+        assert!(!caps_mismatch_needs_toggle(true, true));
+        assert!(!caps_mismatch_needs_toggle(false, false));
+    }
+}

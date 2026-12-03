@@ -89,10 +89,19 @@ struct SettingsView: View {
                 }
 
                 Section(L.t("settings_remote")) {
-                    Picker(L.t("default_quality"), selection: $app.settings.preset) {
-                        ForEach(Preset.allCases) { p in
-                            Text(L.t("preset_\(p.rawValue)")).tag(p.rawValue)
+                    Picker(L.t("theme_title"), selection: $app.settings.themeMode) {
+                        ForEach(ThemeMode.allCases) { m in
+                            Text(L.t("theme_\(m.rawValue)")).tag(m.rawValue)
                         }
+                    }
+                    NavigationLink {
+                        DefaultQualitySettingsPage(app: app)
+                    } label: {
+                        let q = app.settings.resolvedQuality(fallbackCodec: VideoDecoder.decodable.first ?? .h264)
+                        LabeledContent(
+                            L.t("default_quality"),
+                            value: Preset.match(q).map { L.t("preset_\($0.rawValue)") } ?? L.t("preset_custom"),
+                        )
                     }
                     Picker(L.t("codec"), selection: $app.settings.codec) {
                         Text(L.t("codec_auto")).tag("")
@@ -236,5 +245,27 @@ struct SettingsView: View {
         app.closeSession()
         app.controller.restart()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+struct DefaultQualitySettingsPage: View {
+    @Bindable var app: AppModel
+
+    var body: some View {
+        let usable = VideoDecoder.decodable.reversed()
+        let fallback = usable.first ?? .h264
+        List {
+            QualityControlsSections(
+                quality: Binding(
+                    get: { app.settings.resolvedQuality(fallbackCodec: fallback) },
+                    set: { next in app.settings.applyQuality(next) },
+                ),
+                usableCodecs: Array(usable),
+            )
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .navigationTitle(L.t("default_quality"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
