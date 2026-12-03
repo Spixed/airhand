@@ -76,6 +76,7 @@ class SessionKeepAliveService : Service() {
                     main.postDelayed(tick, TICK_MS)
                 } catch (e: Exception) {
                     Log.w(TAG, "cannot start keep-alive foreground service: $e")
+                    AirhandApp.instance.session.value?.let { AirhandApp.instance.scheduleBackgroundTimeout(it) }
                     stopSelf()
                 }
                 return START_NOT_STICKY
@@ -143,20 +144,23 @@ class SessionKeepAliveService : Service() {
         private const val ACTION_DISCONNECT = "app.airhand.android.KEEPALIVE_DISCONNECT"
         private const val EXTRA_PEER = "peer"
 
-        fun start(context: Context, peerName: String) {
+        /** 启动前台保活服务；若缺少通知权限或启动失败返回 false，由调用方兜底启动 3 分钟后台超时。 */
+        fun start(context: Context, peerName: String): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
                 Log.w(TAG, "POST_NOTIFICATIONS missing, skipping foreground keep-alive notification")
-                return
+                return false
             }
             val i = Intent(context, SessionKeepAliveService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_PEER, peerName)
-            runCatching {
+            return runCatching {
                 ContextCompat.startForegroundService(context, i)
-            }.onFailure { e ->
+                true
+            }.getOrElse { e ->
                 Log.w(TAG, "startForegroundService failed: $e")
+                false
             }
         }
 

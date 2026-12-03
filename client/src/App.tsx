@@ -150,8 +150,6 @@ function Console() {
             <div className="console-content">
               {nav === "devices" ? (
                 <DevicesView />
-              ) : nav === "starred" ? (
-                <DevicesView starredOnly />
               ) : nav === "paired" && api.kind === "desktop" ? (
                 <PairedDevicesView />
               ) : nav === "settings" ? (

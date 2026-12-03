@@ -282,7 +282,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             initial = "",
             label = stringResource(R.string.pairing_label),
             supporting = Messages.problem(ctx, p),
-            placeholder = "Ab23-Cd45",
+            placeholder = "Ab23 Cd45",
             keyboardType = KeyboardType.Text,
             validate = { if (Pairing.isValid(it)) null else hint },
             onDismiss = { askUser = null },

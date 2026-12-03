@@ -309,6 +309,7 @@ export interface HostStateSnapshot {
 
 export interface GeneralSettingsSnapshot {
   autostart: boolean;
+  startMinimized: boolean;
   lockOnEnd: boolean;
   preventSleep: boolean | null;
   clipboardSync: boolean;
@@ -319,6 +320,7 @@ export interface GeneralSettingsSnapshot {
 
 export interface GeneralSettingsPatch {
   autostart?: boolean;
+  startMinimized?: boolean;
   lockOnEnd?: boolean;
   preventSleep?: boolean;
   clipboardSync?: boolean;
@@ -633,6 +635,7 @@ export interface Backend {
   recentDevicesClear(): Promise<void>;
   generalSettingsGet(): Promise<GeneralSettingsSnapshot | null>;
   generalSettingsUpdate(patch: GeneralSettingsPatch): Promise<GeneralSettingsSnapshot | null>;
+  readonly openConfigDir?: () => Promise<void>;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

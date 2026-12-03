@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { api, type PairedDevice, type SessionPermissions } from "../lib/api";
 import { type MsgKey, useLang, useT } from "../lib/i18n";
 import { errorText } from "../lib/messages";
-import { useStore } from "../lib/store";
-import { IconStar, IconWarn } from "./Icons";
+import { store, useStore } from "../lib/store";
+import { IconShield, IconStar, IconWarn } from "./Icons";
 
 const PERM_KEYS: (keyof SessionPermissions)[] = [
   "watch",
@@ -68,8 +68,15 @@ export function PairedDevicesView() {
       )}
 
       {list.length === 0 ? (
-        <div className="uu-card">
-          <div className="muted">{t("paired.empty")}</div>
+        <div className="empty-state-card">
+          <div className="empty-state-icon">
+            <IconShield size={28} />
+          </div>
+          <h2 className="empty-state-title">{t("paired.empty")}</h2>
+          <p className="empty-state-desc">{t("paired.emptyDesc")}</p>
+          <button className="primary-btn small" onClick={() => store.setNav("assist")}>
+            {t("empty.goAssist")}
+          </button>
         </div>
       ) : (
         list.map((d) => {

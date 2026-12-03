@@ -150,6 +150,9 @@ pub enum ToAgent {
     SetClipboardSync {
         on: bool,
     },
+    SetStartMinimized {
+        on: bool,
+    },
     /// 托盘明确选择“退出”时（非管理员无法直接 Stop 服务 DACL）由 SYSTEM 代理停止服务。
     StopServiceForQuit,
 }
@@ -470,6 +473,14 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                     warn!("can't save clipboard_sync: {e:#}");
                 } else {
                     hub.send_modify(|s| s.host.clipboard_sync = on);
+                }
+            })
+            .await;
+        }
+        ToAgent::SetStartMinimized { on } => {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_start_minimized(on) {
+                    warn!("can't save start_minimized: {e:#}");
                 }
             })
             .await;

@@ -21,8 +21,8 @@ import type { RemoteSession } from "./session";
 
 /** "new" = 控制台主页（含左侧栏），"grid" = 多屏总览，其余为会话 id */
 export type View = "new" | "grid" | string;
-export type NavSection = "assist" | "devices" | "starred" | "paired" | "settings";
-export type SettingsTab = "general" | "security" | "keyboard" | "network";
+export type NavSection = "assist" | "devices" | "paired" | "settings";
+export type SettingsTab = "general" | "security" | "network" | "about";
 export type ToolbarDock = "top" | "bottom";
 
 /** 远控伙伴连接表单状态 */
@@ -269,6 +269,7 @@ export const store = {
     set({
       draft: state.draft ?? emptyDraft(),
       view: "new",
+      nav: "assist",
       immersive: false,
     }),
   patchDraft: (patch: Partial<Draft>) => {

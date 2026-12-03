@@ -70,7 +70,7 @@ struct AppSettings: Codable, Equatable {
     /// 完整默认画质参数（包含自定义帧率、码率上限、分辨率、自适应开关）
     var customQuality: Quality? = nil
     /// 三态主题（light / dark / system）
-    var themeMode: String = ThemeMode.light.rawValue
+    var themeMode: String = ThemeMode.system.rawValue
     /// 可编辑键盘快捷键
     var shortcuts: [ShortcutItem] = ShortcutItem.defaults
     /// 用户选的编码格式（空 = 自动）

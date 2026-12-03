@@ -87,7 +87,7 @@ data class Settings(
     /** 完整默认画质参数（含自定义分辨率 / FPS / 码率 / 自适应 / 编码） */
     val customQuality: Quality? = null,
     /** 三态界面主题 */
-    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** 自定义快捷键列表 */
     val shortcuts: List<ShortcutItem> = ShortcutItem.DEFAULTS,
     val touchMode: TouchMode = TouchMode.AUTO,

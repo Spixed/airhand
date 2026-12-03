@@ -7,6 +7,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -53,6 +55,10 @@ class AirhandApp : Application() {
     /** 当前的远程会话（同一时间只有一个） */
     val session: StateFlow<RemoteSession?> = _session.asStateFlow()
 
+    private val bgLock = Any()
+    private val bgHandler = Handler(Looper.getMainLooper())
+    private var bgTimeoutTask: Runnable? = null
+
     override fun onCreate() {
         super.onCreate()
         // 最先装上：之后哪里崩了（包括加载 Rust 库）都记得下来
@@ -80,6 +86,7 @@ class AirhandApp : Application() {
      */
     fun startSession(code: String, viewOnly: Boolean, pairing: String? = null): RemoteSession {
         android.util.Log.i("airhand", "connecting to $code${if (viewOnly) " (view only)" else ""}")
+        cancelBackgroundTimeout()
         _session.value?.close()
         val saved = devices.get(code)
         val s = RemoteSession(this, code, saved?.resume, viewOnly, saved?.hostKey, pairing)
@@ -89,8 +96,34 @@ class AirhandApp : Application() {
     }
 
     fun endSession(s: RemoteSession? = _session.value) {
+        cancelBackgroundTimeout()
         s?.close()
         if (s != null && _session.value === s) _session.value = null
+    }
+
+    /** 无通知权限或前台保活无法展示时，在后台启动 3 分钟倒计时，到期自动优雅断开。 */
+    fun scheduleBackgroundTimeout(s: RemoteSession, delayMs: Long = BACKGROUND_TIMEOUT_MS) {
+        synchronized(bgLock) {
+            bgTimeoutTask?.let { bgHandler.removeCallbacks(it) }
+            val task = Runnable {
+                synchronized(bgLock) { bgTimeoutTask = null }
+                if (_session.value === s) {
+                    android.util.Log.i("airhand", "background timeout expired (3 min), ending session")
+                    endSession(s)
+                }
+            }
+            bgTimeoutTask = task
+            bgHandler.postDelayed(task, delayMs)
+        }
+    }
+
+    fun cancelBackgroundTimeout() {
+        synchronized(bgLock) {
+            bgTimeoutTask?.let {
+                bgHandler.removeCallbacks(it)
+                bgTimeoutTask = null
+            }
+        }
     }
 
     /** 忘掉配对过的控制端：在共享就交给 Rust（它改完发回来再保存），没在共享就直接改保存的 */
@@ -114,6 +147,8 @@ class AirhandApp : Application() {
     }
 
     companion object {
+        private const val BACKGROUND_TIMEOUT_MS = 180_000L
+
         lateinit var instance: AirhandApp
             private set
 

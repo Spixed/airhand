@@ -502,7 +502,7 @@ fn set_run_key(on: bool) -> Result<()> {
     unsafe {
         if on {
             let exe = std::env::current_exe()?;
-            let value: Vec<u16> = format!("\"{}\"", exe.display())
+            let value: Vec<u16> = format!("\"{}\" --minimized", exe.display())
                 .encode_utf16()
                 .chain([0])
                 .collect();

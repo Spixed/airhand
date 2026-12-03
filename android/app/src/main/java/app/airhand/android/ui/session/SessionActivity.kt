@@ -201,6 +201,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     override fun onStart() {
         super.onStart()
+        app.cancelBackgroundTimeout()
         SessionKeepAliveService.stop(this)
         session?.setBackground(false)
     }
@@ -211,7 +212,9 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         val s = session
         if (s != null && !isFinishing && !isChangingConfigurations && s.phase.value !is RemoteSession.Phase.Failed && s.phase.value !is RemoteSession.Phase.Closed) {
             val label = s.hostName.value.ifBlank { Code.format(s.code) }
-            SessionKeepAliveService.start(this, label)
+            if (!SessionKeepAliveService.start(this, label)) {
+                app.scheduleBackgroundTimeout(s)
+            }
         }
     }
 

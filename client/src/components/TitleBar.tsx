@@ -15,7 +15,7 @@ import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { toggleQuickTheme, useResolvedTheme } from "../lib/theme";
 import type { RemoteSession } from "../lib/session";
 import { showGrid, store, useSession, useSessionTitle, useStore } from "../lib/store";
-import { ServerIndicator, SettingsButton } from "./AppMenu";
+import { ServerIndicator } from "./AppMenu";
 import {
   IconClose,
   IconGrid,
@@ -54,7 +54,6 @@ export function TitleBar() {
         >
           {theme === "dark" ? <IconSun size={16} /> : <IconMoon size={16} />}
         </button>
-        <SettingsButton />
       </div>
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
     </header>
@@ -70,9 +69,19 @@ function TabStrip() {
   const t = useT();
   const sessions = useStore((s) => s.sessions);
   const view = useStore((s) => s.view);
+  const nav = useStore((s) => s.nav);
   const draft = useStore((s) => s.draft);
   const grid = useStore(showGrid);
   const strip = useRef<HTMLDivElement>(null);
+
+  const consoleTabTitle =
+    nav === "devices"
+      ? t("nav.myDevices")
+      : nav === "paired"
+        ? t("nav.pairedDevices")
+        : nav === "settings"
+          ? t("nav.settings")
+          : t("nav.startAssist");
 
   // 标签放不下时可以用滚轮横向滚动；切换后把当前标签滚到看得见的地方
   useEffect(() => {
@@ -166,19 +175,21 @@ function TabStrip() {
           role="tab"
           aria-selected={view === "new"}
           className={`tab draft ${view === "new" ? "active" : ""}`}
-          title={t("tabs.new")}
+          title={consoleTabTitle}
           onPointerDown={(e) => e.button === 0 && store.setView("new")}
           {...middleClickCloses("new")}
         >
           <span className="tab-icon">{draft.busy ? <span className="spinner tiny" /> : <IconMonitor size={15} />}</span>
-          <span className="tab-title">{t("tabs.new")}</span>
+          <span className="tab-title">{consoleTabTitle}</span>
           {/* 没有会话时它是唯一的标签，不能关 */}
           {sessions.length > 0 && <CloseButton view="new" title={t("tabs.closeDraft")} />}
         </div>
       )}
-      <button className="tab-add" title={t("tabs.newTip")} onMouseDown={keepFocus} onClick={store.newTab}>
-        <IconPlus size={16} />
-      </button>
+      {!draft && (
+        <button className="tab-add" title={t("tabs.newTip")} onMouseDown={keepFocus} onClick={store.newTab}>
+          <IconPlus size={16} />
+        </button>
+      )}
     </div>
   );
 }

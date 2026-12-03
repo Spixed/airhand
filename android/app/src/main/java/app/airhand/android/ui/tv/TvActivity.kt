@@ -342,7 +342,7 @@ private fun TvHome(onSettings: () -> Unit) {
             initial = "",
             label = stringResource(R.string.pairing_label),
             supporting = error,
-            placeholder = "Ab23-Cd45",
+            placeholder = "Ab23 Cd45",
             keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
             validate = { if (app.airhand.android.core.Pairing.isValid(it)) null else hint },
             onDismiss = { pairingFor = null },

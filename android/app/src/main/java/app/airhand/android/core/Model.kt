@@ -316,7 +316,7 @@ enum class ThemeMode(val id: String) {
     LIGHT("light"), DARK("dark"), SYSTEM("system");
 
     companion object {
-        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: LIGHT
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: SYSTEM
     }
 }
 
@@ -384,15 +384,16 @@ object Pairing {
     private val PAIRING_CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".toSet()
 
     fun isTempCode(raw: String): Boolean {
-        val s = raw.filter { !it.isWhitespace() && it != '-' }
+        val s = raw.filter { !it.isWhitespace() }
         return s.length == 8 && s.all { it in PAIRING_CHARSET }
     }
 
     fun normalize(raw: String): String {
         val t = raw.trim()
         if (t.isEmpty()) return ""
+        if (isTempCode(t)) return t.filter { !it.isWhitespace() }
         val stripped = t.filter { !it.isWhitespace() && it != '-' }
-        return if (isTempCode(t) || (stripped.length == 6 && stripped.all(Char::isDigit))) stripped else t
+        return if (stripped.length == 6 && stripped.all(Char::isDigit)) stripped else t
     }
 
     fun isValid(raw: String): Boolean {

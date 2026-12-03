@@ -76,7 +76,7 @@ enum Preset: String, CaseIterable, Identifiable {
 enum ThemeMode: String, CaseIterable, Identifiable {
     case light, dark, system
     var id: String { rawValue }
-    static func of(_ id: String?) -> ThemeMode { ThemeMode(rawValue: id ?? "") ?? .light }
+    static func of(_ id: String?) -> ThemeMode { ThemeMode(rawValue: id ?? "") ?? .system }
 }
 
 struct ShortcutItem: Codable, Equatable, Identifiable {
@@ -122,15 +122,18 @@ enum Pairing {
     private static let charset = Set("23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
 
     static func isTempCode(_ raw: String) -> Bool {
-        let stripped = raw.filter { !$0.isWhitespace && $0 != "-" }
+        let stripped = raw.filter { !$0.isWhitespace }
         return stripped.count == 8 && stripped.allSatisfy { charset.contains($0) }
     }
 
     static func normalize(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+        if isTempCode(trimmed) {
+            return trimmed.filter { !$0.isWhitespace }
+        }
         let stripped = trimmed.filter { !$0.isWhitespace && $0 != "-" }
-        if isTempCode(trimmed) || (stripped.count == 6 && stripped.allSatisfy { $0.isASCII && $0.isNumber }) {
+        if stripped.count == 6 && stripped.allSatisfy({ $0.isASCII && $0.isNumber }) {
             return stripped
         }
         return trimmed

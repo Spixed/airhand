@@ -69,7 +69,10 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   return (
     <Popover className="quality-panel" onClose={onClose}>
-      <div className="qp-head pop-title">{t("quality.title")}</div>
+      <div className="qp-head pop-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span>{t("quality.title")}</span>
+        {preset === null && <span className="badge info">{t("quality.custom")}</span>}
+      </div>
 
       <div className="qp-body">
         <div className="segmented wrap" role="group" aria-label={t("quality.preset")}>
@@ -83,9 +86,6 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               {presetName(p.id)}
             </button>
           ))}
-          <button className={preset === null ? "active" : ""} disabled>
-            {t("quality.custom")}
-          </button>
         </div>
 
         <div className="qp-grid">

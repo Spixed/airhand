@@ -110,12 +110,9 @@ pub fn is_valid_temp_code(code: &str) -> bool {
     code.len() == PAIRING_LEN && code.bytes().all(|b| PAIRING_CHARSET.contains(&b))
 }
 
-/// 解析用户输入的轨道 A 临时配对码（允许空格或短横线分隔）。
+/// 解析用户输入的轨道 A 临时配对码（仅去除空白字符，不剥离 `-` 以免破坏含连字符的固定密码）。
 pub fn parse_temp_code(input: &str) -> Option<String> {
-    let cleaned: String = input
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .collect();
+    let cleaned: String = input.chars().filter(|c| !c.is_whitespace()).collect();
     is_valid_temp_code(&cleaned).then_some(cleaned)
 }
 
@@ -158,7 +155,7 @@ pub fn validate_fixed_code(input: &str) -> Result<(), &'static str> {
 
 /// 解析用户输入的配对凭据（兼容轨道 A 8 位随机码与轨道 B 自定义固定密码）。
 ///
-/// 轨道 A 允许 `XXXX XXXX` / `XXXX-XXXX`；轨道 B 保留大小写与符号，仅做首尾去空白校验。
+/// 轨道 A 允许 `XXXX XXXX`（空格分隔）；轨道 B 保留大小写与符号（含 `-`），仅做首尾去空白校验。
 pub fn parse_pairing(input: &str) -> Option<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
@@ -194,9 +191,10 @@ mod tests {
         assert_eq!(parse_code("12345a"), None);
         assert_eq!(format_code(123456), "123 456");
 
-        // 轨道 A：8 位去除 0/O/1/I/l 的字母数字随机码
+        // 轨道 A：8 位去除 0/O/1/I/l 的字母数字随机码（仅空格分隔，不剥离连字符）
         assert_eq!(parse_pairing("Ab23 4CdE").as_deref(), Some("Ab234CdE"));
-        assert_eq!(parse_pairing("Ab23-4CdE").as_deref(), Some("Ab234CdE"));
+        assert_eq!(parse_temp_code("Ab23-4CdE"), None);
+        assert_eq!(parse_temp_code("Ab23-Cd45"), None);
         assert_eq!(format_pairing("Ab234CdE"), "Ab23 4CdE");
         assert!(!is_valid_temp_code("Ab23O4Cd"));
         assert!(!is_valid_temp_code("Ab23l4Cd"));
@@ -204,15 +202,18 @@ mod tests {
         assert!(!is_valid_temp_code("Ab2304Cd"));
         assert!(!is_valid_temp_code("Ab2314Cd"));
 
-        // 轨道 B：自定义固定密码
+        // 轨道 B：自定义固定密码（含 8 位字符落入临时码字符表但带连字符的场景）
         assert!(validate_fixed_code("short1A").is_err());
         assert!(validate_fixed_code("alllowercase").is_err());
         assert!(validate_fixed_code("12345678").is_err());
         assert!(validate_fixed_code("Pass 1234").is_err());
         assert!(validate_fixed_code("Pass1234").is_ok());
         assert!(validate_fixed_code("my-pass-123").is_ok());
+        assert!(validate_fixed_code("Ab23-Cd45").is_ok());
         assert_eq!(parse_pairing("Pass1234").as_deref(), Some("Pass1234"));
         assert_eq!(parse_pairing("my-pass-123").as_deref(), Some("my-pass-123"));
+        assert_eq!(parse_pairing("Ab23-Cd45").as_deref(), Some("Ab23-Cd45"));
+        assert_eq!(parse_pairing("Ab23-4CdE").as_deref(), Some("Ab23-4CdE"));
         assert_eq!(parse_pairing("01234"), None);
         assert_eq!(parse_pairing("onlyletters"), None);
     }

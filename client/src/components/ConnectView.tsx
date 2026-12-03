@@ -35,6 +35,7 @@ import {
   IconStar,
   IconWarn,
 } from "./Icons";
+import { Select } from "./Select";
 
 function hostSubtitle(host: HostStateSnapshot, t: ReturnType<typeof useT>): string {
   if (!host.allowRemoteAssist) return t("host.statusOff");
@@ -180,25 +181,29 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
         <div className="host-col">
           <span className="host-col-label">{t("host.authAndCode")}</span>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <select
-              className="host-select"
+            <Select<AuthMode>
               value={host.authMode}
-              onChange={(e) => void run(() => api.hostSetAuthMode(e.target.value as AuthMode))}
-            >
-              <option value="temporaryOnly">{t("host.auth.temporaryOnly")}</option>
-              <option value="fixedOnly">{t("host.auth.fixedOnly")}</option>
-              <option value="both">{t("host.auth.both")}</option>
-            </select>
+              align="left"
+              ariaLabel={t("host.authAndCode")}
+              options={[
+                { value: "temporaryOnly", label: t("host.auth.temporaryOnly") },
+                { value: "fixedOnly", label: t("host.auth.fixedOnly") },
+                { value: "both", label: t("host.auth.both") },
+              ]}
+              onChange={(v) => void run(() => api.hostSetAuthMode(v))}
+            />
             {host.authMode !== "fixedOnly" && (
-              <select
-                className="host-select"
+              <Select<RefreshPolicy>
                 value={host.refreshPolicy}
-                onChange={(e) => void run(() => api.hostSetRefreshPolicy(e.target.value as RefreshPolicy))}
-              >
-                <option value="afterSession">{t("host.refresh.afterSession")}</option>
-                <option value="hourly">{t("host.refresh.hourly")}</option>
-                <option value="daily">{t("host.refresh.daily")}</option>
-              </select>
+                align="left"
+                ariaLabel={t("host.authAndCode")}
+                options={[
+                  { value: "afterSession", label: t("host.refresh.afterSession") },
+                  { value: "hourly", label: t("host.refresh.hourly") },
+                  { value: "daily", label: t("host.refresh.daily") },
+                ]}
+                onChange={(v) => void run(() => api.hostSetRefreshPolicy(v))}
+              />
             )}
           </div>
 

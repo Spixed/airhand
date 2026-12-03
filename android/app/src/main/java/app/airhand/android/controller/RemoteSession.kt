@@ -184,6 +184,7 @@ class RemoteSession(
         requestKeyframe = { command { Commands.keyframe(it) } },
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = { decoderStats.value = it },
+        initialFps = quality.value.fps,
     )
 
     /** 收到过本机解码器放不下的画面：按画面尺寸算出的短边上限（只对那种格式有效；对方换了屏幕 / 转了屏就作废） */
@@ -639,6 +640,7 @@ class RemoteSession(
 
     fun setQuality(q: Quality) {
         quality.value = q
+        decoder.setTargetFps(q.fps)
         sendSettings()
     }
 

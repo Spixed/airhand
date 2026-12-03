@@ -228,6 +228,8 @@ class DesktopConsole extends ConsoleLink implements Backend {
   generalSettingsUpdate(patch: GeneralSettingsPatch) {
     return invoke<GeneralSettingsSnapshot>("general_settings_update", { patch });
   }
+
+  readonly openConfigDir = () => invoke<void>("open_config_dir");
 }
 
 export function tauriBackend(): Backend {

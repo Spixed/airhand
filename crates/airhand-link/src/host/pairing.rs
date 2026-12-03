@@ -317,6 +317,7 @@ impl Pairing {
         let mut st = self.lock();
         if st.saved.auth_mode != mode {
             st.saved.auth_mode = mode;
+            st.pending = 0;
             st.generation += 1;
             self.store.changed(&st.saved);
         }
@@ -553,7 +554,7 @@ impl PairingAttempt for Attempt<'_> {
         if st.generation != self.generation || st.saved.locked {
             return false;
         }
-        st.pending -= 1;
+        st.pending = st.pending.saturating_sub(1);
         self.completed = true;
         let k = hex(&key);
         let existing = st
@@ -590,7 +591,7 @@ impl Drop for Attempt<'_> {
         if st.generation != self.generation {
             return;
         }
-        st.pending -= 1;
+        st.pending = st.pending.saturating_sub(1);
         st.failures += 1;
         warn!(failures = st.failures, "a pairing attempt did not complete");
         if st.failures >= MAX_FAILURES && !st.saved.locked {
@@ -796,5 +797,59 @@ mod tests {
         }
         assert_eq!(p.state().paired.len(), MAX_PAIRED);
         assert!(!p.is_known(&first));
+    }
+
+    /// 旧代际在途尝试在 revoke / set_fixed_code / new_code / reset / set_auth_mode 之后析构时，
+    /// 不会误减新代际的 pending 计数，也不会累加 failures。
+    #[test]
+    fn stale_attempts_do_not_drift_pending_across_generations() {
+        let p = Pairing::new(None, Saved::default());
+        let k1 = key();
+        assert!(p.begin().unwrap().complete(k1, "dev1"));
+
+        // 1. revoke() 清零 pending 并递增代际后，旧 attempt 析构不影响新代际 attempt
+        let old1 = p.begin().unwrap();
+        assert_eq!(p.pending(), 1);
+        assert!(p.revoke(&hex(&k1)));
+        assert_eq!(p.pending(), 0);
+        let cur1 = p.begin().unwrap();
+        assert_eq!(p.pending(), 1);
+        drop(old1);
+        assert_eq!(p.pending(), 1);
+        assert!(!p.state().locked);
+        assert!(cur1.complete(k1, "dev1"));
+        assert_eq!(p.pending(), 0);
+
+        // 2. set_fixed_code() / set_auth_mode() / new_code() / reset() 均保持 pending 准确
+        let old2 = p.begin().unwrap();
+        p.set_fixed_code(Some("Ab23-Cd45".into()), Some(now_ms() + DAY_MS), false);
+        assert_eq!(p.pending(), 0);
+        let cur2 = p.begin().unwrap();
+        assert_eq!(p.pending(), 1);
+        drop(old2);
+        assert_eq!(p.pending(), 1);
+
+        p.set_auth_mode(AuthMode::Both);
+        assert_eq!(p.pending(), 0);
+        let cur3 = p.begin().unwrap();
+        assert_eq!(p.pending(), 1);
+        drop(cur2);
+        assert_eq!(p.pending(), 1);
+
+        p.new_code();
+        assert_eq!(p.pending(), 0);
+        let cur4 = p.begin().unwrap();
+        assert_eq!(p.pending(), 1);
+        drop(cur3);
+        assert_eq!(p.pending(), 1);
+
+        p.reset();
+        assert_eq!(p.pending(), 0);
+        let cur5 = p.begin().unwrap();
+        assert_eq!(p.pending(), 1);
+        drop(cur4);
+        assert_eq!(p.pending(), 1);
+        drop(cur5);
+        assert_eq!(p.pending(), 0);
     }
 }

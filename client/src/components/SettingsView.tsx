@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { updateGeneralSettings } from "../lib/actions";
 import {
   api,
@@ -29,9 +29,10 @@ import {
 } from "../lib/presets";
 import { store, useStore, type SettingsTab } from "../lib/store";
 import { setThemeMode, useThemeMode, type ThemeMode } from "../lib/theme";
-import { ServerForm } from "./AppMenu";
+import { CopyButton, Keys, ServerForm, UpdateGroup, breakablePath } from "./AppMenu";
 import { FixedCodeModal } from "./FixedCodeModal";
 import {
+  IconChevron,
   IconClipboard,
   IconKeyboard,
   IconLock,
@@ -44,36 +45,121 @@ import {
   IconSun,
   IconWarn,
 } from "./Icons";
+import { Logo } from "./Logo";
+import { Select } from "./Select";
+
+const SECTIONS: SettingsTab[] = ["general", "security", "network", "about"];
 
 export function SettingsView() {
   const t = useT();
-  const tab = useStore((s) => s.settingsTab);
-  const tabs: SettingsTab[] = ["general", "security", "keyboard", "network"];
+  const activeTab = useStore((s) => s.settingsTab);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stickyRef = useRef<HTMLDivElement>(null);
+  const sectionRefs = useRef<Record<SettingsTab, HTMLElement | null>>({
+    general: null,
+    security: null,
+    network: null,
+    about: null,
+  });
+
+  useEffect(() => {
+    const scroller = rootRef.current?.closest(".console-content");
+    if (!scroller) return;
+
+    const onScroll = () => {
+      const stickyBottom = stickyRef.current?.getBoundingClientRect().bottom ?? 0;
+      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
+      if (atBottom) {
+        if (store.get().settingsTab !== "about") store.setSettingsTab("about");
+        return;
+      }
+      let current: SettingsTab = "general";
+      for (const id of SECTIONS) {
+        const el = sectionRefs.current[id];
+        if (!el) continue;
+        if (el.getBoundingClientRect().top <= stickyBottom + 28) {
+          current = id;
+        }
+      }
+      if (store.get().settingsTab !== current) store.setSettingsTab(current);
+    };
+
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const scrollToSection = (id: SettingsTab) => {
+    store.setSettingsTab(id);
+    const scroller = rootRef.current?.closest(".console-content");
+    const target = sectionRefs.current[id];
+    if (!scroller || !target) return;
+    const stickyH = stickyRef.current?.getBoundingClientRect().height ?? 0;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const top = Math.max(0, scroller.scrollTop + (targetRect.top - scrollerRect.top) - stickyH - 16);
+    scroller.scrollTo({ top, behavior: "smooth" });
+  };
 
   return (
-    <div className="console-container">
-      <div className="page-head">
-        <h1>{t("nav.settings")}</h1>
+    <div className="console-container" ref={rootRef}>
+      <div className="settings-sticky-head" ref={stickyRef}>
+        <div className="page-head">
+          <h1>{t("nav.settings")}</h1>
+        </div>
+        <div className="tabs-underline" role="tablist">
+          {SECTIONS.map((k) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={activeTab === k}
+              className={`tab-line-btn ${activeTab === k ? "active" : ""}`}
+              onClick={() => scrollToSection(k)}
+            >
+              {t(`settings.tab.${k}`)}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="tabs-underline" role="tablist">
-        {tabs.map((k) => (
-          <button
-            key={k}
-            role="tab"
-            aria-selected={tab === k}
-            className={`tab-line-btn ${tab === k ? "active" : ""}`}
-            onClick={() => store.setSettingsTab(k)}
-          >
-            {t(`settings.tab.${k}`)}
-          </button>
-        ))}
-      </div>
+      <section
+        className="settings-section"
+        ref={(el) => {
+          sectionRefs.current.general = el;
+        }}
+      >
+        <h2 className="settings-section-title">{t("settings.tab.general")}</h2>
+        <GeneralSection />
+      </section>
 
-      {tab === "general" && <GeneralTab />}
-      {tab === "security" && <SecurityTab />}
-      {tab === "keyboard" && <KeyboardTab />}
-      {tab === "network" && <NetworkTab />}
+      <section
+        className="settings-section"
+        ref={(el) => {
+          sectionRefs.current.security = el;
+        }}
+      >
+        <h2 className="settings-section-title">{t("settings.tab.security")}</h2>
+        <SecuritySection />
+      </section>
+
+      <section
+        className="settings-section"
+        ref={(el) => {
+          sectionRefs.current.network = el;
+        }}
+      >
+        <h2 className="settings-section-title">{t("settings.tab.network")}</h2>
+        <NetworkSection />
+      </section>
+
+      <section
+        className="settings-section"
+        ref={(el) => {
+          sectionRefs.current.about = el;
+        }}
+      >
+        <h2 className="settings-section-title">{t("settings.aboutTitle")}</h2>
+        <AboutSection />
+      </section>
     </div>
   );
 }
@@ -103,12 +189,14 @@ function SettingRow({
   );
 }
 
-function GeneralTab() {
+function GeneralSection() {
   const t = useT();
   const lang = useLang();
   const themeMode = useThemeMode();
   const gs = useStore((s) => s.generalSettings);
+  const defaultMouseMode = useStore((s) => s.defaultMouseMode);
   const [err, setErr] = useState<string | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const patch = async (p: GeneralSettingsPatch) => {
     setErr(null);
@@ -135,20 +223,36 @@ function GeneralTab() {
       )}
       <div className="settings-list">
         {api.kind === "desktop" && (
-          <SettingRow
-            icon={<IconPower size={16} />}
-            title={t("settings.autostart")}
-            desc={t("settings.autostartDesc")}
-            control={
-              <input
-                type="checkbox"
-                className="switch"
-                checked={gs?.autostart ?? false}
-                disabled={!gs}
-                onChange={(e) => void patch({ autostart: e.target.checked })}
-              />
-            }
-          />
+          <>
+            <SettingRow
+              icon={<IconPower size={16} />}
+              title={t("settings.autostart")}
+              desc={t("settings.autostartDesc")}
+              control={
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={gs?.autostart ?? false}
+                  disabled={!gs}
+                  onChange={(e) => void patch({ autostart: e.target.checked })}
+                />
+              }
+            />
+            <SettingRow
+              icon={<IconMonitor size={16} />}
+              title={t("settings.startMinimized")}
+              desc={t("settings.startMinimizedDesc")}
+              control={
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={gs?.startMinimized ?? true}
+                  disabled={!gs}
+                  onChange={(e) => void patch({ startMinimized: e.target.checked })}
+                />
+              }
+            />
+          </>
         )}
 
         <SettingRow
@@ -156,15 +260,16 @@ function GeneralTab() {
           title={t("settings.theme")}
           desc={t("settings.themeDesc")}
           control={
-            <select
-              className="host-select"
+            <Select<ThemeMode>
               value={themeMode}
-              onChange={(e) => setThemeMode(e.target.value as ThemeMode)}
-            >
-              <option value="light">{t("theme.light")}</option>
-              <option value="dark">{t("theme.dark")}</option>
-              <option value="system">{t("theme.system")}</option>
-            </select>
+              ariaLabel={t("settings.theme")}
+              options={[
+                { value: "system", label: t("theme.system") },
+                { value: "light", label: t("theme.light") },
+                { value: "dark", label: t("theme.dark") },
+              ]}
+              onChange={setThemeMode}
+            />
           }
         />
 
@@ -173,10 +278,15 @@ function GeneralTab() {
           title={t("settings.language")}
           desc={t("settings.languageDesc")}
           control={
-            <select className="host-select" value={lang} onChange={(e) => void changeLang(e.target.value as Lang)}>
-              <option value="zh">简体中文</option>
-              <option value="en">English</option>
-            </select>
+            <Select<Lang>
+              value={lang}
+              ariaLabel={t("settings.language")}
+              options={[
+                { value: "zh", label: "简体中文" },
+                { value: "en", label: "English" },
+              ]}
+              onChange={(v) => void changeLang(v)}
+            />
           }
         />
 
@@ -227,12 +337,62 @@ function GeneralTab() {
             />
           </>
         )}
+
+        <SettingRow
+          icon={<IconMouse size={16} />}
+          title={t("settings.defaultMouse")}
+          desc={t("settings.defaultMouseDesc")}
+          control={
+            <div className="segmented" role="group">
+              {MOUSE_MODES.map((m: MouseMode) => (
+                <button
+                  key={m}
+                  className={defaultMouseMode === m ? "active" : ""}
+                  onClick={() => store.setDefaultMouseMode(m)}
+                >
+                  {t(`mouse.${m}`)}
+                </button>
+              ))}
+            </div>
+          }
+        />
+
+        <div className="setting-row-collapse">
+          <button
+            type="button"
+            className={`setting-collapse-trigger ${shortcutsOpen ? "open" : ""}`}
+            aria-expanded={shortcutsOpen}
+            onClick={() => setShortcutsOpen((v) => !v)}
+          >
+            <div className="setting-row-left">
+              <div className="setting-icon">
+                <IconKeyboard size={16} />
+              </div>
+              <div>
+                <div className="setting-title">{t("settings.shortcutTitle")}</div>
+                <div className="setting-desc">{t("settings.comboNoteDesc")}</div>
+              </div>
+            </div>
+            <IconChevron size={15} className="am-chevron" />
+          </button>
+          {shortcutsOpen && (
+            <div className="setting-collapse-body">
+              <div className="am-keys">
+                <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
+                <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
+                <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
+                <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
+                <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </>
   );
 }
 
-function SecurityTab() {
+function SecuritySection() {
   const t = useT();
   const host = useStore((s) => s.hostState);
   const gs = useStore((s) => s.generalSettings);
@@ -312,27 +472,29 @@ function SecurityTab() {
           title={t("host.authAndCode")}
           desc={t(`host.refresh.${host?.refreshPolicy ?? "afterSession"}` as MsgKey)}
           control={
-            <div style={{ display: "flex", gap: 8 }}>
-              <select
-                className="host-select"
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+              <Select<AuthMode>
                 value={host?.authMode ?? "temporaryOnly"}
                 disabled={!host}
-                onChange={(e) => void run(() => api.hostSetAuthMode(e.target.value as AuthMode))}
-              >
-                <option value="temporaryOnly">{t("host.auth.temporaryOnly")}</option>
-                <option value="fixedOnly">{t("host.auth.fixedOnly")}</option>
-                <option value="both">{t("host.auth.both")}</option>
-              </select>
-              <select
-                className="host-select"
+                ariaLabel={t("host.authAndCode")}
+                options={[
+                  { value: "temporaryOnly", label: t("host.auth.temporaryOnly") },
+                  { value: "fixedOnly", label: t("host.auth.fixedOnly") },
+                  { value: "both", label: t("host.auth.both") },
+                ]}
+                onChange={(v) => void run(() => api.hostSetAuthMode(v))}
+              />
+              <Select<RefreshPolicy>
                 value={host?.refreshPolicy ?? "afterSession"}
                 disabled={!host}
-                onChange={(e) => void run(() => api.hostSetRefreshPolicy(e.target.value as RefreshPolicy))}
-              >
-                <option value="afterSession">{t("host.refresh.afterSession")}</option>
-                <option value="hourly">{t("host.refresh.hourly")}</option>
-                <option value="daily">{t("host.refresh.daily")}</option>
-              </select>
+                ariaLabel={t("host.authAndCode")}
+                options={[
+                  { value: "afterSession", label: t("host.refresh.afterSession") },
+                  { value: "hourly", label: t("host.refresh.hourly") },
+                  { value: "daily", label: t("host.refresh.daily") },
+                ]}
+                onChange={(v) => void run(() => api.hostSetRefreshPolicy(v))}
+              />
             </div>
           }
         />
@@ -370,47 +532,7 @@ function SecurityTab() {
   );
 }
 
-function KeyboardTab() {
-  const t = useT();
-  const defaultMouseMode = useStore((s) => s.defaultMouseMode);
-
-  return (
-    <div className="settings-list">
-      <SettingRow
-        icon={<IconMouse size={16} />}
-        title={t("settings.defaultMouse")}
-        desc={t("settings.defaultMouseDesc")}
-        control={
-          <div className="segmented" role="group">
-            {MOUSE_MODES.map((m: MouseMode) => (
-              <button
-                key={m}
-                className={defaultMouseMode === m ? "active" : ""}
-                onClick={() => store.setDefaultMouseMode(m)}
-              >
-                {t(`mouse.${m}`)}
-              </button>
-            ))}
-          </div>
-        }
-      />
-      <SettingRow
-        icon={<IconKeyboard size={16} />}
-        title={t("settings.comboNoteTitle")}
-        desc={t("settings.comboNoteDesc")}
-        control={null}
-      />
-      <SettingRow
-        icon={<IconKeyboard size={16} />}
-        title={t("settings.shortcutTitle")}
-        desc={`${t("settings.shortcutDesc")} · ${t("settings.shortcutList")}`}
-        control={null}
-      />
-    </div>
-  );
-}
-
-function NetworkTab() {
+function NetworkSection() {
   const t = useT();
   const decoders = useStore((s) => s.decoders);
   const q = useStore((s) => s.defaultQuality);
@@ -427,7 +549,7 @@ function NetworkTab() {
           <div className="uu-card-head">
             <div className="uu-card-title">
               <IconServer size={17} />
-              <h2>{t("server.address")}</h2>
+              <h3>{t("server.address")}</h3>
             </div>
           </div>
           <ServerForm
@@ -441,7 +563,10 @@ function NetworkTab() {
       <section className="uu-card">
         <div className="uu-card-head">
           <div>
-            <h2>{t("settings.defaultQuality")}</h2>
+            <div className="uu-card-title">
+              <h3>{t("settings.defaultQuality")}</h3>
+              {preset === null && <span className="badge info">{t("quality.custom")}</span>}
+            </div>
             <p className="page-subtitle">{t("settings.defaultQualityDesc")}</p>
           </div>
         </div>
@@ -457,9 +582,6 @@ function NetworkTab() {
               {presetName(p.id)}
             </button>
           ))}
-          <button className={preset === null ? "active" : ""} disabled>
-            {t("quality.custom")}
-          </button>
         </div>
 
         <div className="qp-grid">
@@ -532,9 +654,60 @@ function NetworkTab() {
 
         <div className="muted small" style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <IconSliders size={14} />
-          <span>{preset ? presetDesc(preset) : `${q.maxShort ? `${q.maxShort}p` : t("quality.native")} · ${q.fps}fps · ${fmtKbps(q.bitrateKbps)}`}</span>
+          <span>
+            {preset
+              ? presetDesc(preset)
+              : `${q.maxShort ? `${q.maxShort}p` : t("quality.native")} · ${q.fps}fps · ${fmtKbps(q.bitrateKbps)}`}
+          </span>
         </div>
       </section>
     </>
+  );
+}
+
+function AboutSection() {
+  const t = useT();
+  const app = useStore((s) => s.app);
+  const web = api.kind === "web";
+
+  return (
+    <div className="uu-card">
+      <div className="am-head" style={{ padding: 0 }}>
+        <Logo size={38} />
+        <div className="am-head-text">
+          <div className="am-name">Airhand</div>
+          <div className="muted small">
+            {t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "—" })}
+          </div>
+        </div>
+      </div>
+
+      <div className="am-group" style={{ margin: 0 }}>
+        <div className="am-row">
+          <span className="am-label">{t("menu.name")}</span>
+          <span className="am-value" title={web ? t("menu.nameHintWeb") : (app?.hostname ?? undefined)}>
+            {app?.hostname || t("common.thisComputer")}
+          </span>
+        </div>
+        {app?.configPath && (
+          <div className="am-row am-stack" title={t("menu.configHint")}>
+            <div className="am-row-line">
+              <span className="am-label">{t("menu.config")}</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <CopyButton text={app.configPath} />
+                {api.openConfigDir && (
+                  <button className="chip-btn" onClick={() => void api.openConfigDir?.()}>
+                    {t("settings.openDir")}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="am-path">{breakablePath(app.configPath)}</div>
+          </div>
+        )}
+      </div>
+
+      <UpdateGroup />
+    </div>
   );
 }

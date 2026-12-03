@@ -82,7 +82,7 @@ val Mono = FontFamily.Monospace
 
 @Composable
 fun AirhandTheme(
-    mode: ThemeMode = ThemeMode.LIGHT,
+    mode: ThemeMode = ThemeMode.SYSTEM,
     dark: Boolean = when (mode) {
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true

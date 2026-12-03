@@ -139,6 +139,8 @@ pub struct Settings {
     pub clipboard_sync: bool,
     /// 看门狗触发熔断后是否自动锁屏（默认 true）
     pub lock_on_circuit_break: bool,
+    /// 启动时是否静默最小化到系统托盘（默认 true；关闭后启动直接打开控制台窗口）
+    pub start_minimized: bool,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -161,6 +163,7 @@ impl Default for Settings {
             allow_permanent_fixed_code: false,
             clipboard_sync: true,
             lock_on_circuit_break: true,
+            start_minimized: true,
             saved_code: None,
         }
     }
@@ -294,6 +297,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("lock_on_circuit_break").and_then(|v| v.as_bool()) {
         s.lock_on_circuit_break = v;
+    }
+    if let Some(v) = doc.get("start_minimized").and_then(|v| v.as_bool()) {
+        s.start_minimized = v;
     }
     if let Some(t) = doc.get("host").and_then(|v| v.as_table_like()) {
         if let Some(v) = t.get("allow_remote_assist").and_then(|v| v.as_bool()) {
@@ -791,6 +797,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(on) = old.get("lock_on_circuit_break").and_then(Item::as_bool) {
         doc["lock_on_circuit_break"] = toml_edit::value(on);
+    }
+    if let Some(on) = old.get("start_minimized").and_then(Item::as_bool) {
+        put_start_minimized(&mut doc, on);
     }
     if let (Some(from), Some(to)) = (
         old.get("code").and_then(Item::as_table_like),
@@ -1625,6 +1634,48 @@ pub fn save_lock_on_circuit_break(on: bool) -> Result<()> {
         doc["lock_on_circuit_break"] = toml_edit::value(on);
         Ok(())
     })
+}
+
+static START_MINIMIZED_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicBool> =
+    std::sync::OnceLock::new();
+
+fn start_minimized_cell() -> &'static std::sync::atomic::AtomicBool {
+    START_MINIMIZED_RUNTIME
+        .get_or_init(|| std::sync::atomic::AtomicBool::new(settings().start_minimized))
+}
+
+/// 当前生效的「启动时静默最小化到托盘」开关（运行中修改后立即可见）。
+pub fn start_minimized() -> bool {
+    start_minimized_cell().load(AtomicOrdering::Acquire)
+}
+
+pub fn set_runtime_start_minimized(on: bool) {
+    start_minimized_cell().store(on, AtomicOrdering::Release);
+}
+
+/// 保存「启动时静默最小化到托盘」设置。
+pub fn save_start_minimized(on: bool) -> Result<()> {
+    set_runtime_start_minimized(on);
+    edit(|doc| {
+        put_start_minimized(doc, on);
+        Ok(())
+    })
+}
+
+fn put_start_minimized(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "start_minimized",
+        toml_edit::value(on),
+        start_minimized_note,
+    );
+}
+
+fn start_minimized_note() -> String {
+    tr!(
+        "# 启动时静默最小化到系统托盘（默认 true）；设为 false 后手动打开 Airhand 将直接显示主控制台窗口\n",
+        "# Start minimized to system tray (default true); set to false to open the main console window on launch\n"
+    )
 }
 
 fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
@@ -2622,6 +2673,21 @@ mod tests {
         put_server(&mut doc, &mine);
         let text = doc.to_string();
         assert!(text.contains("# 我的服务器\nserver = \"relay.example.net:4433\""));
+    }
+
+    /// 启动时静默最小化到托盘：默认 true，改完写进文件并在 regenerate 时保留
+    #[test]
+    fn start_minimized_is_saved() {
+        let tpl = template();
+        assert!(parse(&tpl).unwrap().start_minimized);
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_start_minimized(&mut doc, false);
+        let text = doc.to_string();
+        assert!(!parse(&text).unwrap().start_minimized);
+
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        assert!(!parse(&again).unwrap().start_minimized);
     }
 
     /// macOS 的配置目录以 bundle ID 命名，要和 tauri.conf.json 一致

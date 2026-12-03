@@ -60,7 +60,8 @@ class SettingsTest {
     @Test
     fun phase1bThemeCustomQualityAndShortcuts() {
         val def = Settings()
-        assertEquals(app.airhand.android.core.ThemeMode.LIGHT, def.themeMode)
+        assertEquals(app.airhand.android.core.ThemeMode.SYSTEM, def.themeMode)
+        assertEquals(app.airhand.android.core.ThemeMode.SYSTEM, Settings.parse(JSONObject()).themeMode)
         assertEquals(app.airhand.android.core.ShortcutItem.DEFAULTS, def.shortcuts)
         val q = app.airhand.android.core.Preset.ULTRA.quality(app.airhand.android.core.Codec.H265)
         val updated = def.withQuality(q).copy(

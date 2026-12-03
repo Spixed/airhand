@@ -32,7 +32,7 @@ enum L {
         "go_settings": "去设置",
         // 配对
         "pairing_title": "输入验证密码", "pairing_hint": "输入对方显示的 8 位临时验证码或对方设置的固定密码。配对之后对方记住这台设备，下次不用再输",
-        "pairing_label": "验证码 / 固定密码", "pairing_placeholder": "Ab23-Cd45", "session_safety": "安全码 %@",
+        "pairing_label": "验证码 / 固定密码", "pairing_placeholder": "Ab23 Cd45", "session_safety": "安全码 %@",
         // 共享本机
         "share_intro_title": "让别人远程查看这台设备", "share_intro_body": "开始共享后，对方在 Airhand 里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台设备的屏幕和声音。只把这两个码告诉信任的人。",
         "share_view_only": "iOS 不允许其他应用操作本机，所以对方只能看、不能操作。",
@@ -226,7 +226,7 @@ enum L {
         "setup_server_title": "Set up a server first", "setup_server_body": "Airhand connects devices through your own relay server. Enter its address in Settings to get started.",
         "go_settings": "Open Settings",
         "pairing_title": "Enter verification code", "pairing_hint": "Enter the 8-character temporary code or fixed password shown on the other device. Once paired, it remembers this device.",
-        "pairing_label": "Verification / Fixed Password", "pairing_placeholder": "Ab23-Cd45", "session_safety": "Safety code %@",
+        "pairing_label": "Verification / Fixed Password", "pairing_placeholder": "Ab23 Cd45", "session_safety": "Safety code %@",
         "share_intro_title": "Let someone view this device", "share_intro_body": "Once you start sharing, others can see this device's screen and hear its sound by entering the control code and pairing code (needed only the first time) in Airhand. Only share them with people you trust.",
         "share_view_only": "iOS doesn't let other apps operate this device, so viewers can watch but not control.",
         "share_start": "Start sharing the screen", "share_start_hint": "Then tap “Start Broadcast” in the system sheet",

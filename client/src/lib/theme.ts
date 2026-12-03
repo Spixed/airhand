@@ -12,7 +12,7 @@ function loadThemeMode(): ThemeMode {
   } catch {
     // ignore
   }
-  return "light";
+  return "system";
 }
 
 function systemPrefersDark(): boolean {

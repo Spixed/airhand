@@ -11,22 +11,23 @@ export function isValidControlCode(code: string): boolean {
   return /^[1-9]\d{5}$/.test(code);
 }
 
-/** 判断清洗空格和连字符后是否为 8 位轨道 A 临时配对码 */
+/** 判断仅去除空白字符后是否为 8 位轨道 A 临时配对码（不剥离连字符，以免误伤含 `-` 的固定密码） */
 export function isTempPairingCode(raw: string): boolean {
-  const stripped = raw.replace(/[\s-]+/g, "");
+  const stripped = raw.replace(/\s+/g, "");
   return stripped.length === 8 && [...stripped].every((ch) => PAIRING_CHARSET.has(ch));
 }
 
 /**
  * 规范化发起连接时提交的配对码/固定密码：
- * - 若为轨道 A 8 位临时码（如 "ABCD-1234" 或 "ab23 cd45"），去掉空格/连字符（保留大小写）
- * - 否则保留固定密码原文并只去首尾空白
+ * - 若为轨道 A 8 位临时码（如 "Ab23 Cd45"），去掉空白字符（保留大小写）
+ * - 否则保留固定密码原文（含 `-`）并只去首尾空白
  */
 export function normalizePairingInput(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  const stripped = trimmed.replace(/[\s-]+/g, "");
-  if (isTempPairingCode(trimmed) || /^\d{6}$/.test(stripped)) return stripped;
+  if (isTempPairingCode(trimmed)) return trimmed.replace(/\s+/g, "");
+  const digitsOnly = trimmed.replace(/[\s-]+/g, "");
+  if (/^\d{6}$/.test(digitsOnly)) return digitsOnly;
   return trimmed;
 }
 
@@ -41,7 +42,14 @@ export function isValidPairingInput(raw: string): boolean {
 export function formatShareInvite(formattedControlCode: string, formattedPairingCode?: string | null): string {
   const lines = ["Airhand 远程协助", `设备 ID：${formattedControlCode}`];
   if (formattedPairingCode?.trim()) {
-    lines.push(`验证码：${formattedPairingCode.trim().replace(/\s+/g, "-")}`);
+    const raw = formattedPairingCode.trim();
+    const formatted = isTempPairingCode(raw)
+      ? (() => {
+          const clean = raw.replace(/\s+/g, "");
+          return `${clean.slice(0, 4)} ${clean.slice(4)}`;
+        })()
+      : raw;
+    lines.push(`验证码：${formatted}`);
   }
   return lines.join("\n");
 }
@@ -56,7 +64,7 @@ export interface ParsedInvite {
  * 例如：
  *   Airhand 远程协助
  *   设备 ID：123 456
- *   验证码：Ab23-Cd45
+ *   验证码：Ab23 Cd45
  */
 export function parseInviteText(text: string): ParsedInvite | null {
   const raw = text.trim();
@@ -82,12 +90,15 @@ export function parseInviteText(text: string): ParsedInvite | null {
   if (!code) return null;
 
   let pairing: string | null = null;
-  const pairMatch = raw.match(/(?:验证码|配对码|固定密码|密码|Pairing(?:\s*Code)?|Password|PIN)\s*[:：]\s*([^\s\r\n]+(?:\s+[^\s\r\n]+)?)/i);
+  const pairMatch = raw.match(/(?:验证码|配对码|固定密码|密码|Pairing(?:\s*Code)?|Password|PIN)\s*[:：]\s*([^\s\r\n]+(?:[ \t]+[^\s\r\n]+)?)/i);
   if (pairMatch) {
     const lineTail = pairMatch[1].trim();
-    // 轨道 A 可能带空格（"Ab23 Cd45"）或连字符（"Ab23-Cd45"）
-    const twoGroup = lineTail.match(/^([2-9A-Za-z]{4}[\s-][2-9A-Za-z]{4})\b/);
-    const candidate = twoGroup ? twoGroup[1] : lineTail.split(/\s+/)[0];
+    // 轨道 A 临时码使用空格分隔（"Ab23 Cd45"）；含 `-` 的视为轨道 B 固定密码原文
+    const spaceTwoGroup = lineTail.match(/^([2-9A-Za-z]{4}[ \t]+[2-9A-Za-z]{4})(?:[ \t]|$)/);
+    const candidate =
+      spaceTwoGroup && isTempPairingCode(spaceTwoGroup[1])
+        ? spaceTwoGroup[1]
+        : lineTail.split(/\s+/)[0];
     const norm = normalizePairingInput(candidate);
     if (isValidPairingInput(norm)) pairing = norm;
   }

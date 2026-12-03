@@ -3,41 +3,50 @@ import { openSession, removeRecentDevice, starDevice, updateDeviceMeta } from ".
 import type { SavedDevice } from "../lib/api";
 import { deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
 import { useLang, useT } from "../lib/i18n";
-import { useStore } from "../lib/store";
-import { IconClose, IconDesktop, IconEye, IconPencil, IconSearch, IconStar } from "./Icons";
+import { store, useStore } from "../lib/store";
+import { IconClose, IconDesktop, IconEye, IconMonitor, IconPencil, IconSearch, IconStar } from "./Icons";
+import { Select } from "./Select";
 
-export function DevicesView({ starredOnly = false }: { starredOnly?: boolean }) {
+export function DevicesView() {
   const t = useT();
   const lang = useLang();
   const devices = useStore((s) => s.devices);
   const [query, setQuery] = useState("");
-  const [filterStar, setFilterStar] = useState(starredOnly);
+  const [filterStar, setFilterStar] = useState(false);
   const [groupFilter, setGroupFilter] = useState("__all__");
   const [editing, setEditing] = useState<SavedDevice | null>(null);
 
-  const effectiveStarOnly = starredOnly || filterStar;
   const groups = useMemo(
     () => [...new Set(devices.map((d) => d.group?.trim()).filter((g): g is string => Boolean(g)))],
     [devices],
+  );
+
+  const groupOptions = useMemo(
+    () => [
+      { value: "__all__", label: t("devices.groupAll") },
+      { value: "__none__", label: t("devices.ungrouped") },
+      ...groups.map((g) => ({ value: g, label: g })),
+    ],
+    [groups, t],
   );
 
   const visible = useMemo(() => {
     const now = Date.now();
     return devices
       .filter((d) => {
-        if (effectiveStarOnly && !d.starred) return false;
+        if (filterStar && !d.starred) return false;
         if (groupFilter === "__none__" && d.group?.trim()) return false;
         if (groupFilter !== "__all__" && groupFilter !== "__none__" && d.group?.trim() !== groupFilter) return false;
         return matchDevice(d, query);
       })
       .map((d) => ({ d, rel: relativeTime(d.lastUsed, now, lang) }));
-  }, [devices, effectiveStarOnly, groupFilter, lang, query]);
+  }, [devices, filterStar, groupFilter, lang, query]);
 
   return (
     <div className="console-container">
       <div className="page-head">
         <div>
-          <h1>{t(starredOnly ? "nav.starredDevices" : "nav.allDevices")}</h1>
+          <h1>{t("nav.myDevices")}</h1>
           <p className="page-subtitle">{t("devices.hint")}</p>
         </div>
       </div>
@@ -57,31 +66,50 @@ export function DevicesView({ starredOnly = false }: { starredOnly?: boolean }) 
           />
         </div>
 
-        {!starredOnly && (
-          <div className="segmented" role="group">
-            <button className={!filterStar ? "active" : ""} onClick={() => setFilterStar(false)}>
-              {t("devices.filterAll")}
-            </button>
-            <button className={filterStar ? "active" : ""} onClick={() => setFilterStar(true)}>
-              {t("devices.filterStarred")}
-            </button>
-          </div>
-        )}
+        <div className="segmented" role="group">
+          <button className={!filterStar ? "active" : ""} onClick={() => setFilterStar(false)}>
+            {t("devices.filterAll")}
+          </button>
+          <button className={filterStar ? "active" : ""} onClick={() => setFilterStar(true)}>
+            {t("devices.filterStarred")}
+          </button>
+        </div>
 
-        <select className="host-select" value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}>
-          <option value="__all__">{t("devices.groupAll")}</option>
-          <option value="__none__">{t("devices.ungrouped")}</option>
-          {groups.map((g) => (
-            <option key={g} value={g}>
-              {g}
-            </option>
-          ))}
-        </select>
+        <Select
+          value={groupFilter}
+          options={groupOptions}
+          ariaLabel={t("devices.groupLabel")}
+          onChange={setGroupFilter}
+        />
       </div>
 
       {visible.length === 0 ? (
-        <div className="uu-card">
-          <div className="muted">{devices.length === 0 ? t("devices.empty") : t("devices.noMatch")}</div>
+        <div className="empty-state-card">
+          <div className="empty-state-icon">
+            <IconMonitor size={28} />
+          </div>
+          <h2 className="empty-state-title">
+            {t(devices.length === 0 ? "devices.emptyTitle" : "devices.noMatchTitle")}
+          </h2>
+          <p className="empty-state-desc">
+            {t(devices.length === 0 ? "devices.empty" : "devices.noMatch")}
+          </p>
+          {devices.length === 0 ? (
+            <button className="primary-btn small" onClick={() => store.setNav("assist")}>
+              {t("empty.goAssist")}
+            </button>
+          ) : (
+            <button
+              className="ghost-btn"
+              onClick={() => {
+                setQuery("");
+                setFilterStar(false);
+                setGroupFilter("__all__");
+              }}
+            >
+              {t("devices.clearFilter")}
+            </button>
+          )}
         </div>
       ) : (
         <div className="devices-grid">

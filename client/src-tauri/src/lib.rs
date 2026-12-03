@@ -263,7 +263,7 @@ fn show_console_window(app: &AppHandle) {
                 "window.__AIRHAND_LANG__ = {:?};",
                 i18n::current().code()
             ))
-            .inner_size(1360.0, 860.0)
+            .inner_size(1040.0, 680.0)
             .min_inner_size(820.0, 560.0)
             .center()
             .incognito(true)
@@ -720,6 +720,7 @@ pub(crate) fn build_host_state_snapshot(host: &status::HostStatus) -> HostStateS
 #[serde(rename_all = "camelCase")]
 pub struct GeneralSettingsSnapshot {
     pub autostart: bool,
+    pub start_minimized: bool,
     pub lock_on_end: bool,
     pub prevent_sleep: Option<bool>,
     pub clipboard_sync: bool,
@@ -732,6 +733,7 @@ pub struct GeneralSettingsSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct GeneralSettingsPatch {
     pub autostart: Option<bool>,
+    pub start_minimized: Option<bool>,
     pub lock_on_end: Option<bool>,
     pub prevent_sleep: Option<bool>,
     pub clipboard_sync: Option<bool>,
@@ -1164,6 +1166,7 @@ fn general_settings_get(state: tauri::State<'_, AppState>) -> GeneralSettingsSna
         .unwrap_or(cfg.autostart);
     GeneralSettingsSnapshot {
         autostart,
+        start_minimized: config::start_minimized(),
         lock_on_end: st.host.lock_on_end.unwrap_or(cfg.lock_on_end),
         prevent_sleep: st.host.prevent_sleep,
         clipboard_sync: st.host.clipboard_sync,
@@ -1208,6 +1211,21 @@ fn general_settings_update(
     }
     if let Some(on) = patch.lock_on_circuit_break {
         let _ = config::save_lock_on_circuit_break(on);
+    }
+    if let Some(on) = patch.start_minimized {
+        config::set_runtime_start_minimized(on);
+        #[cfg(windows)]
+        if state.service_mode {
+            if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                link.send(winsvc::ipc::ToAgent::SetStartMinimized { on });
+            }
+        } else {
+            let _ = config::save_start_minimized(on);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_start_minimized(on);
+        }
     }
     if let Some(on) = patch.autostart {
         #[cfg(windows)]
@@ -1421,6 +1439,20 @@ fn update_set_auto_check(app: AppHandle, on: bool) {
     set_update_prefs(&app, None, Some(on));
 }
 
+#[tauri::command]
+fn open_config_dir() -> Result<(), Problem> {
+    let dir = config::path()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .ok_or_else(|| Problem::failed("configuration directory is unavailable"))?;
+    #[cfg(windows)]
+    let res = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("/usr/bin/open").arg(&dir).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    res.map(|_| ()).map_err(|e| Problem::failed(format!("{e}")))
+}
+
 // ───────────────────────────── 入口 ─────────────────────────────
 
 pub fn run() {
@@ -1572,6 +1604,7 @@ pub fn run() {
             recent_devices_clear,
             general_settings_get,
             general_settings_update,
+            open_config_dir,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1610,7 +1643,9 @@ pub fn run() {
             if let Some(u) = update::start(hub.clone(), update_target, move || h.exit(0)) {
                 let _ = app.state::<AppState>().updater.set(u);
             }
-            if dev_controller {
+            let silent_cli = std::env::args()
+                .any(|a| matches!(a.as_str(), "--minimized" | "--silent" | "--autostart"));
+            if dev_controller || (!config::settings().start_minimized && !silent_cli) {
                 open_console(&handle);
             }
             #[cfg(target_os = "macos")]
