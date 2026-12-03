@@ -119,10 +119,19 @@ object Commands {
         pairing: String? = null,
         audio: Boolean = false,
         privacy: Boolean = false,
-    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
+        mode: String = "control",
+    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, mode).put("cmd", "connect").put("code", code)
 
     /** 连接选项（`ConnectOptions`） */
-    fun options(resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Boolean, privacy: Boolean): JSONObject =
+    fun options(
+        resume: String?,
+        settings: Quality,
+        hostKey: String?,
+        pairing: String?,
+        audio: Boolean,
+        privacy: Boolean,
+        mode: String = "control",
+    ): JSONObject =
         JSONObject()
             .put("resume", Resume.toJson(resume))
             .put("hostKey", hostKey ?: JSONObject.NULL)
@@ -130,6 +139,7 @@ object Commands {
             .put("settings", settings.toJson())
             .put("audio", audio)
             .put("privacy", privacy)
+            .apply { if (mode != "control") put("mode", mode) }
 
     fun input(sid: Int, events: JSONArray): JSONObject = cmd("input", sid).put("events", events)
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())

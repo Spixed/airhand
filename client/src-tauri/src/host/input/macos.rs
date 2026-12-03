@@ -8,15 +8,16 @@
 //!   `curtain`）。
 
 use std::collections::HashSet;
+use std::ffi::{CStr, c_char, c_void};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
-use objc2_core_foundation::{CFRetained, CGPoint};
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
     CGEventType, CGMouseButton, CGScrollEventUnit,
 };
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::mackeys::{self, Modifier};
 use crate::host::macos::{self, Display};
@@ -42,6 +43,190 @@ const FLAG_OPTION: u64 = 0x0008_0000;
 const FLAG_COMMAND: u64 = 0x0010_0000;
 const FLAG_FN: u64 = 0x0080_0000;
 const FLAG_CAPS: u64 = 0x0001_0000;
+
+const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
+const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+const K_CG_NULL_WINDOW_ID: u32 = 0;
+const K_CF_NUMBER_SINT64_TYPE: isize = 4;
+const K_CF_NUMBER_FLOAT64_TYPE: isize = 6;
+const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const TRAFFIC_LIGHT_W: f64 = 72.0;
+const TRAFFIC_LIGHT_H: f64 = 28.0;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+    fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut CGRect) -> bool;
+    static kCGWindowOwnerPID: *const c_void;
+    static kCGWindowBounds: *const c_void;
+    static kCGWindowAlpha: *const c_void;
+    static kCGWindowLayer: *const c_void;
+    static kCGWindowNumber: *const c_void;
+    static kCGWindowName: *const c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(cf: *const c_void);
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(array: *const c_void, idx: isize) -> *const c_void;
+    fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+    fn CFNumberGetValue(number: *const c_void, the_type: isize, value_ptr: *mut c_void) -> bool;
+    fn CFStringGetCString(
+        string: *const c_void,
+        buffer: *mut c_char,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> bool;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct MacWindowInfo {
+    number: u32,
+    owner_pid: u32,
+    layer: i64,
+    alpha: f64,
+    bounds: (f64, f64, f64, f64),
+    name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MacSelfHit {
+    None,
+    MainTrafficLights,
+    MainBody,
+    OtherSelf,
+}
+
+fn cf_i64(dict: *const c_void, key: *const c_void) -> Option<i64> {
+    let val = unsafe { CFDictionaryGetValue(dict, key) };
+    if val.is_null() {
+        return None;
+    }
+    let mut out = 0i64;
+    let ok = unsafe { CFNumberGetValue(val, K_CF_NUMBER_SINT64_TYPE, (&mut out as *mut i64).cast()) };
+    ok.then_some(out)
+}
+
+fn cf_f64(dict: *const c_void, key: *const c_void) -> Option<f64> {
+    let val = unsafe { CFDictionaryGetValue(dict, key) };
+    if val.is_null() {
+        return None;
+    }
+    let mut out = 0f64;
+    let ok =
+        unsafe { CFNumberGetValue(val, K_CF_NUMBER_FLOAT64_TYPE, (&mut out as *mut f64).cast()) };
+    ok.then_some(out)
+}
+
+fn cf_string(dict: *const c_void, key: *const c_void) -> String {
+    let val = unsafe { CFDictionaryGetValue(dict, key) };
+    if val.is_null() {
+        return String::new();
+    }
+    let mut buf = [0i8; 256];
+    let ok = unsafe {
+        CFStringGetCString(
+            val,
+            buf.as_mut_ptr().cast(),
+            buf.len() as isize,
+            K_CF_STRING_ENCODING_UTF8,
+        )
+    };
+    if !ok {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(buf.as_ptr().cast()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn visible_windows() -> Vec<MacWindowInfo> {
+    let arr = unsafe {
+        CGWindowListCopyWindowInfo(
+            K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+            K_CG_NULL_WINDOW_ID,
+        )
+    };
+    if arr.is_null() {
+        return Vec::new();
+    }
+    let count = unsafe { CFArrayGetCount(arr) };
+    let mut list = Vec::with_capacity(count.max(0) as usize);
+    for i in 0..count {
+        let dict = unsafe { CFArrayGetValueAtIndex(arr, i) };
+        if dict.is_null() {
+            continue;
+        }
+        let bounds_val = unsafe { CFDictionaryGetValue(dict, kCGWindowBounds) };
+        if bounds_val.is_null() {
+            continue;
+        }
+        let mut rect = CGRect::default();
+        if !unsafe { CGRectMakeWithDictionaryRepresentation(bounds_val, &mut rect) } {
+            continue;
+        }
+        let owner_pid = cf_i64(dict, unsafe { kCGWindowOwnerPID }).unwrap_or(0).max(0) as u32;
+        let number = cf_i64(dict, unsafe { kCGWindowNumber }).unwrap_or(0).max(0) as u32;
+        let layer = cf_i64(dict, unsafe { kCGWindowLayer }).unwrap_or(0);
+        let alpha = cf_f64(dict, unsafe { kCGWindowAlpha }).unwrap_or(1.0);
+        let name = cf_string(dict, unsafe { kCGWindowName });
+        list.push(MacWindowInfo {
+            number,
+            owner_pid,
+            layer,
+            alpha,
+            bounds: (rect.origin.x, rect.origin.y, rect.size.width, rect.size.height),
+            name,
+        });
+    }
+    unsafe { CFRelease(arr) };
+    list
+}
+
+fn classify_mac_mouse_hit(
+    windows: &[MacWindowInfo],
+    p: CGPoint,
+    self_pid: u32,
+    popup_num: Option<u32>,
+) -> MacSelfHit {
+    for w in windows {
+        let (bx, by, bw, bh) = w.bounds;
+        if w.alpha <= 0.01 || bw <= 0.0 || bh <= 0.0 {
+            continue;
+        }
+        if p.x < bx || p.x >= bx + bw || p.y < by || p.y >= by + bh {
+            continue;
+        }
+        if w.owner_pid != self_pid {
+            return MacSelfHit::None;
+        }
+        let is_popup = popup_num == Some(w.number)
+            || w.name == crate::host::popup::POPUP_TITLE
+            || w.layer > 0;
+        if is_popup {
+            return MacSelfHit::OtherSelf;
+        }
+        let rx = p.x - bx;
+        let ry = p.y - by;
+        if (0.0..=TRAFFIC_LIGHT_W).contains(&rx) && (0.0..=TRAFFIC_LIGHT_H).contains(&ry) {
+            return MacSelfHit::MainTrafficLights;
+        }
+        return MacSelfHit::MainBody;
+    }
+    MacSelfHit::None
+}
+
+fn is_mac_keyboard_self_focused(windows: &[MacWindowInfo], self_pid: u32) -> bool {
+    for w in windows {
+        let (_, _, bw, bh) = w.bounds;
+        if w.layer != 0 || w.alpha <= 0.01 || bw < 50.0 || bh < 50.0 {
+            continue;
+        }
+        return w.owner_pid == self_pid;
+    }
+    false
+}
 
 /// 注入的每个事件都带着的记号（事件源的 user data，事件里的 `kCGEventSourceUserData`）：防窥模式挡住本机键盘鼠标时，
 /// 只放过带着它的
@@ -125,6 +310,21 @@ impl MacInjector {
                         continue;
                     }
                     if *down {
+                        let p = self.cursor();
+                        let windows = visible_windows();
+                        let hit = classify_mac_mouse_hit(
+                            &windows,
+                            p,
+                            std::process::id(),
+                            crate::host::popup::current_window_number(),
+                        );
+                        match hit {
+                            MacSelfHit::None | MacSelfHit::MainTrafficLights => {}
+                            MacSelfHit::MainBody | MacSelfHit::OtherSelf => {
+                                debug!("blocked remote mouse click targeting Airhand window on macOS");
+                                continue;
+                            }
+                        }
                         self.buttons.insert(*button);
                     } else if !self.buttons.remove(button) {
                         continue;
@@ -136,6 +336,13 @@ impl MacInjector {
                     let Some(kc) = mackeys::lookup(code) else {
                         continue;
                     };
+                    if *down {
+                        let windows = visible_windows();
+                        if is_mac_keyboard_self_focused(&windows, std::process::id()) {
+                            debug!("blocked remote keyboard input targeting Airhand window on macOS");
+                            continue;
+                        }
+                    }
                     let repeat = if *down {
                         !self.keys.insert(kc)
                     } else if self.keys.remove(&kc) {
@@ -149,7 +356,14 @@ impl MacInjector {
                     }
                     self.key(kc, *down, repeat);
                 }
-                InputEvent::Text { text } => self.type_text(text),
+                InputEvent::Text { text } => {
+                    let windows = visible_windows();
+                    if is_mac_keyboard_self_focused(&windows, std::process::id()) {
+                        debug!("blocked remote text input targeting Airhand window on macOS");
+                        continue;
+                    }
+                    self.type_text(text);
+                }
                 InputEvent::ReleaseAll => self.release_all(),
                 // 桌面被控端不声明触摸和系统操作（HostHello），控制端不会发
                 InputEvent::Touch { .. } | InputEvent::System { .. } => {}
@@ -480,6 +694,58 @@ mod tests {
             height: 1964,
             primary: false,
         }
+    }
+
+    #[test]
+    fn self_control_guard_classifies_windows_and_traffic_lights() {
+        let windows = vec![
+            MacWindowInfo {
+                number: 20,
+                owner_pid: 99,
+                layer: 3,
+                alpha: 1.0,
+                bounds: (1400.0, 800.0, 344.0, 200.0),
+                name: crate::host::popup::POPUP_TITLE.into(),
+            },
+            MacWindowInfo {
+                number: 10,
+                owner_pid: 99,
+                layer: 0,
+                alpha: 1.0,
+                bounds: (100.0, 100.0, 1040.0, 680.0),
+                name: "Airhand Console".into(),
+            },
+            MacWindowInfo {
+                number: 5,
+                owner_pid: 42,
+                layer: 0,
+                alpha: 1.0,
+                bounds: (0.0, 0.0, 1920.0, 1080.0),
+                name: "Finder".into(),
+            },
+        ];
+        // host-popup 一律拦截
+        assert_eq!(
+            classify_mac_mouse_hit(&windows, CGPoint::new(1410.0, 810.0), 99, Some(20)),
+            MacSelfHit::OtherSelf
+        );
+        // main 左上角红绿灯热区 (x <= 72, y <= 28) 放行，其余拦截
+        assert_eq!(
+            classify_mac_mouse_hit(&windows, CGPoint::new(125.0, 114.0), 99, Some(20)),
+            MacSelfHit::MainTrafficLights
+        );
+        assert_eq!(
+            classify_mac_mouse_hit(&windows, CGPoint::new(300.0, 250.0), 99, Some(20)),
+            MacSelfHit::MainBody
+        );
+        // 其他进程窗口放行
+        assert_eq!(
+            classify_mac_mouse_hit(&windows, CGPoint::new(20.0, 20.0), 99, Some(20)),
+            MacSelfHit::None
+        );
+        // 前台正常窗口属于自身进程时拦截键盘输入
+        assert!(is_mac_keyboard_self_focused(&windows, 99));
+        assert!(!is_mac_keyboard_self_focused(&windows, 100));
     }
 
     #[test]

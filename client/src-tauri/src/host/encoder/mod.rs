@@ -70,10 +70,12 @@ fn resize_striped(
         let rows = (band.len() / (w as usize * 4)) as u32;
         let mut img = fir::images::Image::from_slice_u8(w, rows, band, fir::PixelType::U8x4)
             .map_err(|e| anyhow!("invalid target image: {e}"))?;
+        let top = y0 as f64 * scale;
+        let bottom = (top + rows as f64 * scale).min(src_h as f64);
         let opts = fir::ResizeOptions::new()
             .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::CatmullRom))
             .use_alpha(false)
-            .crop(0.0, y0 as f64 * scale, src_w as f64, rows as f64 * scale);
+            .crop(0.0, top, src_w as f64, (bottom - top).max(0.0));
         r.resize(src, &mut img, &opts).context("scaling failed")
     };
     let job = &job;
@@ -551,6 +553,21 @@ mod tests {
                 resize_striped(&img, (2880, 1800), &mut striped, (w, h), &mut rs).unwrap();
                 assert!(striped == whole, "{w}x{h} 分 {n} 条与整幅缩放不同");
             }
+        }
+    }
+
+    #[test]
+    fn non_standard_resolution_striped_resize_does_not_exceed_crop_bounds() {
+        let (src_w, src_h) = (2037u32, 1372u32);
+        let (dst_w, dst_h) = (1604u32, 1080u32);
+        let src_buf = vec![128u8; (src_w * src_h * 4) as usize];
+        let src =
+            fir::images::ImageRef::new(src_w, src_h, &src_buf, fir::PixelType::U8x4).unwrap();
+        for n in [1usize, 2, 3, 4, 8] {
+            let mut dst = vec![0u8; (dst_w * dst_h * 4) as usize];
+            let mut resizers: Vec<_> = (0..n).map(|_| fir::Resizer::new()).collect();
+            resize_striped(&src, (src_w, src_h), &mut dst, (dst_w, dst_h), &mut resizers)
+                .expect("non-standard resolution striped resize should succeed");
         }
     }
 

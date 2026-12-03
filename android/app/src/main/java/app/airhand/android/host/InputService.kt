@@ -74,6 +74,12 @@ class InputService : AccessibilityService() {
             instance?.injector?.handle(events)
         }
 
+        fun goHomeIfSelfInForeground(): Boolean {
+            val s = instance ?: return false
+            val fgPkg = runCatching { s.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+            return if (fgPkg == s.packageName) s.performGlobalAction(GLOBAL_ACTION_HOME) else false
+        }
+
         /** 系统设置里有没有打开（服务可能还没连上） */
         fun isEnabled(context: Context): Boolean {
             if (_connected.value) return true
@@ -145,10 +151,12 @@ class Injector(private val svc: AccessibilityService) {
     private val pressed = HashSet<String>()
     private var metaAlone = false
     private var capsLock = false
+    private var selfForeground = false
 
     fun handle(events: JSONArray) {
         handler.post {
             screen()
+            selfForeground = isSelfInForeground()
             for (i in 0 until events.length()) {
                 try {
                     (events.get(i) as? JSONObject)?.let { event(it) }
@@ -159,6 +167,9 @@ class Injector(private val svc: AccessibilityService) {
             if (dirty) schedule()
         }
     }
+
+    private fun isSelfInForeground(): Boolean =
+        runCatching { svc.rootInActiveWindow?.packageName?.toString() == svc.packageName }.getOrDefault(false)
 
     fun release() {
         handler.post { releaseAll() }
@@ -197,7 +208,10 @@ class Injector(private val svc: AccessibilityService) {
                 val tx = px(e.optDouble("x"))
                 val ty = py(e.optDouble("y"))
                 when (e.optString("phase")) {
-                    "down" -> fingerDown(id, tx, ty)
+                    "down" -> {
+                        if (selfForeground && !isBottomNavBarPoint(ty, h)) return
+                        fingerDown(id, tx, ty)
+                    }
                     "move" -> fingers[id]?.let { f -> move(f, tx, ty) }
                     "up", "cancel" -> fingers[id]?.let { f -> lift(f, tx, ty) }
                 }
@@ -205,19 +219,34 @@ class Injector(private val svc: AccessibilityService) {
             "mouseButton" -> {
                 val isDown = e.optBoolean("down")
                 when (e.optString("button")) {
-                    "left" -> if (isDown) fingerDown(MOUSE, x, y) else fingers[MOUSE]?.let { f -> lift(f, x, y) }
+                    "left" -> {
+                        if (isDown) {
+                            if (selfForeground && !isBottomNavBarPoint(y, h)) return
+                            fingerDown(MOUSE, x, y)
+                        } else {
+                            fingers[MOUSE]?.let { f -> lift(f, x, y) }
+                        }
+                    }
                     "right", "back" -> if (!isDown) global(AccessibilityService.GLOBAL_ACTION_BACK)
                     "middle" -> if (!isDown) global(AccessibilityService.GLOBAL_ACTION_HOME)
                 }
             }
             "system" -> system(e.optString("action"))
             "wheel" -> {
+                if (selfForeground) return
                 wheelDx += e.optInt("dx")
                 wheelDy += e.optInt("dy")
                 if (!wheelBusy && fingers.isEmpty()) scroll()
             }
-            "key" -> key(e.optString("code"), e.optBoolean("down"))
-            "text" -> insertText(e.optString("text"))
+            "key" -> {
+                val isDown = e.optBoolean("down")
+                if (selfForeground && isDown) return
+                key(e.optString("code"), isDown)
+            }
+            "text" -> {
+                if (selfForeground) return
+                insertText(e.optString("text"))
+            }
             "releaseAll" -> releaseAll()
         }
     }
@@ -350,6 +379,14 @@ class Injector(private val svc: AccessibilityService) {
     }
 
     private fun global(action: Int) {
+        if (
+            selfForeground &&
+            action != AccessibilityService.GLOBAL_ACTION_HOME &&
+            action != AccessibilityService.GLOBAL_ACTION_BACK &&
+            action != AccessibilityService.GLOBAL_ACTION_RECENTS
+        ) {
+            return
+        }
         svc.performGlobalAction(action)
     }
 
@@ -427,6 +464,7 @@ class Injector(private val svc: AccessibilityService) {
     }
 
     private fun volume(dir: Int) {
+        if (selfForeground) return
         val am = svc.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
     }
@@ -561,6 +599,10 @@ class Injector(private val svc: AccessibilityService) {
 
         /** 能不能多点触控（Android 8 起才有连续手势） */
         val touchSupported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+
+        /** 屏幕最底部 4% 系统手势导航条区域：Airhand 在前台时仍放行用于系统返回/主页逃生 */
+        internal fun isBottomNavBarPoint(py: Float, screenH: Int): Boolean =
+            screenH > 0 && py >= screenH * 0.96f
 
         private val MODIFIERS = setOf("ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight")
 

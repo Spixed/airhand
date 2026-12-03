@@ -86,6 +86,8 @@ struct AppSettings: Codable, Equatable {
     var updateChannel: String = "stable"
     /// 回到 Airhand 时自动检查更新（最多 6 小时一次）
     var checkUpdates: Bool = true
+    /// 允许他人远程协助本机
+    var allowRemoteAssist: Bool = true
 
     init() {}
 
@@ -112,6 +114,7 @@ struct AppSettings: Codable, Equatable {
         tipsShown = (try? c.decode(Bool.self, forKey: .tipsShown)) ?? d.tipsShown
         updateChannel = (try? c.decode(String.self, forKey: .updateChannel)).flatMap { ["stable", "prerelease"].contains($0) ? $0 : nil } ?? d.updateChannel
         checkUpdates = (try? c.decode(Bool.self, forKey: .checkUpdates)) ?? d.checkUpdates
+        allowRemoteAssist = (try? c.decode(Bool.self, forKey: .allowRemoteAssist)) ?? d.allowRemoteAssist
     }
 
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }
@@ -196,6 +199,45 @@ struct HostLive: Codable, Equatable {
         var ip: String
         var safety: String
         var justPaired: Bool
+        var mode: String = "watch"
+        var permissions: SessionPermissions = SessionPermissions(watch: true, control: false, files: true, terminal: false, clipboard: true, privacy: false, adminUac: false)
+
+        enum CodingKeys: String, CodingKey {
+            case id, key, name, ip, safety, justPaired, mode, permissions
+        }
+
+        init(
+            id: String,
+            key: String,
+            name: String,
+            ip: String,
+            safety: String,
+            justPaired: Bool,
+            mode: String = "watch",
+            permissions: SessionPermissions = SessionPermissions(watch: true, control: false, files: true, terminal: false, clipboard: true, privacy: false, adminUac: false),
+        ) {
+            self.id = id
+            self.key = key
+            self.name = name
+            self.ip = ip
+            self.safety = safety
+            self.justPaired = justPaired
+            self.mode = mode
+            self.permissions = permissions
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = (try? c.decode(String.self, forKey: .id)) ?? ""
+            key = (try? c.decode(String.self, forKey: .key)) ?? ""
+            name = (try? c.decode(String.self, forKey: .name)) ?? ""
+            ip = (try? c.decode(String.self, forKey: .ip)) ?? ""
+            safety = (try? c.decode(String.self, forKey: .safety)) ?? ""
+            justPaired = (try? c.decode(Bool.self, forKey: .justPaired)) ?? false
+            mode = (try? c.decode(String.self, forKey: .mode)) ?? "watch"
+            permissions = (try? c.decode(SessionPermissions.self, forKey: .permissions))
+                ?? SessionPermissions(watch: true, control: false, files: true, terminal: false, clipboard: true, privacy: false, adminUac: false)
+        }
     }
 
     var running = false
@@ -254,12 +296,13 @@ struct HostLive: Codable, Equatable {
 /// App 发给广播扩展的命令
 struct HostCommand: Codable {
     var id: String
-    /// kickAll / newCode / newPairingCode / forgetPaired / setRefreshPolicy / revokePaired / stop
+    /// kickAll / newCode / newPairingCode / forgetPaired / setRefreshPolicy / revokePaired / setAllowRemoteAssist / grantSessionPermissions / downgradeSessionWatch / updatePairedPermissions / stop
     var op: String
     var arg: String? = nil
+    var payload: String? = nil
 
-    static func send(_ op: String, arg: String? = nil) {
-        SharedStore.write(SharedStore.hostCommandFile, HostCommand(id: UUID().uuidString, op: op, arg: arg))
+    static func send(_ op: String, arg: String? = nil, payload: String? = nil) {
+        SharedStore.write(SharedStore.hostCommandFile, HostCommand(id: UUID().uuidString, op: op, arg: arg, payload: payload))
         IPC.post(IPC.hostCommand)
     }
 }
@@ -288,6 +331,18 @@ enum PairingFile {
     static func setRefreshPolicy(_ policy: RefreshPolicy) {
         guard var s = load() else { return }
         s["refreshPolicy"] = policy.rawValue
+        save(s)
+    }
+
+    static func updatePairedPermissions(_ key: String, permissions: SessionPermissions) {
+        guard var s = load() else { return }
+        let target = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let next: [Any] = (s.arr("paired") ?? []).map { item in
+            guard var o = item as? JSON, (o.str("key") ?? "").lowercased() == target else { return item }
+            o["permissions"] = permissions.json
+            return o
+        }
+        s["paired"] = next
         save(s)
     }
 

@@ -27,6 +27,7 @@ data class Quality(
     val maxShort: Int,
     val adaptive: Boolean = true,
     val codec: Codec = Codec.H264,
+    val drawCursor: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("fps", fps)
@@ -34,6 +35,7 @@ data class Quality(
         .put("maxShort", maxShort)
         .put("adaptive", adaptive)
         .put("codec", codec.wire)
+        .apply { if (drawCursor) put("drawCursor", true) }
 
     companion object {
         val FPS_OPTIONS = listOf(15, 24, 30, 60, 90, 120)
@@ -317,6 +319,41 @@ enum class ThemeMode(val id: String) {
 
     companion object {
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
+
+/** 细粒度会话权限（与 Rust `SessionPermissions` camelCase JSON 一致） */
+data class SessionPermissions(
+    val watch: Boolean = true,
+    val control: Boolean = true,
+    val files: Boolean = true,
+    val terminal: Boolean = false,
+    val clipboard: Boolean = true,
+    val privacy: Boolean = false,
+    val adminUac: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("watch", watch)
+        .put("control", control)
+        .put("files", files)
+        .put("terminal", terminal)
+        .put("clipboard", clipboard)
+        .put("privacy", privacy)
+        .put("adminUac", adminUac)
+
+    companion object {
+        fun parse(o: JSONObject?): SessionPermissions {
+            if (o == null) return SessionPermissions()
+            return SessionPermissions(
+                watch = o.optBoolean("watch", true),
+                control = o.optBoolean("control", true),
+                files = o.optBoolean("files", true),
+                terminal = o.optBoolean("terminal", false),
+                clipboard = o.optBoolean("clipboard", true),
+                privacy = o.optBoolean("privacy", false),
+                adminUac = o.optBoolean("adminUac", false),
+            )
+        }
     }
 }
 

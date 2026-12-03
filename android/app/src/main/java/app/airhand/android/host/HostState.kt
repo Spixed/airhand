@@ -1,6 +1,7 @@
 package app.airhand.android.host
 
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.SessionPermissions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,6 +17,9 @@ data class Viewer(
     val ip: String,
     val safety: String,
     val justPaired: Boolean = false,
+    val mode: String = "control",
+    val permissions: SessionPermissions = SessionPermissions(),
+    val upgradeRequested: Boolean = false,
 )
 
 /** 本机作为被控端的状态（界面观察，[HostService] 更新）。配对码在 [app.airhand.android.data.PairingStore] 里 */

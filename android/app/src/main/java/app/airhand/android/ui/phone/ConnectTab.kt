@@ -27,12 +27,14 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -101,6 +103,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val phase = session?.phase?.collectAsState()?.value
 
     var code by rememberSaveable { mutableStateOf("") }
+    var viewOnly by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
@@ -123,7 +126,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (phase is RemoteSession.Phase.Live && Code.parse(code) == s.code) code = ""
     }
 
-    fun connect(c: String) {
+    fun connect(c: String, watchOnly: Boolean = viewOnly) {
         val parsed = Code.parse(c)
         if (parsed == null) {
             error = ctx.getString(R.string.problem_invalid_code)
@@ -135,7 +138,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (cur != null && cur.code == parsed && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
         error = null
         errorCode = null
-        app.startSession(parsed, viewOnly = false)
+        app.startSession(parsed, viewOnly = watchOnly)
         focus.clearFocus()
     }
 
@@ -196,7 +199,20 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                             modifier = Modifier.padding(top = 12.dp),
                         )
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !viewOnly,
+                            onClick = { viewOnly = false },
+                            label = { Text(stringResource(R.string.connect_mode_control)) },
+                        )
+                        FilterChip(
+                            selected = viewOnly,
+                            onClick = { viewOnly = true },
+                            label = { Text(stringResource(R.string.connect_mode_watch)) },
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (clipHasText && busyCode == null) {
                             TextButton(onClick = {
@@ -208,7 +224,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                                     if (invite?.pairing != null) {
                                         error = null
                                         errorCode = null
-                                        app.startSession(found, viewOnly = false, pairing = invite.pairing)
+                                        app.startSession(found, viewOnly = viewOnly, pairing = invite.pairing)
                                         focus.clearFocus()
                                     } else {
                                         connect(found)
@@ -273,6 +289,10 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                     if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
                     connect(d.code)
                 },
+                onWatchOnly = {
+                    if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                    connect(d.code, watchOnly = true)
+                },
                 onCancel = { app.endSession() },
                 onRename = { renaming = d },
                 onCopy = {
@@ -300,7 +320,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 askUser = null
                 error = null
                 errorCode = null
-                app.startSession(c, viewOnly = false, pairing = Pairing.normalize(it))
+                app.startSession(c, viewOnly = viewOnly, pairing = Pairing.normalize(it))
             },
         )
     }
@@ -429,6 +449,7 @@ private fun DeviceRow(
     waiting: Boolean,
     error: String?,
     onClick: () -> Unit,
+    onWatchOnly: () -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -475,6 +496,11 @@ private fun DeviceRow(
             else -> Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.more)) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.connect_watch_only)) },
+                        leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
+                        onClick = { menu = false; onWatchOnly() },
+                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.device_rename)) },
                         leadingIcon = { Icon(Icons.Outlined.Edit, null) },

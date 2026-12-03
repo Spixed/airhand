@@ -10,6 +10,7 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
 import app.airhand.android.core.RefreshPolicy
+import app.airhand.android.core.SessionPermissions
 import app.airhand.android.core.ShortcutItem
 import app.airhand.android.core.ThemeMode
 import app.airhand.android.core.UpdateChannel
@@ -139,6 +140,8 @@ data class Settings(
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     /** 打开 Airhand 时自动检查更新（最多 6 小时一次） */
     val checkUpdates: Boolean = true,
+    /** 允许他人远程协助本机（被控端总开关） */
+    val allowRemoteAssist: Boolean = true,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -202,6 +205,7 @@ data class Settings(
         .put("identity", identity)
         .put("updateChannel", updateChannel.id)
         .put("checkUpdates", checkUpdates)
+        .put("allowRemoteAssist", allowRemoteAssist)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -246,6 +250,7 @@ data class Settings(
                 identity = o.optString("identity", ""),
                 updateChannel = UpdateChannel.of(o.optStringOrNull("updateChannel")),
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
+                allowRemoteAssist = o.optBoolean("allowRemoteAssist", d.allowRemoteAssist),
             )
         }
     }
@@ -445,6 +450,7 @@ data class PairedDevice(
     val note: String = "",
     val lastConnected: Long = 0L,
     val starred: Boolean = false,
+    val permissions: SessionPermissions = SessionPermissions(),
 )
 
 /**
@@ -474,6 +480,7 @@ data class Pairing(
                         .put("note", it.note)
                         .put("lastConnected", it.lastConnected)
                         .put("starred", it.starred)
+                        .put("permissions", it.permissions.toJson())
                 },
             ),
         )
@@ -493,6 +500,7 @@ data class Pairing(
                             note = it.optString("note"),
                             lastConnected = it.optLong("lastConnected"),
                             starred = it.optBoolean("starred"),
+                            permissions = SessionPermissions.parse(it.optJSONObject("permissions")),
                         )
                     }
                 },
@@ -539,5 +547,20 @@ class PairingStore(context: Context) {
     @Synchronized
     fun setRefreshPolicy(policy: RefreshPolicy) {
         value?.let { save(it.copy(refreshPolicy = policy)) }
+    }
+
+    /** 离线更新单个已配对设备权限 */
+    @Synchronized
+    fun updatePairedPermissions(key: String, permissions: SessionPermissions) {
+        val target = key.trim().lowercase()
+        value?.let { p ->
+            save(
+                p.copy(
+                    paired = p.paired.map { d ->
+                        if (d.key.lowercase() == target) d.copy(permissions = permissions) else d
+                    },
+                ),
+            )
+        }
     }
 }

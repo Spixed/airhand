@@ -18,6 +18,67 @@ enum Codec: Int, CaseIterable, Codable, Identifiable {
     static let priority: [Codec] = [.av1, .h265, .h264]
 }
 
+struct SessionPermissions: Codable, Equatable {
+    var watch: Bool = true
+    var control: Bool = true
+    var files: Bool = true
+    var terminal: Bool = false
+    var clipboard: Bool = true
+    var privacy: Bool = false
+    var adminUac: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case watch, control, files, terminal, clipboard, privacy, adminUac
+    }
+
+    init(
+        watch: Bool = true,
+        control: Bool = true,
+        files: Bool = true,
+        terminal: Bool = false,
+        clipboard: Bool = true,
+        privacy: Bool = false,
+        adminUac: Bool = false,
+    ) {
+        self.watch = watch
+        self.control = control
+        self.files = files
+        self.terminal = terminal
+        self.clipboard = clipboard
+        self.privacy = privacy
+        self.adminUac = adminUac
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        watch = (try? c.decode(Bool.self, forKey: .watch)) ?? true
+        control = (try? c.decode(Bool.self, forKey: .control)) ?? true
+        files = (try? c.decode(Bool.self, forKey: .files)) ?? true
+        terminal = (try? c.decode(Bool.self, forKey: .terminal)) ?? false
+        clipboard = (try? c.decode(Bool.self, forKey: .clipboard)) ?? true
+        privacy = (try? c.decode(Bool.self, forKey: .privacy)) ?? false
+        adminUac = (try? c.decode(Bool.self, forKey: .adminUac)) ?? false
+    }
+
+    static func parse(_ o: JSON?) -> SessionPermissions {
+        guard let o else { return SessionPermissions() }
+        return SessionPermissions(
+            watch: o["watch"] as? Bool ?? true,
+            control: o["control"] as? Bool ?? true,
+            files: o["files"] as? Bool ?? true,
+            terminal: o["terminal"] as? Bool ?? false,
+            clipboard: o["clipboard"] as? Bool ?? true,
+            privacy: o["privacy"] as? Bool ?? false,
+            adminUac: o["adminUac"] as? Bool ?? false,
+        )
+    }
+
+    var json: JSON {
+        ["watch": watch, "control": control, "files": files, "terminal": terminal,
+         "clipboard": clipboard, "privacy": privacy, "adminUac": adminUac]
+    }
+}
+
 /// 画质设置，与 `QualitySettings` 对应
 struct Quality: Codable, Equatable {
     var fps: Int
@@ -25,9 +86,16 @@ struct Quality: Codable, Equatable {
     var maxShort: Int
     var adaptive = true
     var codec: Codec = .h264
+    var drawCursor = false
+
+    enum CodingKeys: String, CodingKey {
+        case fps, kbps, maxShort, adaptive, codec
+    }
 
     var json: JSON {
-        ["fps": fps, "bitrateKbps": kbps, "maxShort": maxShort, "adaptive": adaptive, "codec": codec.wire]
+        var j: JSON = ["fps": fps, "bitrateKbps": kbps, "maxShort": maxShort, "adaptive": adaptive, "codec": codec.wire]
+        if drawCursor { j["drawCursor"] = true }
+        return j
     }
 
     static let fpsOptions = [15, 24, 30, 60, 90, 120]
@@ -179,7 +247,38 @@ struct PairedDeviceInfo: Codable, Equatable, Identifiable {
     var since: Int64
     var note: String = ""
     var lastConnected: Int64 = 0
+    var permissions: SessionPermissions = SessionPermissions()
     var id: String { key }
+
+    enum CodingKeys: String, CodingKey {
+        case key, name, since, note, lastConnected, permissions
+    }
+
+    init(
+        key: String,
+        name: String,
+        since: Int64,
+        note: String = "",
+        lastConnected: Int64 = 0,
+        permissions: SessionPermissions = SessionPermissions(),
+    ) {
+        self.key = key
+        self.name = name
+        self.since = since
+        self.note = note
+        self.lastConnected = lastConnected
+        self.permissions = permissions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        since = (try? c.decode(Int64.self, forKey: .since)) ?? 0
+        note = (try? c.decode(String.self, forKey: .note)) ?? ""
+        lastConnected = (try? c.decode(Int64.self, forKey: .lastConnected)) ?? 0
+        permissions = (try? c.decode(SessionPermissions.self, forKey: .permissions)) ?? SessionPermissions()
+    }
 }
 
 enum Pairing {

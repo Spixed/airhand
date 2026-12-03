@@ -2,18 +2,13 @@ import { useEffect, useState } from "react";
 import { api, type PairedDevice, type SessionPermissions } from "../lib/api";
 import { type MsgKey, useLang, useT } from "../lib/i18n";
 import { errorText } from "../lib/messages";
+import { OS } from "../lib/platform";
 import { store, useStore } from "../lib/store";
 import { IconShield, IconStar, IconWarn } from "./Icons";
 
-const PERM_KEYS: (keyof SessionPermissions)[] = [
-  "watch",
-  "control",
-  "clipboard",
-  "files",
-  "terminal",
-  "privacy",
-  "adminUac",
-];
+const PERM_KEYS: (keyof SessionPermissions)[] = OS === "win"
+  ? ["watch", "control", "clipboard", "files", "terminal", "privacy", "adminUac"]
+  : ["watch", "control", "clipboard", "files", "terminal", "privacy"];
 
 export function PairedDevicesView() {
   const t = useT();
@@ -146,7 +141,7 @@ export function PairedDevicesView() {
                 ))}
               </div>
 
-              {d.permissions.adminUac && (
+              {OS === "win" && d.permissions.adminUac && (
                 <div className="uu-banner-warn">
                   <IconWarn size={15} />
                   <span>{t("paired.uacWarning")}</span>

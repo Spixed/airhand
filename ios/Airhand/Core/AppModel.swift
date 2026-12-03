@@ -101,9 +101,9 @@ final class AppModel {
     // ───────────────────────────── 远程会话 ─────────────────────────────
 
     /// 连接一台设备（首页输入的控制码、我的设备、配对码对话框）。连接过程留在首页，连上了才进入远程画面
-    func connect(code: String, pairing: String? = nil, forgetKey: Bool = false) {
+    func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, viewOnly: Bool = false) {
         if let s = session {
-            if s.code == code, pairing == nil, s.phase.isActive {
+            if s.code == code, s.requestedViewOnly == viewOnly, pairing == nil, s.phase.isActive {
                 if s.phase == .live { showingSession = true }
                 return
             }
@@ -112,7 +112,7 @@ final class AppModel {
         }
         let saved = devices.get(code)
         let s = RemoteSession(app: self, code: code, resume: saved?.resume.isEmpty == false ? saved?.resume : nil,
-                              hostKey: forgetKey ? nil : saved?.hostKey, pairing: pairing)
+                              hostKey: forgetKey ? nil : saved?.hostKey, pairing: pairing, viewOnly: viewOnly)
         session = s
         connectingCode = code
         connectError = nil
@@ -196,5 +196,24 @@ final class AppModel {
 
     func setRefreshPolicy(_ policy: RefreshPolicy) {
         if sharing { HostCommand.send("setRefreshPolicy", arg: policy.rawValue) } else { PairingFile.setRefreshPolicy(policy) }
+    }
+
+    func setAllowRemoteAssist(_ allow: Bool) {
+        settings.allowRemoteAssist = allow
+        if sharing { HostCommand.send("setAllowRemoteAssist", arg: allow ? "true" : "false") }
+    }
+
+    func updatePairedPermissions(_ key: String, permissions: SessionPermissions) {
+        if sharing {
+            HostCommand.send("updatePairedPermissions", arg: key, payload: Json.string(permissions.json))
+        } else {
+            PairingFile.updatePairedPermissions(key, permissions: permissions)
+        }
+    }
+
+    func grantSessionPermissions(_ sessionId: String, permissions: SessionPermissions) {
+        if sharing {
+            HostCommand.send("grantSessionPermissions", arg: sessionId, payload: Json.string(permissions.json))
+        }
     }
 }

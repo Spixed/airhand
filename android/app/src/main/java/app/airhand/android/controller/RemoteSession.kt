@@ -266,7 +266,8 @@ class RemoteSession(
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                val mode = if (viewOnly) "watch" else "control"
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted, mode)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -567,6 +568,7 @@ class RemoteSession(
                 val next = !viewOnly && p.optBoolean("control", true)
                 val prev = canControl.value
                 canControl.value = next
+                if (prev != next) refreshSettings()
                 if (prev && !next && !viewOnly) _watchDowngraded.tryEmit(Unit)
             }
         }
@@ -597,7 +599,8 @@ class RemoteSession(
     }
 
     private fun currentSettings(): Quality {
-        val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
+        val drawCursor = !canControl.value
+        val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it), drawCursor = drawCursor) }
         return if (background) q.copy(fps = BACKGROUND_FPS) else q
     }
 

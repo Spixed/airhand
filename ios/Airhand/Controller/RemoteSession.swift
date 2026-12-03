@@ -71,8 +71,10 @@ final class RemoteSession {
         return OsKind.of(hostOs)
     }
 
-    /// 只能看（对方是 iPhone / iPad）
-    var viewOnly: Bool { os == .ios }
+    /// 连接时是否主动选择仅观看模式
+    let requestedViewOnly: Bool
+    /// 只能看（主动选择仅观看，或对方是 iPhone / iPad）
+    var viewOnly: Bool { requestedViewOnly || os == .ios }
     /// 宿主机当前是否允许本端发送控制输入
     private(set) var hostControlAllowed = true
     /// 当前会话实际是否可操作
@@ -114,13 +116,14 @@ final class RemoteSession {
     @ObservationIgnored private var grantOs = ""
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
-    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?) {
+    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, viewOnly: Bool = false) {
         self.app = app
         self.client = app.controller
         self.code = code
         self.resume = resume
         self.hostKey = hostKey
         self.pairing = pairing
+        self.requestedViewOnly = viewOnly
         saved = app.devices.get(code)
         hostName = saved?.title ?? Code.format(code)
         hostOs = saved?.hostOs ?? ""
@@ -198,7 +201,7 @@ final class RemoteSession {
             sentAudio = withAudio
             // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
-                                       privacy: privacy)
+                                       privacy: privacy, mode: requestedViewOnly ? "watch" : "control")
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }
@@ -478,6 +481,9 @@ final class RemoteSession {
             main {
                 let prev = self.hostControlAllowed
                 self.hostControlAllowed = next
+                if prev != next {
+                    self.refreshSettings()
+                }
                 if prev && !next && !self.viewOnly {
                     self.app?.show(L.t("watch_mode_downgraded"))
                 }
@@ -491,6 +497,7 @@ final class RemoteSession {
     private func currentSettings() -> Quality {
         var q = quality
         q.maxShort = decodableMaxShort(q)
+        q.drawCursor = !canControl
         if background { q.fps = 2 } else if hidden { q.fps = min(q.fps, 5) }
         return q
     }

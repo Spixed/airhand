@@ -58,12 +58,20 @@
       overflow: hidden;
     }
     .card {
-      margin: 6px;
+      width: 344px;
+      margin: 0;
       background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 10px 12px;
       box-shadow: var(--shadow);
+    }
+    .card.collapsed {
+      width: max-content;
+      min-width: 196px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      box-shadow: none;
     }
     .header {
       display: flex;
@@ -75,7 +83,45 @@
       margin-bottom: 8px;
       border-bottom: 1px solid var(--border);
     }
+    .card.collapsed .header,
+    .card.collapsed #sessions,
+    .card.collapsed #err {
+      display: none;
+    }
     .header:active { cursor: grabbing; }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .icon-btn {
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 6px;
+      font-size: 14px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    .capsule {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .card.collapsed .capsule {
+      display: flex;
+    }
+    .capsule-text {
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      color: var(--text);
+    }
     .title {
       font-size: 12.5px;
       font-weight: 600;
@@ -149,6 +195,9 @@
       gap: 6px;
       margin: 6px 0;
     }
+    .toggles.no-uac {
+      grid-template-columns: repeat(3, 1fr);
+    }
     button {
       border: 1px solid var(--border-strong);
       background: var(--surface);
@@ -204,13 +253,21 @@
   </style>
 </head>
 <body>
-  <div class="card">
+  <div class="card" id="card">
     <div class="header" id="dragHeader" data-tauri-drag-region>
       <div class="title" data-tauri-drag-region>
         <span class="dot" id="dot" data-tauri-drag-region></span>
         <span data-tauri-drag-region>Airhand 安全浮窗</span>
       </div>
-      <span class="safety" id="headerSafety" data-tauri-drag-region>--- ---</span>
+      <div class="header-right">
+        <span class="safety" id="headerSafety" data-tauri-drag-region>--- ---</span>
+        <button type="button" class="icon-btn" id="collapseBtn" title="收起" aria-label="收起">−</button>
+      </div>
+    </div>
+    <div class="capsule" id="capsuleBar">
+      <span class="dot" id="capsuleDot"></span>
+      <span class="capsule-text" id="capsuleText">Airhand · 控制中</span>
+      <button type="button" class="icon-btn" id="expandBtn" title="展开" aria-label="展开">+</button>
     </div>
     <div id="sessions"></div>
     <div class="err" id="err"></div>

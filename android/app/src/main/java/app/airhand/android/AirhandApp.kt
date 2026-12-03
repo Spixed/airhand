@@ -1,5 +1,6 @@
 package app.airhand.android
 
+import android.app.Activity
 import android.app.Application
 import android.app.UiModeManager
 import android.content.ClipData
@@ -7,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -17,6 +19,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.RefreshPolicy
+import app.airhand.android.core.SessionPermissions
 import app.airhand.android.core.Updater
 import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
@@ -28,6 +31,7 @@ import app.airhand.android.host.HostService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 
 class AirhandApp : Application() {
     lateinit var settings: SettingsStore
@@ -60,6 +64,9 @@ class AirhandApp : Application() {
     private val bgHandler = Handler(Looper.getMainLooper())
     private var bgTimeoutTask: Runnable? = null
 
+    @Volatile
+    private var foregroundActivity: WeakReference<Activity>? = null
+
     override fun onCreate() {
         super.onCreate()
         // 最先装上：之后哪里崩了（包括加载 Rust 库）都记得下来
@@ -79,6 +86,26 @@ class AirhandApp : Application() {
             override fun onStart(owner: LifecycleOwner) = controller.setForeground(true)
             override fun onStop(owner: LifecycleOwner) = controller.setForeground(false)
         })
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                foregroundActivity = WeakReference(activity)
+            }
+            override fun onActivityPaused(activity: Activity) {
+                if (foregroundActivity?.get() === activity) foregroundActivity = null
+            }
+            override fun onActivityCreated(a: Activity, b: Bundle?) {}
+            override fun onActivityStarted(a: Activity) {}
+            override fun onActivityStopped(a: Activity) {}
+            override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
+            override fun onActivityDestroyed(a: Activity) {}
+        })
+    }
+
+    /** 被控控制连接建立且 Airhand 在前台时自动退后台，避免控制方被困在本应用界面中。 */
+    fun moveToBackgroundIfForeground(): Boolean {
+        val act = foregroundActivity?.get() ?: return false
+        bgHandler.post { runCatching { act.moveTaskToBack(true) } }
+        return true
     }
 
     /**
@@ -138,6 +165,17 @@ class AirhandApp : Application() {
 
     fun setRefreshPolicy(policy: RefreshPolicy) {
         if (!HostService.setRefreshPolicy(policy)) pairing.setRefreshPolicy(policy)
+    }
+
+    fun setAllowRemoteAssist(allow: Boolean) {
+        updateSettings { it.copy(allowRemoteAssist = allow) }
+        HostService.setAllowRemoteAssist(allow)
+    }
+
+    fun updatePairedPermissions(key: String, permissions: SessionPermissions) {
+        if (!HostService.updatePairedPermissions(key, permissions)) {
+            pairing.updatePairedPermissions(key, permissions)
+        }
     }
 
     /** 改设置。服务器、证书指纹、本机名称变了要重新连接（清掉第一次连接时记下的指纹也算） */

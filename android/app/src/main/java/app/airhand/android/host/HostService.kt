@@ -26,6 +26,7 @@ import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.RefreshPolicy
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.SessionPermissions
 import app.airhand.android.data.HostCode
 import app.airhand.android.data.Pairing
 import app.airhand.android.ui.MainActivity
@@ -121,6 +122,7 @@ class HostService : Service() {
             .put("input", InputService.isEnabled(this))
             .put("touch", Injector.touchSupported)
             .put("actions", JSONArray(Injector.supportedActions()))
+            .put("allowRemoteAssist", s.allowRemoteAssist)
             // 本机的端到端加密身份：配对过的控制端靠它认出本机
             .put("identity", app.settings.identity())
             // 配对码、配对过的控制端（没有的话 Rust 生成配对码，用 pairing 事件交回来保存）
@@ -186,12 +188,15 @@ class HostService : Service() {
                 val list = e.optJSONArray("list") ?: JSONArray()
                 val viewers = (0 until list.length()).map { list.getJSONObject(it) }.map {
                     Viewer(
-                        it.optString("id"),
-                        it.optString("key"),
-                        it.optString("name"),
-                        it.optString("ip"),
-                        it.optString("safety"),
-                        it.optBoolean("justPaired"),
+                        id = it.optString("id"),
+                        key = it.optString("key"),
+                        name = it.optString("name"),
+                        ip = it.optString("ip"),
+                        safety = it.optString("safety"),
+                        justPaired = it.optBoolean("justPaired"),
+                        mode = it.optString("mode", "control"),
+                        permissions = SessionPermissions.parse(it.optJSONObject("permissions")),
+                        upgradeRequested = it.optBoolean("upgradeRequested"),
                     )
                 }
                 val before = HostState.value.viewers.map { it.id }.toSet()
@@ -199,7 +204,18 @@ class HostService : Service() {
                 if (viewers.isEmpty()) releaseWakeLock() else acquireWakeLock()
                 updateNotification()
                 // 有设备连上来了：提醒手机前的人（配对过的连上来不用谁点允许，所以要让人知道）
-                for (v in viewers) if (v.id !in before) notifyConnected(v)
+                var shouldHideSelf = false
+                for (v in viewers) {
+                    if (v.id !in before) {
+                        notifyConnected(v)
+                        if (v.permissions.control && InputService.isEnabled(this)) {
+                            shouldHideSelf = true
+                        }
+                    }
+                }
+                if (shouldHideSelf && !app.moveToBackgroundIfForeground()) {
+                    InputService.goHomeIfSelfInForeground()
+                }
             }
             "pairing" -> e.optJSONObject("state")?.let { app.pairing.save(Pairing.parse(it)) }
             "video" -> {
@@ -429,6 +445,48 @@ class HostService : Service() {
             val h = instance?.handle ?: return false
             if (h == 0L) return false
             Native.hostCall(h, JSONObject().put("op", "setRefreshPolicy").put("policy", policy.wire).toString())
+            return true
+        }
+
+        fun setAllowRemoteAssist(allow: Boolean): Boolean {
+            val h = instance?.handle ?: return false
+            if (h == 0L) return false
+            Native.hostCall(h, JSONObject().put("op", "setAllowRemoteAssist").put("allow", allow).toString())
+            return true
+        }
+
+        fun grantSessionPermissions(sessionId: String, permissions: SessionPermissions): Boolean {
+            val h = instance?.handle ?: return false
+            if (h == 0L) return false
+            Native.hostCall(
+                h,
+                JSONObject()
+                    .put("op", "grantSessionPermissions")
+                    .put("sessionId", sessionId)
+                    .put("permissions", permissions.toJson())
+                    .toString(),
+            )
+            return true
+        }
+
+        fun downgradeSessionWatch(sessionId: String): Boolean {
+            val h = instance?.handle ?: return false
+            if (h == 0L) return false
+            Native.hostCall(h, JSONObject().put("op", "downgradeSessionWatch").put("sessionId", sessionId).toString())
+            return true
+        }
+
+        fun updatePairedPermissions(key: String, permissions: SessionPermissions): Boolean {
+            val h = instance?.handle ?: return false
+            if (h == 0L) return false
+            Native.hostCall(
+                h,
+                JSONObject()
+                    .put("op", "updatePairedPermissions")
+                    .put("key", key)
+                    .put("permissions", permissions.toJson())
+                    .toString(),
+            )
             return true
         }
 

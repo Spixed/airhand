@@ -17,11 +17,14 @@ use tracing::warn;
 use crate::status::StatusHub;
 
 pub const HOST_POPUP_LABEL: &str = "host-popup";
+pub const POPUP_TITLE: &str = "Airhand Security Control";
 
 const POPUP_WIDTH: i32 = 356;
 const POPUP_MARGIN: i32 = 16;
 
 static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
+#[cfg(target_os = "macos")]
+static POPUP_WINDOW_NUMBER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkArea {
@@ -78,6 +81,28 @@ pub fn bottom_right_position_scaled(
 pub fn popup_height_for(controller_count: usize) -> i32 {
     let rows = controller_count.clamp(1, 3) as i32;
     112 + rows * 124
+}
+
+pub fn resize_popup(app: &AppHandle, width: f64, height: f64) {
+    if !width.is_finite() || !height.is_finite() {
+        return;
+    }
+    let w_logical = width.ceil().clamp(140.0, 560.0);
+    let h_logical = height.ceil().clamp(32.0, 760.0);
+    let app_h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_h.get_webview_window(HOST_POPUP_LABEL) {
+            let _ = window.set_size(LogicalSize::new(w_logical, h_logical));
+            let area = primary_work_area(&app_h);
+            clamp_popup_to_work_area(&window, area);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub fn current_window_number() -> Option<u32> {
+    let v = POPUP_WINDOW_NUMBER.load(Ordering::Acquire);
+    (v != 0).then_some(v)
 }
 
 #[cfg(windows)]
@@ -156,8 +181,7 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     let h = popup_height_for(count);
 
     if let Some(w) = app.get_webview_window(HOST_POPUP_LABEL) {
-        let _ = w.set_size(LogicalSize::new(POPUP_WIDTH as f64, h as f64));
-        apply_protection(&w, area, true);
+        apply_protection(&w, area, false);
         let _ = w.show();
         return Some(w);
     }
@@ -172,7 +196,7 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
         HOST_POPUP_LABEL,
         WebviewUrl::App("host-popup.html".into()),
     )
-    .title("Airhand Security Control")
+    .title(POPUP_TITLE)
     .inner_size(POPUP_WIDTH as f64, h as f64)
     .position(lx, ly)
     .decorations(false)
@@ -217,6 +241,8 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
 
 fn close_popup(app: &AppHandle) {
     POPUP_HWND.store(0, Ordering::Release);
+    #[cfg(target_os = "macos")]
+    POPUP_WINDOW_NUMBER.store(0, Ordering::Release);
     if let Some(w) = app.get_webview_window(HOST_POPUP_LABEL) {
         let _ = w.destroy();
     }
@@ -329,6 +355,10 @@ mod mac_impl {
         if let Ok(ns_ptr) = window.ns_window() {
             let ns_win: &NSWindow = unsafe { &*(ns_ptr as *const NSWindow) };
             ns_win.setSharingType(NSWindowSharingType::None);
+            let num = ns_win.windowNumber();
+            if num > 0 {
+                super::POPUP_WINDOW_NUMBER.store(num as u32, super::Ordering::Release);
+            }
         }
     }
 }

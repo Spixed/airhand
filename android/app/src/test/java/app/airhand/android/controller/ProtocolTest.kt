@@ -195,4 +195,11 @@ class ProtocolTest {
             Commands.requestControlUpgrade(3),
         )
     }
+
+    @Test
+    fun watchModeAndDrawCursorSerialize() {
+        val watchCmd = Commands.connect("123456", null, Quality(60, 4000, 1080, true, Codec.H264, drawCursor = true), mode = "watch")
+        assertEquals("watch", watchCmd.getString("mode"))
+        assertTrue(watchCmd.getJSONObject("settings").getBoolean("drawCursor"))
+    }
 }
