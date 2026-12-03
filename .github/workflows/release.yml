@@ -315,7 +315,7 @@ jobs:
             target: aarch64-apple-darwin
           - arch: x64
             target: x86_64-apple-darwin
-    runs-on: xcode-27
+    runs-on: macos-15
     # 缩短超时，防止 hdiutil 或链接阶段异常挂起白烧 macOS Runner 额度
     timeout-minutes: 40
     env:
@@ -535,6 +535,9 @@ jobs:
         with:
           key: server-linux-${{ matrix.arch }}
 
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
       - name: Build
         run: cargo build --release -p airhand-server
 
@@ -570,6 +573,9 @@ jobs:
         with:
           key: server-windows-x64
 
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+      
       - name: Build
         run: cargo build --release -p airhand-server
 
