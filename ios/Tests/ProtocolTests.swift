@@ -151,12 +151,16 @@ final class ProtocolTests: XCTestCase {
         Input.append(&p, Input.move(0.2, 0.2))
         Input.append(&p, Input.delta(1, 2))
         Input.append(&p, Input.delta(3, 4))
+        Input.append(&p, Input.wheel(0, 60))
+        Input.append(&p, Input.wheel(-10, 45))
         Input.append(&p, Input.button("left", true))
         Input.append(&p, Input.delta(1, 1))
-        XCTAssertEqual(p.count, 4)
+        XCTAssertEqual(p.count, 5)
         XCTAssertEqual(p[0].dbl("x"), 0.2)
         XCTAssertEqual(p[1].int("dx"), 4)
         XCTAssertEqual(p[1].int("dy"), 6)
+        XCTAssertEqual(p[2].int("dx"), -10)
+        XCTAssertEqual(p[2].int("dy"), 105)
     }
 }
 

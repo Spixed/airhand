@@ -324,44 +324,49 @@ data class ShortcutItem(
     val id: String,
     val label: String,
     val keys: List<String>,
+    val subtitle: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
         .put("label", label)
+        .put("subtitle", subtitle)
         .put("keys", JSONArray(keys))
 
     companion object {
+        const val MAX_KEYS = 4
+        const val MAX_LABEL_LEN = 5
+
         val DEFAULTS = listOf(
-            ShortcutItem("esc", "Esc", listOf("Escape")),
-            ShortcutItem("tab", "Tab", listOf("Tab")),
-            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC")),
-            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV")),
-            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ")),
-            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab")),
-            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD")),
-            ShortcutItem("del", "Del", listOf("Delete")),
-            ShortcutItem("home", "Home", listOf("Home")),
-            ShortcutItem("end", "End", listOf("End")),
-            ShortcutItem("pgup", "PgUp", listOf("PageUp")),
-            ShortcutItem("pgdn", "PgDn", listOf("PageDown")),
-            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape")),
-            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete")),
+            ShortcutItem("alt_f4", "Alt+F4", listOf("AltLeft", "F4"), "关闭应用"),
+            ShortcutItem("caps_lock", "Caps Lock", listOf("CapsLock"), "大小写锁定"),
+            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC"), "复制"),
+            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV"), "粘贴"),
+            ShortcutItem("ctrl_x", "Ctrl+X", listOf("ControlLeft", "KeyX"), "剪切"),
+            ShortcutItem("ctrl_a", "Ctrl+A", listOf("ControlLeft", "KeyA"), "全选"),
+            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ"), "撤销"),
+            ShortcutItem("ctrl_s", "Ctrl+S", listOf("ControlLeft", "KeyS"), "保存"),
+            ShortcutItem("win", "Win", listOf("MetaLeft"), "开始"),
+            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD"), "显示桌面"),
+            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab"), "切换窗口"),
+            ShortcutItem("win_l", "Win+L", listOf("MetaLeft", "KeyL"), "锁屏"),
+            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape"), "任务管理器"),
+            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete"), "安全选项"),
         )
 
         val PRESET_ADDONS = listOf(
-            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC")),
-            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV")),
-            ShortcutItem("ctrl_x", "Ctrl+X", listOf("ControlLeft", "KeyX")),
-            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ")),
-            ShortcutItem("ctrl_a", "Ctrl+A", listOf("ControlLeft", "KeyA")),
-            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab")),
-            ShortcutItem("alt_f4", "Alt+F4", listOf("AltLeft", "F4")),
-            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD")),
-            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape")),
-            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete")),
-            ShortcutItem("prtsc", "PrtSc", listOf("PrintScreen")),
-            ShortcutItem("f5", "F5", listOf("F5")),
-            ShortcutItem("f11", "F11", listOf("F11")),
+            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC"), "复制"),
+            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV"), "粘贴"),
+            ShortcutItem("ctrl_x", "Ctrl+X", listOf("ControlLeft", "KeyX"), "剪切"),
+            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ"), "撤销"),
+            ShortcutItem("ctrl_a", "Ctrl+A", listOf("ControlLeft", "KeyA"), "全选"),
+            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab"), "切换窗口"),
+            ShortcutItem("alt_f4", "Alt+F4", listOf("AltLeft", "F4"), "关闭应用"),
+            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD"), "显示桌面"),
+            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape"), "任务管理器"),
+            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete"), "安全选项"),
+            ShortcutItem("prtsc", "PrtSc", listOf("PrintScreen"), "截屏"),
+            ShortcutItem("f5", "F5", listOf("F5"), "刷新"),
+            ShortcutItem("f11", "F11", listOf("F11"), "全屏"),
         )
 
         fun parseList(arr: JSONArray?): List<ShortcutItem> {
@@ -373,9 +378,13 @@ data class ShortcutItem(
                 if (id.isBlank()) continue
                 val label = o.optString("label")
                 if (label.isBlank()) continue
+                val subtitle = o.optString("subtitle", "")
                 val ks = o.optJSONArray("keys") ?: continue
-                val keys = (0 until ks.length()).mapNotNull { j -> ks.optString(j).takeIf { it.isNotBlank() } }
-                if (keys.isNotEmpty()) out += ShortcutItem(id, label, keys)
+                val keys = (0 until ks.length())
+                    .mapNotNull { j -> ks.optString(j).takeIf { it.isNotBlank() } }
+                    .distinct()
+                    .take(MAX_KEYS)
+                if (keys.isNotEmpty()) out += ShortcutItem(id, label, keys, subtitle)
             }
             return out.ifEmpty { DEFAULTS }
         }

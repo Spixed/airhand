@@ -58,7 +58,7 @@ object Input {
     const val FORWARD = "forward"
 
     /**
-     * 把一个事件加到待发的一批里：紧挨着的绝对移动只留最后一个，相对移动加起来（不越过点击、按键）。
+     * 把一个事件加到待发的一批里：紧挨着的绝对移动只留最后一个，相对移动与滚轮分别相加（不越过点击、按键）。
      * 和 Rust 的 `InputEvent::coalesce` 一样
      */
     fun append(pending: MutableList<Any>, e: Any) {
@@ -71,6 +71,10 @@ object Input {
             val a = last as JSONObject
             val b = e as JSONObject
             pending[pending.size - 1] = delta(a.getInt("dx") + b.getInt("dx"), a.getInt("dy") + b.getInt("dy"))
+        } else if (type == "wheel" && lastType == "wheel") {
+            val a = last as JSONObject
+            val b = e as JSONObject
+            pending[pending.size - 1] = wheel(a.getInt("dx") + b.getInt("dx"), a.getInt("dy") + b.getInt("dy"))
         } else {
             pending.add(e)
         }

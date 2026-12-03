@@ -1,5 +1,10 @@
 package app.airhand.android.data
 
+import app.airhand.android.core.Codec
+import app.airhand.android.core.Preset
+import app.airhand.android.core.ShortcutItem
+import app.airhand.android.core.ThemeMode
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,22 +65,50 @@ class SettingsTest {
     @Test
     fun phase1bThemeCustomQualityAndShortcuts() {
         val def = Settings()
-        assertEquals(app.airhand.android.core.ThemeMode.SYSTEM, def.themeMode)
-        assertEquals(app.airhand.android.core.ThemeMode.SYSTEM, Settings.parse(JSONObject()).themeMode)
-        assertEquals(app.airhand.android.core.ShortcutItem.DEFAULTS, def.shortcuts)
-        val q = app.airhand.android.core.Preset.ULTRA.quality(app.airhand.android.core.Codec.H265)
+        assertEquals(ThemeMode.SYSTEM, def.themeMode)
+        assertEquals(ThemeMode.SYSTEM, Settings.parse(JSONObject()).themeMode)
+        assertEquals(ShortcutItem.DEFAULTS, def.shortcuts)
+        val q = Preset.ULTRA.quality(Codec.H265)
+        val customShortcuts = listOf(
+            ShortcutItem("esc", "Esc", listOf("Escape"), "退出"),
+            ShortcutItem("copy", "Ctrl+C", listOf("ControlLeft", "KeyC"), "复制"),
+        )
         val updated = def.withQuality(q).copy(
-            themeMode = app.airhand.android.core.ThemeMode.DARK,
-            shortcuts = listOf(app.airhand.android.core.ShortcutItem("esc", "Esc", listOf("Escape"))),
+            themeMode = ThemeMode.DARK,
+            shortcuts = customShortcuts,
         )
         val parsed = Settings.parse(updated.toJson())
         assertEquals(updated, parsed)
-        assertEquals(120, parsed.resolvedQuality(app.airhand.android.core.Codec.H264).fps)
-        assertEquals(app.airhand.android.core.ThemeMode.DARK, parsed.themeMode)
+        assertEquals("退出", parsed.shortcuts[0].subtitle)
+        assertEquals(120, parsed.resolvedQuality(Codec.H264).fps)
+        assertEquals(ThemeMode.DARK, parsed.themeMode)
+
+        // 旧版无 subtitle 的 JSON 向后兼容，且重复按键/超长按键被过滤并上限 4 键
+        val legacyJson = JSONObject().put(
+            "shortcuts",
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("id", "legacy_cut")
+                        .put("label", "Ctrl+X")
+                        .put("keys", JSONArray().put("ControlLeft").put("KeyX")),
+                )
+                .put(
+                    JSONObject()
+                        .put("id", "five")
+                        .put("label", "5Keys")
+                        .put("keys", JSONArray().put("ControlLeft").put("ControlLeft").put("ShiftLeft").put("AltLeft").put("KeyA").put("KeyB")),
+                ),
+        )
+        val legacyParsed = Settings.parse(legacyJson).shortcuts
+        assertEquals(2, legacyParsed.size)
+        assertEquals("", legacyParsed[0].subtitle)
+        assertEquals(listOf("ControlLeft", "KeyX"), legacyParsed[0].keys)
+        assertEquals(listOf("ControlLeft", "ShiftLeft", "AltLeft", "KeyA"), legacyParsed[1].keys)
 
         // 默认编码为 auto（空字符串），且修改参数不锁死 H.264
-        val autoSettings = def.withQualityParams(app.airhand.android.core.Preset.ULTRA.quality(app.airhand.android.core.Codec.H264))
+        val autoSettings = def.withQualityParams(Preset.ULTRA.quality(Codec.H264))
         assertEquals("", autoSettings.codec)
-        assertEquals(app.airhand.android.core.Codec.AV1, autoSettings.resolvedQuality(app.airhand.android.core.Codec.AV1).codec)
+        assertEquals(Codec.AV1, autoSettings.resolvedQuality(Codec.AV1).codec)
     }
 }

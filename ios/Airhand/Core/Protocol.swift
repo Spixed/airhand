@@ -136,12 +136,16 @@ enum Input {
     /// 按下再松开一组键（先按下修饰键，再按下主键，倒序松开）
     static func chord(_ codes: [String]) -> [JSON] { codes.map { key($0, true) } + codes.reversed().map { key($0, false) } }
 
-    /// 加到待发的一批里：紧挨着的绝对移动只留最后一个，相对移动加起来（和 Rust 的 `InputEvent::coalesce` 一样）
+    /// 加到待发的一批里：紧挨着的绝对移动只留最后一个，相对移动与滚轮分别相加（和 Rust 的 `InputEvent::coalesce` 一样）
     static func append(_ pending: inout [JSON], _ e: JSON) {
         if let last = pending.last, let t = e.str("type"), t == last.str("type") {
             if t == "mouseMove" { pending[pending.count - 1] = e; return }
             if t == "mouseDelta" {
                 pending[pending.count - 1] = delta((last.int("dx") ?? 0) + (e.int("dx") ?? 0), (last.int("dy") ?? 0) + (e.int("dy") ?? 0))
+                return
+            }
+            if t == "wheel" {
+                pending[pending.count - 1] = wheel((last.int("dx") ?? 0) + (e.int("dx") ?? 0), (last.int("dy") ?? 0) + (e.int("dy") ?? 0))
                 return
             }
         }
