@@ -1,6 +1,7 @@
-import type { Codec, QualitySettings } from "./api";
+import type { Codec, CodecPref, DefaultQualitySettings, QualitySettings } from "./api";
 
 export type PresetId = "saver" | "balanced" | "smooth" | "hd" | "native" | "ultra";
+export type { CodecPref, DefaultQualitySettings };
 
 export interface Preset {
   id: PresetId;
@@ -47,7 +48,12 @@ export function fromSlider(v: number): number {
 export const fmtKbps = (k: number) =>
   k >= 1000 ? `${(k / 1000).toFixed(k >= 10000 ? 0 : 1)} Mbps` : `${Math.round(k)} kbps`;
 
-export function presetSettings(id: PresetId, codec: Codec = "h264"): QualitySettings {
+export const DEFAULT_CODEC_PREF: CodecPref = "auto";
+
+export function presetSettings(id: PresetId): DefaultQualitySettings;
+export function presetSettings(id: PresetId, codec: Codec): QualitySettings;
+export function presetSettings(id: PresetId, codec: CodecPref): DefaultQualitySettings;
+export function presetSettings(id: PresetId, codec: CodecPref = DEFAULT_CODEC_PREF): DefaultQualitySettings {
   const p = PRESETS.find((x) => x.id === id) ?? PRESETS[1];
   return { ...p.settings, codec };
 }
@@ -67,7 +73,15 @@ export function matchPreset(s: Pick<QualitySettings, "fps" | "bitrateKbps" | "ma
 const DEFAULT_QUALITY_KEY = "airhand.defaultQuality";
 const LEGACY_PRESET_KEY = "airhand.defaultPreset";
 
-export function normalizeQuality(raw: Partial<QualitySettings> | null | undefined, fallbackCodec: Codec = "h264"): QualitySettings {
+export function normalizeQuality(raw: Partial<QualitySettings> | null | undefined, fallbackCodec?: Codec): QualitySettings;
+export function normalizeQuality(
+  raw: Partial<DefaultQualitySettings> | null | undefined,
+  fallbackCodec: CodecPref,
+): DefaultQualitySettings;
+export function normalizeQuality(
+  raw: Partial<DefaultQualitySettings> | null | undefined,
+  fallbackCodec: CodecPref = "h264",
+): DefaultQualitySettings {
   const base = presetSettings(DEFAULT_PRESET, fallbackCodec);
   if (!raw || typeof raw !== "object") return base;
   const fps = typeof raw.fps === "number" && Number.isFinite(raw.fps) ? Math.max(1, Math.min(120, Math.round(raw.fps))) : base.fps;
@@ -78,28 +92,29 @@ export function normalizeQuality(raw: Partial<QualitySettings> | null | undefine
   const maxShort =
     typeof raw.maxShort === "number" && Number.isFinite(raw.maxShort) ? Math.max(0, Math.round(raw.maxShort)) : base.maxShort;
   const adaptive = typeof raw.adaptive === "boolean" ? raw.adaptive : base.adaptive;
-  const codec: Codec = raw.codec === "h264" || raw.codec === "h265" || raw.codec === "av1" ? raw.codec : fallbackCodec;
+  const codec: CodecPref =
+    raw.codec === "auto" || raw.codec === "h264" || raw.codec === "h265" || raw.codec === "av1" ? raw.codec : fallbackCodec;
   return { fps, bitrateKbps, maxShort, adaptive, codec };
 }
 
-/** 读取默认画质设置（向后兼容旧版仅存 preset id 字符串的情况） */
-export function loadDefaultQuality(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): QualitySettings {
+/** 读取默认画质设置（向后兼容旧版仅存 preset id 字符串的情况，默认编码偏好为 "auto"） */
+export function loadDefaultQuality(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): DefaultQualitySettings {
   try {
     const raw = storage?.getItem(DEFAULT_QUALITY_KEY);
     if (raw) {
-      if (PRESETS.some((p) => p.id === raw)) return presetSettings(raw as PresetId, "h264");
-      return normalizeQuality(JSON.parse(raw) as Partial<QualitySettings>);
+      if (PRESETS.some((p) => p.id === raw)) return presetSettings(raw as PresetId, DEFAULT_CODEC_PREF);
+      return normalizeQuality(JSON.parse(raw) as Partial<DefaultQualitySettings>, DEFAULT_CODEC_PREF);
     }
     const legacy = storage?.getItem(LEGACY_PRESET_KEY);
-    if (legacy && PRESETS.some((p) => p.id === legacy)) return presetSettings(legacy as PresetId, "h264");
+    if (legacy && PRESETS.some((p) => p.id === legacy)) return presetSettings(legacy as PresetId, DEFAULT_CODEC_PREF);
   } catch {
     // 忽略损坏的本地存储
   }
-  return presetSettings(DEFAULT_PRESET, "h264");
+  return presetSettings(DEFAULT_PRESET, DEFAULT_CODEC_PREF);
 }
 
 export function saveDefaultQuality(
-  q: QualitySettings,
+  q: DefaultQualitySettings,
   storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage,
 ): void {
   try {

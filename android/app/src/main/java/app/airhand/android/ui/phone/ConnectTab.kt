@@ -66,6 +66,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
+import app.airhand.android.core.Invite
 import app.airhand.android.core.Pairing
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
@@ -199,10 +200,19 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (clipHasText && busyCode == null) {
                             TextButton(onClick = {
-                                val found = Code.find(app.clipboard.read())
+                                val raw = app.clipboard.read()
+                                val invite = Invite.parse(raw)
+                                val found = invite?.code ?: Code.find(raw)
                                 if (found != null) {
                                     code = found
-                                    connect(found)
+                                    if (invite?.pairing != null) {
+                                        error = null
+                                        errorCode = null
+                                        app.startSession(found, viewOnly = false, pairing = invite.pairing)
+                                        focus.clearFocus()
+                                    } else {
+                                        connect(found)
+                                    }
                                 } else {
                                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
                                 }

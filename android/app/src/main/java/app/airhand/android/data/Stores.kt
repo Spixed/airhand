@@ -9,6 +9,7 @@ import app.airhand.android.BuildConfig
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RefreshPolicy
 import app.airhand.android.core.ShortcutItem
 import app.airhand.android.core.ThemeMode
 import app.airhand.android.core.UpdateChannel
@@ -146,10 +147,10 @@ data class Settings(
     fun trustJson(): Any =
         if (trustedFp.isBlank()) JSONObject.NULL else JSONObject().put("server", trustedServer).put("fp", trustedFp)
 
-    /** 解析有效默认画质：优先使用已保存完整参数，否则从旧版 preset + codec 推导 */
+    /** 解析有效默认画质：优先使用已保存完整参数；若编码偏好为 auto（空字符串）则按本机+对方最优协商 */
     fun resolvedQuality(fallbackCodec: Codec): Quality {
-        customQuality?.let { return it }
-        return Preset.of(preset).quality(Codec.fromWire(codec) ?: fallbackCodec)
+        val effectiveCodec = Codec.fromWire(codec) ?: fallbackCodec
+        return customQuality?.copy(codec = effectiveCodec) ?: Preset.of(preset).quality(effectiveCodec)
     }
 
     /** 更新默认画质并保持 preset/codec 字段同步 */
@@ -157,6 +158,18 @@ data class Settings(
         customQuality = q,
         preset = Preset.match(q)?.id ?: "custom",
         codec = q.codec.wire,
+    )
+
+    /** 仅更新画质参数（保留当前编码偏好，不把 auto 锁死成具体格式） */
+    fun withQualityParams(q: Quality): Settings = copy(
+        customQuality = q,
+        preset = Preset.match(q)?.id ?: "custom",
+    )
+
+    /** 更新编码偏好（null = 自动优选） */
+    fun withCodecPref(c: Codec?): Settings = copy(
+        codec = c?.wire ?: "",
+        customQuality = customQuality?.let { if (c != null) it.copy(codec = c) else it },
     )
 
     fun toJson(): JSONObject = JSONObject()
@@ -425,17 +438,45 @@ class HostCodeStore(context: Context) {
 }
 
 /** 配对过的一个控制端（`key`：它在端到端握手里的公钥；`since`：配对的时间，Unix 毫秒） */
-data class PairedDevice(val key: String, val name: String, val since: Long)
+data class PairedDevice(
+    val key: String,
+    val name: String,
+    val since: Long,
+    val note: String = "",
+    val lastConnected: Long = 0L,
+    val starred: Boolean = false,
+)
 
 /**
- * 本机作为被控端的配对状态：配对码、有人多次输错之后暂停了没有、配对过的控制端。
+ * 本机作为被控端的配对状态：配对码、有人多次输错之后暂停了没有、配对过的控制端、临时码刷新策略。
  * JSON 的格式和 Rust 的 `airhand_link::host::PairingState` 一样：规则都在 Rust 那边，这里只保存和显示
  */
-data class Pairing(val code: String, val locked: Boolean, val paired: List<PairedDevice>) {
+data class Pairing(
+    val code: String,
+    val locked: Boolean,
+    val paired: List<PairedDevice>,
+    val codeCreatedAt: Long = 0L,
+    val refreshPolicy: RefreshPolicy = RefreshPolicy.AFTER_SESSION,
+) {
     fun toJson(): JSONObject = JSONObject()
         .put("code", code)
+        .put("codeCreatedAt", codeCreatedAt)
+        .put("refreshPolicy", refreshPolicy.wire)
         .put("locked", locked)
-        .put("paired", JSONArray(paired.map { JSONObject().put("key", it.key).put("name", it.name).put("since", it.since) }))
+        .put(
+            "paired",
+            JSONArray(
+                paired.map {
+                    JSONObject()
+                        .put("key", it.key)
+                        .put("name", it.name)
+                        .put("since", it.since)
+                        .put("note", it.note)
+                        .put("lastConnected", it.lastConnected)
+                        .put("starred", it.starred)
+                },
+            ),
+        )
 
     companion object {
         fun parse(o: JSONObject): Pairing {
@@ -444,8 +485,19 @@ data class Pairing(val code: String, val locked: Boolean, val paired: List<Paire
                 code = o.optString("code"),
                 locked = o.optBoolean("locked"),
                 paired = (0 until list.length()).mapNotNull { i ->
-                    list.optJSONObject(i)?.let { PairedDevice(it.optString("key"), it.optString("name"), it.optLong("since")) }
+                    list.optJSONObject(i)?.let {
+                        PairedDevice(
+                            key = it.optString("key"),
+                            name = it.optString("name"),
+                            since = it.optLong("since"),
+                            note = it.optString("note"),
+                            lastConnected = it.optLong("lastConnected"),
+                            starred = it.optBoolean("starred"),
+                        )
+                    }
                 },
+                codeCreatedAt = o.optLong("codeCreatedAt"),
+                refreshPolicy = RefreshPolicy.fromWire(o.optStringOrNull("refreshPolicy")),
             )
         }
     }
@@ -474,5 +526,18 @@ class PairingStore(context: Context) {
     @Synchronized
     fun forget() {
         value?.let { save(it.copy(paired = emptyList())) }
+    }
+
+    /** 单设备撤销 */
+    @Synchronized
+    fun revoke(key: String) {
+        val target = key.trim().lowercase()
+        value?.let { save(it.copy(paired = it.paired.filterNot { d -> d.key.lowercase() == target })) }
+    }
+
+    /** 更新临时配对码刷新策略 */
+    @Synchronized
+    fun setRefreshPolicy(policy: RefreshPolicy) {
+        value?.let { save(it.copy(refreshPolicy = policy)) }
     }
 }

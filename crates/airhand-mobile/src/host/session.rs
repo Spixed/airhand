@@ -13,7 +13,7 @@ use airhand_link::host::{
     Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
 };
 use airhand_proto::SessionLane;
-use airhand_proto::session::{HostHello, HostMsg, InputEvent, Notice};
+use airhand_proto::session::{ByeReason, HostHello, HostMsg, InputEvent, Notice, SessionPermissions};
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use serde_json::json;
@@ -34,7 +34,13 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
         audio::QUEUE,
         move |admitted, senders| {
             // 控制端确认了握手才在列表里显示它、提醒本机用户（Platform::confirmed）
-            let mut phone = Phone::new(sh, id, senders);
+            let mut phone = Phone::new(
+                sh,
+                id,
+                senders,
+                admitted.permissions,
+                crate::hex(&admitted.key),
+            );
             phone.publish = Some((ip, admitted.clone()));
             phone
         },
@@ -49,18 +55,34 @@ pub(crate) struct Phone {
     out: Outbox,
     video: mpsc::Sender<Bytes>,
     audio: mpsc::Sender<Bytes>,
+    /// 当前会话生效的权限（用于强制拦截 watch 模式下的输入与剪贴板请求）
+    permissions: SessionPermissions,
     /// 发给所有会话的消息：会话开始时订阅（Hello 里带着那时的状态，之后的变化从这里来）
     broadcasts: Option<broadcast::Receiver<Encoded>>,
+    /// 单设备撤销踢出信号
+    kick_rx: mpsc::UnboundedReceiver<()>,
     /// 控制端确认了握手时在列表里显示的（[`Platform::confirmed`]）
     publish: Option<(std::net::IpAddr, Admitted)>,
 }
 
 impl Phone {
-    pub(crate) fn new(shared: Arc<Shared>, id: u64, senders: Senders) -> Self {
+    pub(crate) fn new(
+        shared: Arc<Shared>,
+        id: u64,
+        senders: Senders,
+        permissions: SessionPermissions,
+        key_hex: String,
+    ) -> Self {
         // 剪贴板里的文件（控制端也支持时）：手机分享给 Airhand 的文件公告给这个会话的控制端（见 crate::files）
         if let Some(f) = &senders.files {
             shared.files.lock().unwrap().insert(id, f.clone());
         }
+        let (kick_tx, kick_rx) = mpsc::unbounded_channel();
+        shared
+            .session_kicks
+            .lock()
+            .unwrap()
+            .insert(id, (key_hex, kick_tx));
         Self {
             shared,
             id,
@@ -72,7 +94,9 @@ impl Phone {
                 .next()
                 .expect("at least one video stream"),
             audio: senders.audio,
+            permissions,
             broadcasts: None,
+            kick_rx,
             publish: None,
         }
     }
@@ -81,11 +105,14 @@ impl Phone {
 /// 会话随时可能在某个 await 处被取消（断网、更换控制码、停止共享）：清理工作放在 Drop 里
 impl Drop for Phone {
     fn drop(&mut self) {
+        self.shared.session_kicks.lock().unwrap().remove(&self.id);
         self.shared.files.lock().unwrap().remove(&self.id);
         self.shared.video.remove(self.id);
         self.shared.audio.unsubscribe(self.id);
-        self.shared
-            .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+        if self.permissions.control {
+            self.shared
+                .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+        }
     }
 }
 
@@ -121,8 +148,13 @@ impl Acks for VideoAcks {
     }
 }
 
+pub(crate) enum PhoneEvent {
+    Broadcast(Result<Encoded, broadcast::error::RecvError>),
+    Revoked,
+}
+
 impl Platform for Phone {
-    type Event = Result<Encoded, broadcast::error::RecvError>;
+    type Event = PhoneEvent;
 
     fn acks(&self) -> Arc<dyn Acks> {
         Arc::new(VideoAcks {
@@ -175,6 +207,8 @@ impl Platform for Phone {
                 })))?;
             }
         }
+        self.out
+            .send(&HostMsg::GrantPermissions(self.permissions))?;
         sh.video
             .subscribe(self.id, self.video.clone(), start.settings);
         if start.audio {
@@ -187,18 +221,30 @@ impl Platform for Phone {
     async fn request(&mut self, req: Request) -> Result<()> {
         let sh = &self.shared;
         match req {
-            // 晚到太久的输入已经换成了"释放所有按键"
-            Request::Input(events) => sh.event(json!({ "type": "input", "events": events })),
+            // 晚到太久的输入已经换成了"释放所有按键"；仅当拥有 control 权限时才转发给 Kotlin InputService
+            Request::Input(events) => {
+                if self.permissions.control {
+                    sh.event(json!({ "type": "input", "events": events }));
+                }
+            }
             Request::Settings(s) => sh.video.set_settings(self.id, s),
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),
             // 手机只有一块屏幕、一路画面
             Request::Keyframe(Some(_)) | Request::View(_) => {}
-            Request::Clipboard(text) => sh.event(json!({ "type": "clipboard", "text": text })),
+            Request::Clipboard(text) => {
+                if self.permissions.clipboard {
+                    sh.event(json!({ "type": "clipboard", "text": text }));
+                }
+            }
             // 控制端复制了文件：交给 Kotlin 放进手机的剪贴板（content URI，别的应用读的时候才取，见 crate::files）
             Request::ClipboardFiles(offer) => {
-                let key = crate::files::register(offer.clone());
-                sh.events.push(crate::files::event(key, &offer));
+                if self.permissions.clipboard && self.permissions.files {
+                    let key = crate::files::register(offer.clone());
+                    sh.events.push(crate::files::event(key, &offer));
+                } else {
+                    offer.ready();
+                }
             }
             Request::Audio(true) => {
                 sh.audio
@@ -215,15 +261,24 @@ impl Platform for Phone {
     }
 
     async fn next_event(&mut self) -> Self::Event {
-        match &mut self.broadcasts {
-            Some(rx) => rx.recv().await,
-            None => std::future::pending().await,
+        tokio::select! {
+            ev = async {
+                match &mut self.broadcasts {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => PhoneEvent::Broadcast(ev),
+            Some(()) = self.kick_rx.recv() => PhoneEvent::Revoked,
         }
     }
 
     async fn event(&mut self, event: Self::Event) -> Result<()> {
         match event {
-            Ok(msg) => {
+            PhoneEvent::Revoked => {
+                let _ = self.out.send(&HostMsg::Bye(ByeReason::Revoked));
+                bail!("paired device revoked");
+            }
+            PhoneEvent::Broadcast(Ok(msg)) => {
                 let lane = msg.lane();
                 match self.out.send_encoded(msg) {
                     Ok(()) => {}
@@ -234,11 +289,13 @@ impl Platform for Phone {
                     Err(e) => return Err(e.into()),
                 }
             }
-            Err(broadcast::error::RecvError::Lagged(n)) => {
+            PhoneEvent::Broadcast(Err(broadcast::error::RecvError::Lagged(n))) => {
                 warn!(session_id = self.id, n, "missed broadcast messages");
             }
             // 发送端在 Shared 里，会话拿着 Shared：不会发生
-            Err(broadcast::error::RecvError::Closed) => bail!("the broadcast channel closed"),
+            PhoneEvent::Broadcast(Err(broadcast::error::RecvError::Closed)) => {
+                bail!("the broadcast channel closed")
+            }
         }
         Ok(())
     }
@@ -282,6 +339,8 @@ mod tests {
                     audio: audio_tx,
                     files: None,
                 },
+                SessionPermissions::standard_control(),
+                "00".repeat(32),
             );
             phone
                 .start(Start {
@@ -292,8 +351,8 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            // 一帧占在途字节上限的 2/5：发了两帧之后就放不下了
-            let big = vec![0; airhand_link::flow::FlowState::default().window_bytes() * 2 / 5];
+            // 一帧占在途字节上限的 9/20：发了两帧之后就放不下了
+            let big = vec![0; airhand_link::flow::FlowState::default().window_bytes() * 9 / 20];
             for i in 0..3 {
                 sh.video.push(
                     &big,
@@ -349,6 +408,8 @@ mod tests {
                 audio: audio_tx,
                 files: None,
             },
+            SessionPermissions::standard_control(),
+            "00".repeat(32),
         );
         phone.publish = Some((
             "10.0.0.2".parse().unwrap(),
@@ -377,10 +438,63 @@ mod tests {
         let got = lists(&host);
         assert_eq!(
             got[0]["list"],
-            json!([{ "id": "9", "key": "00".repeat(32), "name": "PC", "ip": "10.0.0.2", "safety": "482-913", "justPaired": true }])
+            json!([{ "id": "9", "key": "00".repeat(32), "name": "PC", "ip": "10.0.0.2", "safety": "482-913", "justPaired": true, "mode": "control" }])
         );
         // 只发布一次
         phone.confirmed();
         assert!(lists(&host).is_empty());
+    }
+
+    #[tokio::test]
+    async fn watch_only_blocks_input_and_clipboard() {
+        let cfg: HostConfig = serde_json::from_value(json!({
+            "server": "127.0.0.1:1", "fingerprint": "", "name": "test", "os": "test",
+            "version": "test", "reclaim": null, "displays": [], "codecs": ["h264"],
+            "input": true
+        }))
+        .unwrap();
+        let host = Host::start(cfg).unwrap();
+        // 清空初始 pairing 事件
+        while host.poll_event(Duration::ZERO).is_some() {}
+
+        let (video_tx, _video_rx) = mpsc::channel(video::QUEUE);
+        let (audio_tx, _audio_rx) = mpsc::channel(audio::QUEUE);
+        let (out, _control, _bulk) = queue::channel();
+        let mut phone = Phone::new(
+            host.shared.clone(),
+            11,
+            Senders {
+                out,
+                video: vec![video_tx],
+                audio: audio_tx,
+                files: None,
+            },
+            SessionPermissions::watch_only(),
+            "11".repeat(32),
+        );
+
+        phone
+            .request(Request::Input(vec![InputEvent::Key {
+                code: "KeyA".into(),
+                down: true,
+            }]))
+            .await
+            .unwrap();
+        phone
+            .request(Request::Clipboard("secret".into()))
+            .await
+            .unwrap();
+        drop(phone);
+
+        let events: Vec<serde_json::Value> =
+            std::iter::from_fn(|| host.poll_event(Duration::ZERO))
+                .map(|e| serde_json::from_str::<serde_json::Value>(&e).unwrap())
+                .collect();
+        assert!(
+            !events
+                .iter()
+                .any(|v| v["type"] == "input" || v["type"] == "clipboard"),
+            "watch_only must not forward input or clipboard events: {events:?}"
+        );
     }
 }

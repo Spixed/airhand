@@ -157,12 +157,21 @@ class ProtocolTest {
         val pending = ArrayList<Any>()
         for (e in listOf(
             Input.move(0.1f, 0.1f), Input.move(0.2f, 0.3f),
-            Input.delta(1, 2), Input.delta(3, -1), Input.button(Input.RIGHT, false), Input.delta(1, 1),
+            Input.delta(1, 2), Input.delta(3, -1),
+            Input.wheel(0, 60), Input.wheel(-15, 45),
+            Input.button(Input.RIGHT, false),
+            Input.delta(1, 1), Input.wheel(0, -30),
         )) {
             Input.append(pending, e)
         }
         assertSame(
-            JSONArray().put(Input.move(0.2f, 0.3f)).put(Input.delta(4, 1)).put(Input.button(Input.RIGHT, false)).put(Input.delta(1, 1)),
+            JSONArray()
+                .put(Input.move(0.2f, 0.3f))
+                .put(Input.delta(4, 1))
+                .put(Input.wheel(-15, 105))
+                .put(Input.button(Input.RIGHT, false))
+                .put(Input.delta(1, 1))
+                .put(Input.wheel(0, -30)),
             JSONArray(pending),
         )
     }
@@ -177,5 +186,13 @@ class ProtocolTest {
         assertEquals(JSONObject.NULL, Resume.toJson(null))
         assertEquals(JSONObject.NULL, Resume.toJson("12"))
         assertNull(Resume.fromJson(JSONArray().put(1)))
+    }
+
+    @Test
+    fun requestControlUpgradeCommand() {
+        assertSame(
+            JSONObject().put("cmd", "requestControlUpgrade").put("sid", 3),
+            Commands.requestControlUpgrade(3),
+        )
     }
 }

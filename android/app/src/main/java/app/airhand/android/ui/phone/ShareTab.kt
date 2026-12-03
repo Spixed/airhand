@@ -17,6 +17,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,6 +46,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,7 +80,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.core.Code
+import app.airhand.android.core.Invite
+import app.airhand.android.core.Pairing
+import app.airhand.android.core.RefreshPolicy
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.PairedDevice
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
@@ -107,6 +114,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     var confirmNewCode by remember { mutableStateOf(false) }
     var confirmKick by remember { mutableStateOf(false) }
     var confirmForget by remember { mutableStateOf(false) }
+    var revokeTarget by remember { mutableStateOf<PairedDevice?>(null) }
     val pairing by app.pairing.flow.collectAsState()
     var showA11yGuide by remember { mutableStateOf(false) }
     val perms = rememberPermissions()
@@ -195,13 +203,8 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 },
                 onShare = {
                     st.code?.let { c ->
-                        // 配对码也一起发：对方第一次连接时要用（之后只要控制码）
                         val p = pairing?.takeIf { !it.locked }?.code
-                        val text = if (p != null) {
-                            ctx.getString(R.string.share_codes_message, Code.format(c), Code.format(p))
-                        } else {
-                            ctx.getString(R.string.share_code_message, Code.format(c))
-                        }
+                        val text = Invite.formatShare(Code.format(c), p)
                         ctx.startActivity(
                             Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null),
                         )
@@ -212,12 +215,15 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             PairingCard(
                 code = pairing?.code,
                 locked = pairing?.locked == true,
-                paired = pairing?.paired?.size ?: 0,
+                refreshPolicy = pairing?.refreshPolicy ?: RefreshPolicy.AFTER_SESSION,
+                paired = pairing?.paired ?: emptyList(),
                 onCopy = {
-                    pairing?.code?.let { app.clipboard.write(Code.format(it)) }
+                    pairing?.code?.let { app.clipboard.write(Pairing.formatDisplay(it)) }
                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
                 },
                 onNewCode = { HostService.newPairingCode() },
+                onRefreshPolicyChange = { policy -> app.setRefreshPolicy(policy) },
+                onRevokeDevice = { d -> revokeTarget = d },
                 onForget = { confirmForget = true },
             )
 
@@ -379,6 +385,20 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             },
         )
     }
+    revokeTarget?.let { dev ->
+        val label = dev.note.ifBlank { dev.name.ifBlank { dev.key.take(8) } }
+        ConfirmDialog(
+            title = stringResource(R.string.share_revoke_device_title),
+            text = stringResource(R.string.share_revoke_device_text, label),
+            confirm = stringResource(R.string.share_revoke_device),
+            destructive = true,
+            onDismiss = { revokeTarget = null },
+            onConfirm = {
+                revokeTarget = null
+                app.revokePaired(dev.key)
+            },
+        )
+    }
     if (showA11yGuide) {
         AccessibilityGuide(onDismiss = { showA11yGuide = false })
     }
@@ -388,15 +408,20 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
  * 配对码：第一次连接本机的设备除了控制码还要输入它（配对之后记住那台设备，以后只要控制码）。
  * 有人多次输错时配对暂停，换一个配对码才恢复（规则在 Rust 的 airhand_link::host::pairing）
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairingCard(
     code: String?,
     locked: Boolean,
-    paired: Int,
+    refreshPolicy: RefreshPolicy,
+    paired: List<PairedDevice>,
     onCopy: () -> Unit,
     onNewCode: () -> Unit,
+    onRefreshPolicyChange: (RefreshPolicy) -> Unit,
+    onRevokeDevice: (PairedDevice) -> Unit,
     onForget: () -> Unit,
 ) {
+    val ctx = LocalContext.current
     Card(
         Modifier
             .fillMaxWidth()
@@ -404,12 +429,12 @@ private fun PairingCard(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
-        Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp)) {
+        Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.share_pairing), style = MaterialTheme.typography.labelLarge)
                     Text(
-                        code?.let { Code.format(it) } ?: "––– –––",
+                        code?.let { Pairing.formatDisplay(it) } ?: "–––– ––––",
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (locked || code == null) 0.45f else 1f),
                     )
@@ -428,14 +453,60 @@ private fun PairingCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            Text(stringResource(R.string.share_refresh_policy), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RefreshPolicy.entries.forEach { policy ->
+                    val labelId = when (policy) {
+                        RefreshPolicy.AFTER_SESSION -> R.string.refresh_after_session
+                        RefreshPolicy.HOURLY -> R.string.refresh_hourly
+                        RefreshPolicy.DAILY -> R.string.refresh_daily
+                    }
+                    FilterChip(
+                        selected = refreshPolicy == policy,
+                        onClick = { onRefreshPolicyChange(policy) },
+                        label = { Text(stringResource(labelId)) },
+                    )
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onNewCode, enabled = code != null) {
                     Text(stringResource(R.string.share_pairing_new))
                 }
                 Spacer(Modifier.weight(1f))
-                if (paired > 0) {
+                if (paired.isNotEmpty()) {
                     TextButton(onClick = onForget) {
-                        Text(pluralStringResource(R.plurals.share_forget_paired, paired, paired), color = MaterialTheme.colorScheme.error)
+                        Text(pluralStringResource(R.plurals.share_forget_paired, paired.size, paired.size), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+            if (paired.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                Text(
+                    stringResource(R.string.share_paired_devices),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                )
+                paired.forEach { dev ->
+                    val title = dev.note.ifBlank { dev.name.ifBlank { stringResource(R.string.unknown_device) } }
+                    val time = if (dev.lastConnected > 0) Messages.ago(ctx, dev.lastConnected) else Messages.ago(ctx, dev.since)
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(title, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                listOf(dev.key.take(8), time).filter { it.isNotBlank() }.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = { onRevokeDevice(dev) }) {
+                            Text(stringResource(R.string.share_revoke_device), color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }

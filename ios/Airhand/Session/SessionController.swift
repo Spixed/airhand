@@ -163,7 +163,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var overlayHost: UIHostingController<SessionOverlay>!
     private var bannerHost: UIHostingController<SessionBanner>!
     private var navHost: UIHostingController<NavKeysBar>?
-    private var accessory: UIHostingController<KeyBar>!
+    private var panelHost: UIHostingController<KeyboardBottomPanel>!
+    private var recorderHost: UIHostingController<ShortcutRecorderView>?
 
     private var zoom: CGFloat = 1
     private var offset: CGPoint = .zero
@@ -238,13 +239,35 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyField.onEnter = { [weak self] in self?.keyboard.press("Enter") }
         keyField.onComposing = { [weak self] s in self?.keyboard.composing = s }
         keyField.onPresses = { [weak self] p, down in self?.hardwareKeys(p, down) ?? false }
-        accessory = UIHostingController(rootView: KeyBar(app: app, state: keyboard, os: session.os, hide: { [weak self] in self?.setKeyboard(false) }))
-        accessory.view.backgroundColor = .clear
-        accessory.sizingOptions = [.intrinsicContentSize]
-        accessory.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 54)
-        accessory.view.autoresizingMask = [.flexibleWidth]
-        keyField.inputAccessoryView = accessory.view
         view.addSubview(keyField)
+
+        panelHost = UIHostingController(rootView: KeyboardBottomPanel(
+            app: app,
+            session: session,
+            ui: ui,
+            keyboard: keyboard,
+            onSelectMode: { [weak self] next in self?.setKeyboardMode(next) },
+            onEnterEdit: { [weak self] in
+                guard let self else { return }
+                self.ui.draftShortcuts = self.app.settings.shortcuts
+                self.ui.editingShortcuts = true
+                self.view.setNeedsLayout()
+            },
+            onDoneEdit: { [weak self] in
+                guard let self else { return }
+                self.app.settings.shortcuts = self.ui.draftShortcuts
+                self.ui.editingShortcuts = false
+                self.view.setNeedsLayout()
+            },
+            onOpenAddShortcut: { [weak self] in self?.setAddingShortcut(true) },
+            onClose: { [weak self] in self?.setKeyboardMode(.closed) },
+        ))
+        panelHost.view.backgroundColor = .clear
+        panelHost.sizingOptions = [.intrinsicContentSize]
+        panelHost.view.isHidden = true
+        addChild(panelHost)
+        view.addSubview(panelHost.view)
+        panelHost.didMove(toParent: self)
 
         menuButton.onTap = { [weak self] in self?.openMenu() }
         view.addSubview(menuButton)
@@ -366,7 +389,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.videoSize
         _ = session.mouseLock
         _ = session.hello
+        _ = session.hostControlAllowed
         _ = app.settings.navKeys
+        if !session.canControl, ui.keyboardMode != .closed {
+            setKeyboardMode(.closed)
+        }
         updateMode()
         updateOrientation()
         updateNavBar()
@@ -394,25 +421,62 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let b = view.bounds
+        let landscape = b.width > b.height
+        if ui.isLandscape != landscape {
+            DispatchQueue.main.async { [weak self] in self?.ui.isLandscape = landscape }
+        }
         overlayHost.view.frame = b
+        recorderHost?.view.frame = b
+        if ui.keyboardMode == .closed {
+            panelHost.view.isHidden = true
+        } else {
+            panelHost.view.isHidden = false
+            let bottomOffset = ui.keyboardMode == .ime ? keyboardHeight : 0
+            let fit = panelHost.view.sizeThatFits(CGSize(width: b.width, height: b.height))
+            let panelH = max(fit.height, landscape ? 36 : 42)
+            panelHost.view.frame = CGRect(x: 0, y: b.height - bottomOffset - panelH, width: b.width, height: panelH)
+        }
         game.frame = availableRect()
         game.setNeedsLayout()
-        menuButton.layoutIn(b.inset(by: view.safeAreaInsets))
+        var safeMenu = view.safeAreaInsets
+        safeMenu.bottom = max(safeMenu.bottom, currentBottomInset())
+        menuButton.layoutIn(b.inset(by: safeMenu))
         let bannerSize = bannerHost.view.intrinsicContentSize
         let w = min(b.width - 32, max(bannerSize.width, 10))
         bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: view.safeAreaInsets.top + 8, width: w, height: max(bannerSize.height, 0))
         if let nav = navHost {
+            let hideNav = ui.keyboardMode != .closed || ui.addingShortcut
+            nav.view.isHidden = hideNav
             let h: CGFloat = 52 + view.safeAreaInsets.bottom
             nav.view.frame = CGRect(x: 0, y: b.height - h - keyboardHeight, width: b.width, height: h)
         }
         layoutVideo()
     }
 
-    /// 画面能用的区域：去掉键盘和导航键
+    private func currentBottomInset() -> CGFloat {
+        let landscape = view.bounds.width > view.bounds.height
+        let barH: CGFloat = landscape ? 36 : 42
+        let contentH: CGFloat = landscape ? 184 : 264
+        switch ui.keyboardMode {
+        case .closed:
+            if let nav = navHost, !nav.view.isHidden {
+                return 52 + (keyboardHeight > 0 ? 0 : view.safeAreaInsets.bottom) + keyboardHeight
+            }
+            return keyboardHeight
+        case .ime:
+            if keyboardHeight > 0 {
+                return keyboardHeight + barH
+            }
+            return barH + 34 + view.safeAreaInsets.bottom
+        case .shortcuts, .pcKeyboard:
+            return barH + contentH + view.safeAreaInsets.bottom
+        }
+    }
+
+    /// 画面能用的区域：去掉底部键盘面板和导航键
     private func availableRect() -> CGRect {
         var r = view.bounds
-        r.size.height -= keyboardHeight
-        if let nav = navHost, !nav.view.isHidden { r.size.height -= 52 + (keyboardHeight > 0 ? 0 : view.safeAreaInsets.bottom) }
+        r.size.height -= currentBottomInset()
         return r
     }
 
@@ -516,8 +580,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             view.addSubview(h.view)
             h.didMove(toParent: self)
             navHost = h
+            view.bringSubviewToFront(panelHost.view)
             view.bringSubviewToFront(menuButton)
+            view.bringSubviewToFront(bannerHost.view)
             view.bringSubviewToFront(overlayHost.view)
+            if let r = recorderHost { view.bringSubviewToFront(r.view) }
         } else if !show, let h = navHost {
             h.willMove(toParent: nil)
             h.view.removeFromSuperview()
@@ -659,12 +726,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     func contentSize() -> CGSize { contentRect.size }
 
     func move(_ nx: CGFloat, _ ny: CGFloat) {
+        guard session.canControl else { return }
         session.input([Input.move(Double(nx), Double(ny))], now: false)
         if hoverPoint == nil { updateCursorLayer() }
     }
 
     /// 相对移动：画面宽 / 高的比例 → 对方显示器的像素
     func delta(_ nx: CGFloat, _ ny: CGFloat) {
+        guard session.canControl else { return }
         let d = session.displays.first { $0.index == session.currentDisplay }
         let w = CGFloat(d?.width ?? Int(session.videoSize?.width ?? 1920))
         let h = CGFloat(d?.height ?? Int(session.videoSize?.height ?? 1080))
@@ -672,6 +741,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func sendDelta(_ dx: CGFloat, _ dy: CGFloat) {
+        guard session.canControl else { return }
         deltaRemainder.x += dx
         deltaRemainder.y += dy
         let ix = Int(deltaRemainder.x.rounded(.towardZero)), iy = Int(deltaRemainder.y.rounded(.towardZero))
@@ -683,15 +753,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 游戏按键上的拖动（点）→ 转视角
     private func look(_ dx: CGFloat, _ dy: CGFloat) {
-        guard relative else { return }
+        guard session.canControl, relative else { return }
         let size = contentRect.size
         guard size.width > 0, size.height > 0 else { return }
         let g = gestures.lookGain ?? 1
         delta(dx / size.width * g, dy / size.height * g)
     }
 
-    func button(_ b: String, _ down: Bool) { session.input([Input.button(b, down)]) }
-    func wheel(_ dx: Int, _ dy: Int) { session.input([Input.wheel(dx, dy)]) }
+    func button(_ b: String, _ down: Bool) {
+        guard session.canControl else { return }
+        session.input([Input.button(b, down)])
+    }
+    func wheel(_ dx: Int, _ dy: Int) {
+        guard session.canControl else { return }
+        session.input([Input.wheel(dx, dy)], now: false)
+    }
 
     func zoom(_ factor: CGFloat, _ focus: CGPoint) {
         let old = zoom
@@ -739,9 +815,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         zoomChanged()
     }
 
-    func haptic() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+    func haptic() {
+        guard session.canControl else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
 
     func ripple(_ p: CGPoint) {
+        guard session.canControl else { return }
         let l = CAShapeLayer()
         l.path = UIBezierPath(ovalIn: CGRect(x: -22, y: -22, width: 44, height: 44)).cgPath
         l.position = p
@@ -767,25 +847,79 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         CATransaction.commit()
     }
 
-    func toggleKeyboard() { setKeyboard(!keyField.isFirstResponder) }
+    func toggleKeyboard() {
+        guard session.canControl else { return }
+        setKeyboard(ui.keyboardMode == .closed)
+    }
 
     func touch(_ id: Int, _ phase: String, _ nx: CGFloat, _ ny: CGFloat) {
+        guard session.canControl else { return }
         session.input([Input.touch(id, phase, Double(nx), Double(ny))], now: phase != "move")
     }
 
     // ───────────────────────────── 键盘 ─────────────────────────────
 
     func setKeyboard(_ on: Bool) {
-        if on {
+        setKeyboardMode(on ? .ime : .closed)
+    }
+
+    func setKeyboardMode(_ mode: KeyboardPanelMode) {
+        guard session.canControl || mode == .closed else { return }
+        if mode != .shortcuts { ui.editingShortcuts = false }
+        if mode == .closed { ui.addingShortcut = false; setAddingShortcut(false) }
+        ui.keyboardMode = mode
+        switch mode {
+        case .ime:
             game.releaseAll()
             keyField.becomeFirstResponder()
-        } else {
+        case .shortcuts, .pcKeyboard:
+            game.releaseAll()
+            keyField.resignFirstResponder()
+            becomeFirstResponder()
+        case .closed:
             keyField.resignFirstResponder()
             becomeFirstResponder()
         }
+        game.isHidden = mode != .closed || ui.addingShortcut || keyboardHeight > 0
+        view.setNeedsLayout()
+    }
+
+    private func setAddingShortcut(_ on: Bool) {
+        ui.addingShortcut = on
+        if on {
+            keyField.resignFirstResponder()
+            if recorderHost == nil {
+                let h = UIHostingController(rootView: ShortcutRecorderView(
+                    os: session.os,
+                    onCancel: { [weak self] in self?.setAddingShortcut(false) },
+                    onSave: { [weak self] item in
+                        guard let self else { return }
+                        self.ui.draftShortcuts.append(item)
+                        self.setAddingShortcut(false)
+                    },
+                ))
+                h.view.backgroundColor = UIColor(Theme.bg)
+                h.overrideUserInterfaceStyle = .dark
+                addChild(h)
+                h.view.frame = view.bounds
+                h.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                view.addSubview(h.view)
+                h.didMove(toParent: self)
+                recorderHost = h
+            }
+        } else if let h = recorderHost {
+            h.willMove(toParent: nil)
+            h.view.removeFromSuperview()
+            h.removeFromParent()
+            recorderHost = nil
+            becomeFirstResponder()
+        }
+        game.isHidden = ui.keyboardMode != .closed || on || keyboardHeight > 0
+        view.setNeedsLayout()
     }
 
     @objc private func keyboardFrame(_ n: Notification) {
+        if ui.addingShortcut { return }
         var h: CGFloat = 0
         if n.name != UIResponder.keyboardWillHideNotification, let f = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
             let local = view.convert(f, from: nil)
@@ -793,8 +927,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
         if h == keyboardHeight { return }
         keyboardHeight = h
-        // 打字的时候游戏按键收起来（画面缩到键盘上面了，按钮挤在一起也按不准）
-        game.isHidden = h > 0
+        ui.imeKeyboardHeight = h
+        // 打字或开面板时游戏按键收起来
+        game.isHidden = h > 0 || ui.keyboardMode != .closed || ui.addingShortcut
         UIView.animate(withDuration: 0.25) {
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
@@ -815,7 +950,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 外接键盘：按物理键发（游戏要按下 / 松开）；长按 Esc 放开锁定的鼠标
     private func hardwareKeys(_ presses: Set<UIPress>, _ down: Bool) -> Bool {
-        guard session.phase == .live, !session.viewOnly else { return false }
+        guard session.phase == .live, session.canControl else { return false }
         var handled = false
         for p in presses {
             guard let key = p.key, let code = KeyMap.code(hid: key.keyCode.rawValue) else { continue }
@@ -883,7 +1018,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         ]
         for (b, name) in buttons {
             b?.pressedChangedHandler = { [weak self] _, _, down in
-                guard let self, self.session.phase == .live, !self.session.viewOnly else { return }
+                guard let self, self.session.phase == .live, self.session.canControl else { return }
                 if down { self.lockSuspended = false; self.setNeedsUpdateOfPrefersPointerLocked() }
                 if !self.relative, let p = self.hoverPoint, let r = self.toRemote(p) { self.session.input([Input.move(r.x, r.y)]) }
                 self.session.input([Input.button(name, down)])
@@ -898,7 +1033,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         hoverPoint = p
         if !relative, let r = toRemote(p) { session.input([Input.move(r.x, r.y)], now: phase != .moved) }
         updateCursorLayer()
-        guard mice.isEmpty, !session.viewOnly else { return }
+        guard mice.isEmpty, session.canControl else { return }
         switch phase {
         case .began:
             let b = (e?.buttonMask.contains(.secondary) ?? false) ? "right" : "left"
@@ -916,7 +1051,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         case .began, .changed:
             let p = g.location(in: view)
             hoverPoint = p
-            if session.phase == .live, !relative, !session.viewOnly, let r = toRemote(p) {
+            if session.phase == .live, !relative, session.canControl, let r = toRemote(p) {
                 session.input([Input.move(r.x, r.y)], now: false)
             }
         default:
@@ -926,7 +1061,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     @objc private func scroll(_ g: UIPanGestureRecognizer) {
-        guard session.phase == .live, !session.viewOnly else { return }
+        guard session.phase == .live, session.canControl else { return }
         let t = g.translation(in: view)
         g.setTranslation(.zero, in: view)
         let dx = Int(-t.x * Gestures.wheelPerPx), dy = Int(t.y * Gestures.wheelPerPx)
@@ -1039,6 +1174,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 }
 
+/// 底部 3-Tab 键盘面板模式
+enum KeyboardPanelMode: Equatable {
+    case closed, ime, shortcuts, pcKeyboard
+}
+
 /// 远程画面上界面层的状态（SwiftUI 部分观察）
 @Observable
 final class SessionUIState {
@@ -1046,6 +1186,12 @@ final class SessionUIState {
     /// 菜单里选的操作方式（电脑）：trackpad / touch；nil = 按设置
     var mode: String?
     var effectiveMode = "trackpad"
+    var keyboardMode: KeyboardPanelMode = .closed
+    var editingShortcuts = false
+    var draftShortcuts: [ShortcutItem] = []
+    var addingShortcut = false
+    var isLandscape = false
+    var imeKeyboardHeight: CGFloat = 0
 }
 
 final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {

@@ -99,6 +99,51 @@ const KEEP_CHECK: Duration = if cfg!(test) {
     Duration::from_secs(3)
 };
 
+/// 被控端硬件编码器 GPU 偏好（Windows 双显卡环境尤为有用；其他平台保留字段兼容）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EncoderGpuPreference {
+    #[default]
+    Auto,
+    Integrated,
+    Discrete,
+}
+
+impl EncoderGpuPreference {
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "integrated" => Some(Self::Integrated),
+            "discrete" => Some(Self::Discrete),
+            _ => None,
+        }
+    }
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Integrated => "integrated",
+            Self::Discrete => "discrete",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Integrated,
+            2 => Self::Discrete,
+            _ => Self::Auto,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Integrated => 1,
+            Self::Discrete => 2,
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -141,6 +186,8 @@ pub struct Settings {
     pub lock_on_circuit_break: bool,
     /// 启动时是否静默最小化到系统托盘（默认 true；关闭后启动直接打开控制台窗口）
     pub start_minimized: bool,
+    /// 被控端编码器 GPU 偏好（默认 auto；仅 Windows 硬件编码选择生效）
+    pub encoder_gpu: EncoderGpuPreference,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -164,6 +211,7 @@ impl Default for Settings {
             clipboard_sync: true,
             lock_on_circuit_break: true,
             start_minimized: true,
+            encoder_gpu: EncoderGpuPreference::Auto,
             saved_code: None,
         }
     }
@@ -300,6 +348,12 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("start_minimized").and_then(|v| v.as_bool()) {
         s.start_minimized = v;
+    }
+    if let Some(v) = doc.get("encoder_gpu").and_then(|v| v.as_str()) {
+        match EncoderGpuPreference::from_code(v) {
+            Some(pref) => s.encoder_gpu = pref,
+            None => warn!("config.toml: unknown encoder_gpu {v:?}, using auto"),
+        }
     }
     if let Some(t) = doc.get("host").and_then(|v| v.as_table_like()) {
         if let Some(v) = t.get("allow_remote_assist").and_then(|v| v.as_bool()) {
@@ -800,6 +854,13 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(on) = old.get("start_minimized").and_then(Item::as_bool) {
         put_start_minimized(&mut doc, on);
+    }
+    if let Some(pref) = old
+        .get("encoder_gpu")
+        .and_then(Item::as_str)
+        .and_then(EncoderGpuPreference::from_code)
+    {
+        put_encoder_gpu(&mut doc, pref);
     }
     if let (Some(from), Some(to)) = (
         old.get("code").and_then(Item::as_table_like),
@@ -1675,6 +1736,48 @@ fn start_minimized_note() -> String {
     tr!(
         "# 启动时静默最小化到系统托盘（默认 true）；设为 false 后手动打开 Airhand 将直接显示主控制台窗口\n",
         "# Start minimized to system tray (default true); set to false to open the main console window on launch\n"
+    )
+}
+
+static ENCODER_GPU_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicU8> =
+    std::sync::OnceLock::new();
+
+fn encoder_gpu_cell() -> &'static std::sync::atomic::AtomicU8 {
+    ENCODER_GPU_RUNTIME
+        .get_or_init(|| std::sync::atomic::AtomicU8::new(settings().encoder_gpu.to_u8()))
+}
+
+/// 当前生效的被控端编码器 GPU 偏好（运行中修改后对新建编码会话立即生效）。
+pub fn encoder_gpu() -> EncoderGpuPreference {
+    EncoderGpuPreference::from_u8(encoder_gpu_cell().load(AtomicOrdering::Acquire))
+}
+
+pub fn set_runtime_encoder_gpu(pref: EncoderGpuPreference) {
+    encoder_gpu_cell().store(pref.to_u8(), AtomicOrdering::Release);
+}
+
+/// 保存被控端编码器 GPU 偏好到 `config.toml`。
+pub fn save_encoder_gpu(pref: EncoderGpuPreference) -> Result<()> {
+    set_runtime_encoder_gpu(pref);
+    edit(|doc| {
+        put_encoder_gpu(doc, pref);
+        Ok(())
+    })
+}
+
+fn put_encoder_gpu(doc: &mut DocumentMut, pref: EncoderGpuPreference) {
+    put_setting(
+        doc,
+        "encoder_gpu",
+        toml_edit::value(pref.as_code()),
+        encoder_gpu_note,
+    );
+}
+
+fn encoder_gpu_note() -> String {
+    tr!(
+        "# 被控端硬件编码器 GPU 偏好：auto（自动，默认）/ integrated（核显零拷贝）/ discrete（独显硬件编码）\n",
+        "# Host hardware encoder GPU preference: auto (default) / integrated / discrete\n"
     )
 }
 
@@ -2688,6 +2791,26 @@ mod tests {
 
         let again = regenerate(Some(&text)).unwrap().to_string();
         assert!(!parse(&again).unwrap().start_minimized);
+    }
+
+    #[test]
+    fn encoder_gpu_is_saved() {
+        let tpl = template();
+        assert_eq!(parse(&tpl).unwrap().encoder_gpu, EncoderGpuPreference::Auto);
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_encoder_gpu(&mut doc, EncoderGpuPreference::Discrete);
+        let text = doc.to_string();
+        assert_eq!(
+            parse(&text).unwrap().encoder_gpu,
+            EncoderGpuPreference::Discrete
+        );
+
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        assert_eq!(
+            parse(&again).unwrap().encoder_gpu,
+            EncoderGpuPreference::Discrete
+        );
     }
 
     /// macOS 的配置目录以 bundle ID 命名，要和 tauri.conf.json 一致

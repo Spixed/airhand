@@ -82,57 +82,125 @@ enum ThemeMode: String, CaseIterable, Identifiable {
 struct ShortcutItem: Codable, Equatable, Identifiable {
     var id: String
     var label: String
+    var subtitle: String = ""
     var keys: [String]
 
+    static let maxKeys = 4
+    static let maxLabelLen = 5
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, subtitle, keys
+    }
+
+    init(id: String, label: String, keys: [String], subtitle: String = "") {
+        self.id = id
+        self.label = label
+        self.subtitle = subtitle
+        self.keys = Self.sanitizeKeys(keys)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        subtitle = (try? c.decodeIfPresent(String.self, forKey: .subtitle)) ?? ""
+        let rawKeys = try c.decode([String].self, forKey: .keys)
+        let cleaned = Self.sanitizeKeys(rawKeys)
+        if cleaned.isEmpty {
+            throw DecodingError.dataCorruptedError(forKey: .keys, in: c, debugDescription: "Shortcut keys cannot be empty")
+        }
+        keys = cleaned
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(label, forKey: .label)
+        try c.encode(subtitle, forKey: .subtitle)
+        try c.encode(Self.sanitizeKeys(keys), forKey: .keys)
+    }
+
+    private static func sanitizeKeys(_ raw: [String]) -> [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for k in raw {
+            let trimmed = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || seen.contains(trimmed) { continue }
+            seen.insert(trimmed)
+            out.append(trimmed)
+            if out.count >= maxKeys { break }
+        }
+        return out
+    }
+
     static let defaults: [ShortcutItem] = [
-        ShortcutItem(id: "esc", label: "Esc", keys: ["Escape"]),
-        ShortcutItem(id: "tab", label: "Tab", keys: ["Tab"]),
-        ShortcutItem(id: "ctrl_c", label: "Ctrl+C", keys: ["ControlLeft", "KeyC"]),
-        ShortcutItem(id: "ctrl_v", label: "Ctrl+V", keys: ["ControlLeft", "KeyV"]),
-        ShortcutItem(id: "ctrl_z", label: "Ctrl+Z", keys: ["ControlLeft", "KeyZ"]),
-        ShortcutItem(id: "alt_tab", label: "Alt+Tab", keys: ["AltLeft", "Tab"]),
-        ShortcutItem(id: "win_d", label: "Win+D", keys: ["MetaLeft", "KeyD"]),
-        ShortcutItem(id: "del", label: "Del", keys: ["Delete"]),
-        ShortcutItem(id: "home", label: "Home", keys: ["Home"]),
-        ShortcutItem(id: "end", label: "End", keys: ["End"]),
-        ShortcutItem(id: "pgup", label: "PgUp", keys: ["PageUp"]),
-        ShortcutItem(id: "pgdn", label: "PgDn", keys: ["PageDown"]),
-        ShortcutItem(id: "taskmgr", label: "Ctrl+Shift+Esc", keys: ["ControlLeft", "ShiftLeft", "Escape"]),
-        ShortcutItem(id: "cad", label: "Ctrl+Alt+Del", keys: ["ControlLeft", "AltLeft", "Delete"]),
+        ShortcutItem(id: "alt_f4", label: "Alt+F4", keys: ["AltLeft", "F4"], subtitle: "关闭应用"),
+        ShortcutItem(id: "caps_lock", label: "Caps Lock", keys: ["CapsLock"], subtitle: "大小写锁定"),
+        ShortcutItem(id: "ctrl_c", label: "Ctrl+C", keys: ["ControlLeft", "KeyC"], subtitle: "复制"),
+        ShortcutItem(id: "ctrl_v", label: "Ctrl+V", keys: ["ControlLeft", "KeyV"], subtitle: "粘贴"),
+        ShortcutItem(id: "ctrl_x", label: "Ctrl+X", keys: ["ControlLeft", "KeyX"], subtitle: "剪切"),
+        ShortcutItem(id: "ctrl_a", label: "Ctrl+A", keys: ["ControlLeft", "KeyA"], subtitle: "全选"),
+        ShortcutItem(id: "ctrl_z", label: "Ctrl+Z", keys: ["ControlLeft", "KeyZ"], subtitle: "撤销"),
+        ShortcutItem(id: "ctrl_s", label: "Ctrl+S", keys: ["ControlLeft", "KeyS"], subtitle: "保存"),
+        ShortcutItem(id: "win", label: "Win", keys: ["MetaLeft"], subtitle: "开始"),
+        ShortcutItem(id: "win_d", label: "Win+D", keys: ["MetaLeft", "KeyD"], subtitle: "显示桌面"),
+        ShortcutItem(id: "alt_tab", label: "Alt+Tab", keys: ["AltLeft", "Tab"], subtitle: "切换窗口"),
+        ShortcutItem(id: "win_l", label: "Win+L", keys: ["MetaLeft", "KeyL"], subtitle: "锁屏"),
+        ShortcutItem(id: "taskmgr", label: "Ctrl+Shift+Esc", keys: ["ControlLeft", "ShiftLeft", "Escape"], subtitle: "任务管理器"),
+        ShortcutItem(id: "cad", label: "Ctrl+Alt+Del", keys: ["ControlLeft", "AltLeft", "Delete"], subtitle: "安全选项"),
     ]
 
     static let presetAddons: [ShortcutItem] = [
-        ShortcutItem(id: "ctrl_c", label: "Ctrl+C", keys: ["ControlLeft", "KeyC"]),
-        ShortcutItem(id: "ctrl_v", label: "Ctrl+V", keys: ["ControlLeft", "KeyV"]),
-        ShortcutItem(id: "ctrl_x", label: "Ctrl+X", keys: ["ControlLeft", "KeyX"]),
-        ShortcutItem(id: "ctrl_z", label: "Ctrl+Z", keys: ["ControlLeft", "KeyZ"]),
-        ShortcutItem(id: "ctrl_a", label: "Ctrl+A", keys: ["ControlLeft", "KeyA"]),
-        ShortcutItem(id: "alt_tab", label: "Alt+Tab", keys: ["AltLeft", "Tab"]),
-        ShortcutItem(id: "alt_f4", label: "Alt+F4", keys: ["AltLeft", "F4"]),
-        ShortcutItem(id: "win_d", label: "Win+D", keys: ["MetaLeft", "KeyD"]),
-        ShortcutItem(id: "taskmgr", label: "Ctrl+Shift+Esc", keys: ["ControlLeft", "ShiftLeft", "Escape"]),
-        ShortcutItem(id: "cad", label: "Ctrl+Alt+Del", keys: ["ControlLeft", "AltLeft", "Delete"]),
-        ShortcutItem(id: "prtsc", label: "PrtSc", keys: ["PrintScreen"]),
-        ShortcutItem(id: "f5", label: "F5", keys: ["F5"]),
-        ShortcutItem(id: "f11", label: "F11", keys: ["F11"]),
+        ShortcutItem(id: "ctrl_c", label: "Ctrl+C", keys: ["ControlLeft", "KeyC"], subtitle: "复制"),
+        ShortcutItem(id: "ctrl_v", label: "Ctrl+V", keys: ["ControlLeft", "KeyV"], subtitle: "粘贴"),
+        ShortcutItem(id: "ctrl_x", label: "Ctrl+X", keys: ["ControlLeft", "KeyX"], subtitle: "剪切"),
+        ShortcutItem(id: "ctrl_z", label: "Ctrl+Z", keys: ["ControlLeft", "KeyZ"], subtitle: "撤销"),
+        ShortcutItem(id: "ctrl_a", label: "Ctrl+A", keys: ["ControlLeft", "KeyA"], subtitle: "全选"),
+        ShortcutItem(id: "alt_tab", label: "Alt+Tab", keys: ["AltLeft", "Tab"], subtitle: "切换窗口"),
+        ShortcutItem(id: "alt_f4", label: "Alt+F4", keys: ["AltLeft", "F4"], subtitle: "关闭应用"),
+        ShortcutItem(id: "win_d", label: "Win+D", keys: ["MetaLeft", "KeyD"], subtitle: "显示桌面"),
+        ShortcutItem(id: "taskmgr", label: "Ctrl+Shift+Esc", keys: ["ControlLeft", "ShiftLeft", "Escape"], subtitle: "任务管理器"),
+        ShortcutItem(id: "cad", label: "Ctrl+Alt+Del", keys: ["ControlLeft", "AltLeft", "Delete"], subtitle: "安全选项"),
+        ShortcutItem(id: "prtsc", label: "PrtSc", keys: ["PrintScreen"], subtitle: "截屏"),
+        ShortcutItem(id: "f5", label: "F5", keys: ["F5"], subtitle: "刷新"),
+        ShortcutItem(id: "f11", label: "F11", keys: ["F11"], subtitle: "全屏"),
     ]
+}
+
+enum RefreshPolicy: String, CaseIterable, Codable, Identifiable {
+    case afterSession, hourly, daily
+    var id: String { rawValue }
+    static func of(_ s: String?) -> RefreshPolicy { RefreshPolicy(rawValue: s ?? "") ?? .afterSession }
+}
+
+struct PairedDeviceInfo: Codable, Equatable, Identifiable {
+    var key: String
+    var name: String
+    var since: Int64
+    var note: String = ""
+    var lastConnected: Int64 = 0
+    var id: String { key }
 }
 
 enum Pairing {
     private static let charset = Set("23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
 
+    private static func isAnySpace(_ ch: Character) -> Bool {
+        ch.isWhitespace || ch == "\u{00A0}" || ch == "\u{2007}" || ch == "\u{202F}" || ch == "\u{3000}"
+    }
+
     static func isTempCode(_ raw: String) -> Bool {
-        let stripped = raw.filter { !$0.isWhitespace }
+        let stripped = raw.filter { !isAnySpace($0) }
         return stripped.count == 8 && stripped.allSatisfy { charset.contains($0) }
     }
 
     static func normalize(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = String(raw.drop(while: isAnySpace).reversed().drop(while: isAnySpace).reversed())
         guard !trimmed.isEmpty else { return "" }
         if isTempCode(trimmed) {
-            return trimmed.filter { !$0.isWhitespace }
+            return trimmed.filter { !isAnySpace($0) }
         }
-        let stripped = trimmed.filter { !$0.isWhitespace && $0 != "-" }
+        let stripped = trimmed.filter { !isAnySpace($0) && $0 != "-" }
         if stripped.count == 6 && stripped.allSatisfy({ $0.isASCII && $0.isNumber }) {
             return stripped
         }
@@ -145,6 +213,71 @@ enum Pairing {
         return (8...64).contains(norm.count) && norm.unicodeScalars.allSatisfy {
             !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0)
         }
+    }
+
+    static func formatDisplay(_ raw: String) -> String {
+        if isTempCode(raw) {
+            let clean = raw.filter { !isAnySpace($0) }
+            let idx = clean.index(clean.startIndex, offsetBy: 4)
+            return "\(clean[..<idx]) \(clean[idx...])"
+        }
+        return Code.format(raw)
+    }
+}
+
+struct ParsedInvite: Equatable {
+    var code: String
+    var pairing: String?
+}
+
+enum Invite {
+    static func formatShare(_ formattedControlCode: String, _ formattedPairingCode: String? = nil) -> String {
+        var lines = ["Airhand 远程协助", "设备 ID：\(formattedControlCode)"]
+        if let p = formattedPairingCode?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+            lines.append("验证码：\(Pairing.formatDisplay(p))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func parse(_ text: String) -> ParsedInvite? {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let ns = raw as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        var code: String?
+        if let idRe = try? NSRegularExpression(pattern: #"(?:设备\s*ID|Device\s*ID|控制码|Code|ID)\s*[:：]\s*([1-9](?:[\s\u{3000}\u{00A0}-]?\d){5})"#, options: [.caseInsensitive]),
+           let m = idRe.firstMatch(in: raw, range: fullRange), m.numberOfRanges > 1
+        {
+            let digits = ns.substring(with: m.range(at: 1)).filter { $0.isASCII && $0.isNumber }
+            code = Code.parse(digits)
+        }
+        if code == nil, raw.range(of: "airhand", options: .caseInsensitive) != nil,
+           let fbRe = try? NSRegularExpression(pattern: #"\b([1-9]\d{2}[\s\u{3000}\u{00A0}-]?\d{3})\b"#),
+           let m = fbRe.firstMatch(in: raw, range: fullRange), m.numberOfRanges > 1
+        {
+            let digits = ns.substring(with: m.range(at: 1)).filter { $0.isASCII && $0.isNumber }
+            code = Code.parse(digits)
+        }
+        guard let code else { return nil }
+
+        var pairing: String?
+        if let pairRe = try? NSRegularExpression(pattern: #"(?:验证码|配对码|固定密码|密码|Pairing(?:\s*Code)?|Password|PIN)\s*[:：]\s*([^\r\n]+)"#, options: [.caseInsensitive]),
+           let m = pairRe.firstMatch(in: raw, range: fullRange), m.numberOfRanges > 1
+        {
+            let tail = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+            let tailNs = tail as NSString
+            var candidate = tail.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+            if let twoRe = try? NSRegularExpression(pattern: #"^([2-9A-Za-z]{4}[\s\u{3000}\u{00A0}]+[2-9A-Za-z]{4})(?:[\s\u{3000}\u{00A0}]|$)"#),
+               let tm = twoRe.firstMatch(in: tail, range: NSRange(location: 0, length: tailNs.length)), tm.numberOfRanges > 1
+            {
+                let two = tailNs.substring(with: tm.range(at: 1))
+                if Pairing.isTempCode(two) { candidate = two }
+            }
+            let norm = Pairing.normalize(candidate)
+            if Pairing.isValid(norm) { pairing = norm }
+        }
+        return ParsedInvite(code: code, pairing: pairing)
     }
 }
 

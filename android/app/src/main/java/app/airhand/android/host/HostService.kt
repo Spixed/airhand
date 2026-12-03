@@ -24,6 +24,7 @@ import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
+import app.airhand.android.core.RefreshPolicy
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.HostCode
 import app.airhand.android.data.Pairing
@@ -414,6 +415,20 @@ class HostService : Service() {
             val h = instance?.handle ?: return false
             if (h == 0L) return false
             Native.hostCall(h, JSONObject().put("op", "forgetPaired").toString())
+            return true
+        }
+
+        fun revokePaired(key: String): Boolean {
+            val h = instance?.handle ?: return false
+            if (h == 0L) return false
+            Native.hostCall(h, JSONObject().put("op", "revokePaired").put("key", key).toString())
+            return true
+        }
+
+        fun setRefreshPolicy(policy: RefreshPolicy): Boolean {
+            val h = instance?.handle ?: return false
+            if (h == 0L) return false
+            Native.hostCall(h, JSONObject().put("op", "setRefreshPolicy").put("policy", policy.wire).toString())
             return true
         }
 

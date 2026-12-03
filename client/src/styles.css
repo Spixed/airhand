@@ -1809,9 +1809,9 @@ kbd {
   align-items: center;
   gap: 10px;
   padding: 0 8px;
-  background: rgba(12, 14, 22, 0.55);
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+  background: var(--bg-sidebar);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   position: relative;
   z-index: 5;
 }
@@ -1881,8 +1881,14 @@ kbd {
   white-space: nowrap;
 }
 /* 放不下时统计信息先被裁掉（从右边裁，帧率和延迟留到最后），主机名最后才省略 */
-.addr-stats {
+.addr-stats-anchor {
   flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  justify-content: flex-end;
+}
+.addr-stats {
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   display: flex;
@@ -1892,6 +1898,42 @@ kbd {
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
   white-space: nowrap;
+}
+.addr-stats-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 12px;
+  align-items: center;
+  transition: background 0.12s, color 0.12s;
+}
+.addr-stats-btn:hover,
+.addr-stats-btn.on {
+  background: var(--hover-2);
+  color: var(--text);
+}
+.stats-popover {
+  min-width: 300px;
+  max-width: 380px;
+  padding: 12px 14px;
+}
+.stats-head {
+  margin-bottom: 10px;
+}
+.stats-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  align-items: baseline;
+}
+.stats-val-wrap {
+  word-break: break-word;
+  text-align: right;
+}
+.stats-grid > span:nth-child(even) {
+  text-align: right;
+  font-weight: 500;
 }
 .rtt.good {
   color: var(--good);
@@ -1927,8 +1969,8 @@ kbd {
   text-overflow: ellipsis;
 }
 .tag.hw {
-  color: #9fd9ff;
-  background: rgba(18, 211, 238, 0.1);
+  color: var(--brand);
+  background: var(--brand-soft);
 }
 .tb-right {
   flex: none;

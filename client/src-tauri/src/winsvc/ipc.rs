@@ -67,6 +67,8 @@ pub struct AgentStatus {
     /// 托盘这边再换（见 [`ToAgent::SetServer`]）
     #[serde(default)]
     pub server: Option<crate::config::ServerChoice>,
+    #[serde(default)]
+    pub encoder_gpu: crate::config::EncoderGpuPreference,
 }
 
 /// 托盘 → 被控端
@@ -152,6 +154,9 @@ pub enum ToAgent {
     },
     SetStartMinimized {
         on: bool,
+    },
+    SetEncoderGpu {
+        pref: crate::config::EncoderGpuPreference,
     },
     /// 托盘明确选择“退出”时（非管理员无法直接 Stop 服务 DACL）由 SYSTEM 代理停止服务。
     StopServiceForQuit,
@@ -280,6 +285,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             server: Some(crate::config::ServerChoice::of(
                 &link_rx.borrow_and_update(),
             )),
+            encoder_gpu: crate::config::encoder_gpu(),
         };
         if last.as_ref() != Some(&status) {
             send_line(&mut w, &status).await?;
@@ -485,6 +491,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             })
             .await;
         }
+        ToAgent::SetEncoderGpu { pref } => {
+            crate::config::set_runtime_encoder_gpu(pref);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_encoder_gpu(pref) {
+                    warn!("can't save encoder_gpu: {e:#}");
+                }
+            })
+            .await;
+        }
         ToAgent::StopServiceForQuit => {
             let _ = tokio::task::spawn_blocking(|| {
                 if let Err(e) = super::stop() {
@@ -663,6 +678,7 @@ async fn talk(
                 if let Some(server) = &st.server {
                     crate::config::apply_server(server);
                 }
+                crate::config::set_runtime_encoder_gpu(st.encoder_gpu);
                 hub.send_modify(|s| {
                     s.host = st.host;
                     s.service = Some(ServiceStatus {

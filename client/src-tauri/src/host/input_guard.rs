@@ -84,7 +84,7 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG,
         MSLLHOOKSTRUCT, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-        WH_MOUSE_LL,
+        WH_MOUSE_LL, WM_MOUSEMOVE,
     };
 
     const LLMHF_INJECTED: u32 = 0x0000_0001;
@@ -107,7 +107,10 @@ mod imp {
             let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
             let t = now_ms();
             if is_mouse_injected(info.flags, info.dwExtraInfo) {
-                LAST_INJECTED_MS.store(t, std::sync::atomic::Ordering::Release);
+                // 仅注入的按键/滚轮计入注入时间戳；远端纯光标移动不应阻断本机用户物理点击安全浮窗
+                if wparam.0 as u32 != WM_MOUSEMOVE {
+                    LAST_INJECTED_MS.store(t, std::sync::atomic::Ordering::Release);
+                }
             } else {
                 LAST_PHYSICAL_MS.store(t, std::sync::atomic::Ordering::Release);
             }

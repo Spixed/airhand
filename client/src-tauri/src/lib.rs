@@ -726,6 +726,7 @@ pub struct GeneralSettingsSnapshot {
     pub clipboard_sync: bool,
     pub privacy_mode: bool,
     pub lock_on_circuit_break: bool,
+    pub encoder_gpu: config::EncoderGpuPreference,
     pub language: Option<Lang>,
 }
 
@@ -738,6 +739,7 @@ pub struct GeneralSettingsPatch {
     pub prevent_sleep: Option<bool>,
     pub clipboard_sync: Option<bool>,
     pub lock_on_circuit_break: Option<bool>,
+    pub encoder_gpu: Option<config::EncoderGpuPreference>,
     pub language: Option<Lang>,
 }
 
@@ -978,20 +980,52 @@ fn host_forget_paired(state: tauri::State<'_, AppState>) -> Result<(), Problem> 
     }
 }
 
+/// 兼容 JS 字符串或数字形式的 64 位会话 ID（防止 53 位 IEEE-754 精度丢失）。
+#[derive(Debug, Clone, Copy)]
+struct SessionIdArg(u64);
+
+impl<'de> serde::Deserialize<'de> for SessionIdArg {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = SessionIdArg;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a u64 session id as string or integer")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(SessionIdArg(v))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                u64::try_from(v)
+                    .map(SessionIdArg)
+                    .map_err(|_| E::custom("negative session id"))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                v.trim().parse::<u64>().map(SessionIdArg).map_err(E::custom)
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+}
+
 #[tauri::command]
 fn host_session_grant_permissions(
     state: tauri::State<'_, AppState>,
-    session_id: u64,
+    session_id: SessionIdArg,
     permissions: airhand_proto::session::SessionPermissions,
 ) -> Result<(), Problem> {
+    let session_id = session_id.0;
     if permissions.control || permissions.admin_uac {
         require_physical(&state, "host_session_grant_permissions")?;
     }
     let sv = state.services.lock().unwrap();
     match &sv.host {
         Some(Hosting::InProcess(h)) => {
-            h.gate().grant_session_permissions(session_id, permissions);
-            Ok(())
+            if h.gate().grant_session_permissions(session_id, permissions) {
+                Ok(())
+            } else {
+                Err(Problem::NoSession)
+            }
         }
         #[cfg(windows)]
         Some(Hosting::Service(link)) => {
@@ -1008,8 +1042,9 @@ fn host_session_grant_permissions(
 #[tauri::command]
 fn host_session_downgrade_watch(
     state: tauri::State<'_, AppState>,
-    session_id: u64,
+    session_id: SessionIdArg,
 ) -> Result<(), Problem> {
+    let session_id = session_id.0;
     let current = state
         .hub
         .borrow()
@@ -1023,8 +1058,11 @@ fn host_session_downgrade_watch(
     let sv = state.services.lock().unwrap();
     match &sv.host {
         Some(Hosting::InProcess(h)) => {
-            h.gate().grant_session_permissions(session_id, downgraded);
-            Ok(())
+            if h.gate().grant_session_permissions(session_id, downgraded) {
+                Ok(())
+            } else {
+                Err(Problem::NoSession)
+            }
         }
         #[cfg(windows)]
         Some(Hosting::Service(link)) => {
@@ -1041,17 +1079,21 @@ fn host_session_downgrade_watch(
 #[tauri::command]
 fn host_session_decision(
     state: tauri::State<'_, AppState>,
-    session_id: u64,
+    session_id: SessionIdArg,
     decision: host::gate::SessionDecision,
 ) -> Result<(), Problem> {
+    let session_id = session_id.0;
     if decision == host::gate::SessionDecision::AllowControl {
         require_physical(&state, "host_session_decision(allowControl)")?;
     }
     let sv = state.services.lock().unwrap();
     match &sv.host {
         Some(Hosting::InProcess(h)) => {
-            h.gate().respond_approval(session_id, decision);
-            Ok(())
+            if h.gate().respond_approval(session_id, decision) {
+                Ok(())
+            } else {
+                Err(Problem::NoSession)
+            }
         }
         #[cfg(windows)]
         Some(Hosting::Service(link)) => {
@@ -1066,13 +1108,21 @@ fn host_session_decision(
 }
 
 #[tauri::command]
-fn host_session_disconnect(state: tauri::State<'_, AppState>, session_id: u64) -> Result<(), Problem> {
+fn host_session_disconnect(
+    state: tauri::State<'_, AppState>,
+    session_id: SessionIdArg,
+) -> Result<(), Problem> {
+    let session_id = session_id.0;
     let sv = state.services.lock().unwrap();
     match &sv.host {
         Some(Hosting::InProcess(h)) => {
-            h.gate()
-                .disconnect_session(session_id, airhand_proto::session::ByeReason::Kicked);
-            Ok(())
+            if h.gate()
+                .disconnect_session(session_id, airhand_proto::session::ByeReason::Kicked)
+            {
+                Ok(())
+            } else {
+                Err(Problem::NoSession)
+            }
         }
         #[cfg(windows)]
         Some(Hosting::Service(link)) => {
@@ -1172,6 +1222,7 @@ fn general_settings_get(state: tauri::State<'_, AppState>) -> GeneralSettingsSna
         clipboard_sync: st.host.clipboard_sync,
         privacy_mode: cfg.privacy_mode,
         lock_on_circuit_break: cfg.lock_on_circuit_break,
+        encoder_gpu: config::encoder_gpu(),
         language: cfg.language,
     }
 }
@@ -1211,6 +1262,21 @@ fn general_settings_update(
     }
     if let Some(on) = patch.lock_on_circuit_break {
         let _ = config::save_lock_on_circuit_break(on);
+    }
+    if let Some(pref) = patch.encoder_gpu {
+        config::set_runtime_encoder_gpu(pref);
+        #[cfg(windows)]
+        if state.service_mode {
+            if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                link.send(winsvc::ipc::ToAgent::SetEncoderGpu { pref });
+            }
+        } else {
+            let _ = config::save_encoder_gpu(pref);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_encoder_gpu(pref);
+        }
     }
     if let Some(on) = patch.start_minimized {
         config::set_runtime_start_minimized(on);

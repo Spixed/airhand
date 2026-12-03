@@ -26,8 +26,9 @@ struct SessionMenu: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 18) {
                     header
+                    if !session.viewOnly, !session.canControl { watchBanner }
                     tiles
                     pages
                 }
@@ -70,17 +71,37 @@ struct SessionMenu: View {
         return parts.isEmpty ? (session.hostOs.isEmpty ? Code.format(session.code) : session.hostOs) : parts.joined(separator: " · ")
     }
 
+    private var watchBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "eye").foregroundStyle(Theme.accent)
+            Text(L.t("watch_only_badge")).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
+            Spacer()
+            Button(L.t("request_control_upgrade")) {
+                session.requestControlUpgrade()
+                app.show(L.t("control_upgrade_requested"))
+                dismiss()
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accent)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke))
+    }
+
     // ── 常用操作 ──
 
     private var tiles: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], spacing: 10) {
-            if !session.viewOnly {
+            if session.canControl {
                 tile("keyboard", L.t("menu_keyboard")) { actions.keyboard() }
             }
             tile(session.audioOn ? "speaker.wave.2.fill" : "speaker.slash", L.t("menu_sound"), on: session.audioOn) {
                 session.setAudio(!session.audioOn)
             }
-            if let st = session.micState, !session.viewOnly {
+            if let st = session.micState, session.canControl {
                 tile(session.micOn ? "mic.fill" : "mic.slash", L.t("menu_mic"), on: session.micOn, dim: st != "ready" && !session.micOn) {
                     session.setMic(!session.micOn)
                 }
@@ -96,7 +117,7 @@ struct SessionMenu: View {
             }
             tile("arrow.down.right.and.arrow.up.left", L.t("menu_fit")) { actions.fit() }
             if let r = actions.rotate { tile("rotate.right", L.t("menu_rotate"), action: r) }
-            if !session.viewOnly {
+            if session.canControl {
                 tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
             }
             tile("hand.raised", L.t("menu_help")) { actions.tips() }
@@ -131,7 +152,7 @@ struct SessionMenu: View {
 
     private var pages: some View {
         VStack(spacing: 0) {
-            if !session.viewOnly {
+            if session.canControl {
                 NavigationLink { ShortcutsPage(session: session) } label: { row("command", L.t("menu_shortcuts")) }
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
             }
@@ -142,7 +163,7 @@ struct SessionMenu: View {
                     value: Preset.match(session.quality).map { L.t("preset_\($0.rawValue)") } ?? L.t("preset_custom"),
                 )
             }
-            if !session.viewOnly {
+            if session.canControl {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { ClipboardPage(app: app, session: session) } label: { row("doc.on.clipboard", L.t("menu_clipboard")) }
             }
@@ -151,13 +172,13 @@ struct SessionMenu: View {
                 NavigationLink { DisplaysPage(session: session) } label: { row("display.2", L.t("menu_displays")) }
             }
             // 防窥模式：对方（Windows、Mac）说了它的状态才有；点开是开关和说明（开不了时写着为什么）
-            if let p = session.privacyState, !session.viewOnly {
+            if let p = session.privacyState, session.canControl {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { PrivacyPage(session: session) } label: {
                     row(p.active ? "lock.shield.fill" : "lock.shield", L.t("privacy_toggle"), value: L.t(p.active ? "on" : "off"))
                 }
             }
-            if computer && !session.viewOnly {
+            if computer && session.canControl {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { GamePage(app: app, session: session, edit: actions.editGame) } label: {
                     row("gamecontroller", L.t("menu_game"), value: app.games.pref(session.code).enabled ? L.t("on") : L.t("off"))
@@ -251,10 +272,12 @@ struct QualityPage: View {
                     get: { session.quality },
                     set: { next in
                         session.setQuality(next)
-                        app.settings.applyQuality(next)
+                        app.settings.applyQualityParams(next)
                     },
                 ),
                 usableCodecs: session.usableCodecs,
+                autoCodec: Codec.fromWire(app.settings.codec) == nil,
+                onSelectCodec: { c in session.setCodec(c) },
             )
             if let e = session.encoder {
                 Section {

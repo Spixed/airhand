@@ -186,6 +186,8 @@ func relativeTime(_ t: Double) -> String {
 struct QualityControlsSections: View {
     @Binding var quality: Quality
     let usableCodecs: [Codec]
+    var autoCodec: Bool = false
+    var onSelectCodec: ((Codec?) -> Void)? = nil
 
     private var currentPreset: Preset? { Preset.match(quality) }
 
@@ -245,14 +247,25 @@ struct QualityControlsSections: View {
         }
 
         Section(L.t("codec")) {
+            if let onSelectCodec {
+                Button {
+                    onSelectCodec(nil)
+                } label: {
+                    HStack {
+                        Text(L.t("codec_auto")).foregroundStyle(Theme.text)
+                        Spacer()
+                        if autoCodec { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                    }
+                }
+            }
             ForEach(usableCodecs) { c in
                 Button {
-                    quality.codec = c
+                    if let onSelectCodec { onSelectCodec(c) } else { quality.codec = c }
                 } label: {
                     HStack {
                         Text(c.label).foregroundStyle(Theme.text)
                         Spacer()
-                        if quality.codec == c { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                        if !autoCodec && quality.codec == c { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                     }
                 }
             }

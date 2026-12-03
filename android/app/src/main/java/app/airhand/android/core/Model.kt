@@ -324,44 +324,49 @@ data class ShortcutItem(
     val id: String,
     val label: String,
     val keys: List<String>,
+    val subtitle: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
         .put("label", label)
+        .put("subtitle", subtitle)
         .put("keys", JSONArray(keys))
 
     companion object {
+        const val MAX_KEYS = 4
+        const val MAX_LABEL_LEN = 5
+
         val DEFAULTS = listOf(
-            ShortcutItem("esc", "Esc", listOf("Escape")),
-            ShortcutItem("tab", "Tab", listOf("Tab")),
-            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC")),
-            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV")),
-            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ")),
-            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab")),
-            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD")),
-            ShortcutItem("del", "Del", listOf("Delete")),
-            ShortcutItem("home", "Home", listOf("Home")),
-            ShortcutItem("end", "End", listOf("End")),
-            ShortcutItem("pgup", "PgUp", listOf("PageUp")),
-            ShortcutItem("pgdn", "PgDn", listOf("PageDown")),
-            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape")),
-            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete")),
+            ShortcutItem("alt_f4", "Alt+F4", listOf("AltLeft", "F4"), "关闭应用"),
+            ShortcutItem("caps_lock", "Caps Lock", listOf("CapsLock"), "大小写锁定"),
+            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC"), "复制"),
+            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV"), "粘贴"),
+            ShortcutItem("ctrl_x", "Ctrl+X", listOf("ControlLeft", "KeyX"), "剪切"),
+            ShortcutItem("ctrl_a", "Ctrl+A", listOf("ControlLeft", "KeyA"), "全选"),
+            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ"), "撤销"),
+            ShortcutItem("ctrl_s", "Ctrl+S", listOf("ControlLeft", "KeyS"), "保存"),
+            ShortcutItem("win", "Win", listOf("MetaLeft"), "开始"),
+            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD"), "显示桌面"),
+            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab"), "切换窗口"),
+            ShortcutItem("win_l", "Win+L", listOf("MetaLeft", "KeyL"), "锁屏"),
+            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape"), "任务管理器"),
+            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete"), "安全选项"),
         )
 
         val PRESET_ADDONS = listOf(
-            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC")),
-            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV")),
-            ShortcutItem("ctrl_x", "Ctrl+X", listOf("ControlLeft", "KeyX")),
-            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ")),
-            ShortcutItem("ctrl_a", "Ctrl+A", listOf("ControlLeft", "KeyA")),
-            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab")),
-            ShortcutItem("alt_f4", "Alt+F4", listOf("AltLeft", "F4")),
-            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD")),
-            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape")),
-            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete")),
-            ShortcutItem("prtsc", "PrtSc", listOf("PrintScreen")),
-            ShortcutItem("f5", "F5", listOf("F5")),
-            ShortcutItem("f11", "F11", listOf("F11")),
+            ShortcutItem("ctrl_c", "Ctrl+C", listOf("ControlLeft", "KeyC"), "复制"),
+            ShortcutItem("ctrl_v", "Ctrl+V", listOf("ControlLeft", "KeyV"), "粘贴"),
+            ShortcutItem("ctrl_x", "Ctrl+X", listOf("ControlLeft", "KeyX"), "剪切"),
+            ShortcutItem("ctrl_z", "Ctrl+Z", listOf("ControlLeft", "KeyZ"), "撤销"),
+            ShortcutItem("ctrl_a", "Ctrl+A", listOf("ControlLeft", "KeyA"), "全选"),
+            ShortcutItem("alt_tab", "Alt+Tab", listOf("AltLeft", "Tab"), "切换窗口"),
+            ShortcutItem("alt_f4", "Alt+F4", listOf("AltLeft", "F4"), "关闭应用"),
+            ShortcutItem("win_d", "Win+D", listOf("MetaLeft", "KeyD"), "显示桌面"),
+            ShortcutItem("taskmgr", "Ctrl+Shift+Esc", listOf("ControlLeft", "ShiftLeft", "Escape"), "任务管理器"),
+            ShortcutItem("cad", "Ctrl+Alt+Del", listOf("ControlLeft", "AltLeft", "Delete"), "安全选项"),
+            ShortcutItem("prtsc", "PrtSc", listOf("PrintScreen"), "截屏"),
+            ShortcutItem("f5", "F5", listOf("F5"), "刷新"),
+            ShortcutItem("f11", "F11", listOf("F11"), "全屏"),
         )
 
         fun parseList(arr: JSONArray?): List<ShortcutItem> {
@@ -373,35 +378,116 @@ data class ShortcutItem(
                 if (id.isBlank()) continue
                 val label = o.optString("label")
                 if (label.isBlank()) continue
+                val subtitle = o.optString("subtitle", "")
                 val ks = o.optJSONArray("keys") ?: continue
-                val keys = (0 until ks.length()).mapNotNull { j -> ks.optString(j).takeIf { it.isNotBlank() } }
-                if (keys.isNotEmpty()) out += ShortcutItem(id, label, keys)
+                val keys = (0 until ks.length())
+                    .mapNotNull { j -> ks.optString(j).takeIf { it.isNotBlank() } }
+                    .distinct()
+                    .take(MAX_KEYS)
+                if (keys.isNotEmpty()) out += ShortcutItem(id, label, keys, subtitle)
             }
             return out.ifEmpty { DEFAULTS }
         }
     }
 }
 
+enum class RefreshPolicy(val wire: String) {
+    AFTER_SESSION("afterSession"),
+    HOURLY("hourly"),
+    DAILY("daily");
+
+    companion object {
+        fun fromWire(s: String?): RefreshPolicy = entries.firstOrNull { it.wire == s } ?: AFTER_SESSION
+    }
+}
+
 object Pairing {
     private val PAIRING_CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".toSet()
 
+    private fun isAnySpace(ch: Char): Boolean =
+        ch.isWhitespace() || Character.isSpaceChar(ch) || ch == '\u00A0' || ch == '\u2007' || ch == '\u202F' || ch == '\u3000'
+
     fun isTempCode(raw: String): Boolean {
-        val s = raw.filter { !it.isWhitespace() }
+        val s = raw.filterNot(::isAnySpace)
         return s.length == 8 && s.all { it in PAIRING_CHARSET }
     }
 
     fun normalize(raw: String): String {
-        val t = raw.trim()
+        val t = raw.trim { isAnySpace(it) }
         if (t.isEmpty()) return ""
-        if (isTempCode(t)) return t.filter { !it.isWhitespace() }
-        val stripped = t.filter { !it.isWhitespace() && it != '-' }
+        if (isTempCode(t)) return t.filterNot(::isAnySpace)
+        val stripped = t.filter { !isAnySpace(it) && it != '-' }
         return if (stripped.length == 6 && stripped.all(Char::isDigit)) stripped else t
     }
 
     fun isValid(raw: String): Boolean {
         val n = normalize(raw)
         if (isTempCode(n)) return true
-        return n.length in 8..64 && n.none { it.isWhitespace() || it.isISOControl() }
+        return n.length in 8..64 && n.none { isAnySpace(it) || it.isISOControl() }
+    }
+
+    fun formatDisplay(raw: String): String {
+        if (isTempCode(raw)) {
+            val clean = raw.filterNot(::isAnySpace)
+            return "${clean.substring(0, 4)} ${clean.substring(4)}"
+        }
+        return Code.format(raw)
+    }
+}
+
+data class ParsedInvite(val code: String, val pairing: String?)
+
+object Invite {
+    private val ID_REGEX = Regex(
+        """(?:设备\s*ID|Device\s*ID|控制码|Code|ID)\s*[:：]\s*([1-9](?:[\s\u3000\u00A0-]?\d){5})""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val FALLBACK_ID_REGEX = Regex("""\b([1-9]\d{2}[\s\u3000\u00A0-]?\d{3})\b""")
+    private val PAIR_REGEX = Regex(
+        """(?:验证码|配对码|固定密码|密码|Pairing(?:\s*Code)?|Password|PIN)\s*[:：]\s*([^\r\n]+)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SPACE_TWO_GROUP_REGEX = Regex("""^([2-9A-Za-z]{4}[\s\u3000\u00A0]+[2-9A-Za-z]{4})(?:[\s\u3000\u00A0]|$)""")
+
+    fun formatShare(formattedControlCode: String, formattedPairingCode: String? = null): String {
+        val lines = mutableListOf("Airhand 远程协助", "设备 ID：$formattedControlCode")
+        val pair = formattedPairingCode?.trim()?.takeIf { it.isNotEmpty() }
+        if (pair != null) {
+            lines += "验证码：${Pairing.formatDisplay(pair)}"
+        }
+        return lines.joinToString("\n")
+    }
+
+    fun parse(text: String?): ParsedInvite? {
+        val raw = text?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+
+        var code: String? = ID_REGEX.find(raw)?.let { m ->
+            val digits = m.groupValues[1].filter(Char::isDigit)
+            Code.parse(digits)
+        }
+        if (code == null && raw.contains("airhand", ignoreCase = true)) {
+            code = FALLBACK_ID_REGEX.find(raw)?.let { m ->
+                val digits = m.groupValues[1].filter(Char::isDigit)
+                Code.parse(digits)
+            }
+        }
+        if (code == null) return null
+
+        var pairing: String? = null
+        val pm = PAIR_REGEX.find(raw)
+        if (pm != null) {
+            val tail = pm.groupValues[1].trim()
+            val twoGroup = SPACE_TWO_GROUP_REGEX.find(tail)?.groupValues?.get(1)
+            val candidate = if (twoGroup != null && Pairing.isTempCode(twoGroup)) {
+                twoGroup
+            } else {
+                tail.split(Regex("""\s+"""), limit = 2)[0]
+            }
+            val norm = Pairing.normalize(candidate)
+            if (Pairing.isValid(norm)) pairing = norm
+        }
+        return ParsedInvite(code, pairing)
     }
 }
 

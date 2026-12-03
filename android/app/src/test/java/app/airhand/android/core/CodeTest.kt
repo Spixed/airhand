@@ -59,10 +59,25 @@ class CodeTest {
     @Test
     fun pairingRulesKeepHyphenatedFixedPassword() {
         assertTrue(Pairing.isTempCode("Ab23 Cd45"))
+        assertTrue(Pairing.isTempCode("Ab23\u3000Cd45"))
+        assertTrue(Pairing.isTempCode("Ab23\u00A0Cd45"))
         assertFalse(Pairing.isTempCode("Ab23-Cd45"))
         assertEquals("Ab23Cd45", Pairing.normalize(" Ab23 Cd45 "))
+        assertEquals("Ab23Cd45", Pairing.normalize(" Ab23\u3000Cd45\n"))
         assertEquals("Ab23-Cd45", Pairing.normalize(" Ab23-Cd45 "))
+        assertEquals("Ab23 Cd45", Pairing.formatDisplay("Ab23Cd45"))
         assertTrue(Pairing.isValid("Ab23-Cd45"))
         assertTrue(Pairing.isValid("Ab23 Cd45"))
+        assertTrue(Pairing.isValid("Ab23\u00A0Cd45"))
+    }
+
+    @Test
+    fun inviteFormatAndParseRoundTrip() {
+        val share = Invite.formatShare("123 456", "Ab23Cd45")
+        assertEquals("Airhand 远程协助\n设备 ID：123 456\n验证码：Ab23 Cd45", share)
+        val parsed = Invite.parse(share)
+        assertEquals(ParsedInvite("123456", "Ab23Cd45"), parsed)
+        val fixed = Invite.parse("Airhand 远程协助\n设备 ID：123 456\n验证码：Ab23-Cd45")
+        assertEquals(ParsedInvite("123456", "Ab23-Cd45"), fixed)
     }
 }

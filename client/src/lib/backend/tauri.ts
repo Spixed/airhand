@@ -185,19 +185,19 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<void>("host_forget_paired");
   }
 
-  hostSessionGrantPermissions(sessionId: number, permissions: SessionPermissions) {
+  hostSessionGrantPermissions(sessionId: string, permissions: SessionPermissions) {
     return invoke<void>("host_session_grant_permissions", { sessionId, permissions });
   }
 
-  hostSessionDowngradeWatch(sessionId: number) {
+  hostSessionDowngradeWatch(sessionId: string) {
     return invoke<void>("host_session_downgrade_watch", { sessionId });
   }
 
-  hostSessionDecision(sessionId: number, decision: SessionDecision) {
+  hostSessionDecision(sessionId: string, decision: SessionDecision) {
     return invoke<void>("host_session_decision", { sessionId, decision });
   }
 
-  hostSessionDisconnect(sessionId: number) {
+  hostSessionDisconnect(sessionId: string) {
     return invoke<void>("host_session_disconnect", { sessionId });
   }
 

@@ -166,7 +166,7 @@ final class AppModel {
         let code = Code.parse(url.lastPathComponent) ?? Code.find(url.absoluteString)
         guard let code else { return }
         let pairing = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "pairing" }?.value
-            .flatMap { $0.count == 6 && $0.allSatisfy(\.isNumber) ? $0 : nil }
+            .flatMap { Pairing.isValid($0) ? Pairing.normalize($0) : nil }
         tab = .connect
         connect(code: code, pairing: pairing)
     }
@@ -188,5 +188,13 @@ final class AppModel {
 
     func forgetPaired() {
         if sharing { HostCommand.send("forgetPaired") } else { PairingFile.forgetPaired() }
+    }
+
+    func revokePaired(_ key: String) {
+        if sharing { HostCommand.send("revokePaired", arg: key) } else { PairingFile.revoke(key) }
+    }
+
+    func setRefreshPolicy(_ policy: RefreshPolicy) {
+        if sharing { HostCommand.send("setRefreshPolicy", arg: policy.rawValue) } else { PairingFile.setRefreshPolicy(policy) }
     }
 }

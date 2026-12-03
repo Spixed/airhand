@@ -5,9 +5,10 @@ import {
   MOUSE_MODES,
   type AuthMode,
   type Codec,
+  type DefaultQualitySettings,
+  type EncoderGpuPreference,
   type GeneralSettingsPatch,
   type MouseMode,
-  type QualitySettings,
   type RefreshPolicy,
 } from "../lib/api";
 import { CODEC_PRIORITY } from "../lib/codec";
@@ -536,10 +537,21 @@ function NetworkSection() {
   const t = useT();
   const decoders = useStore((s) => s.decoders);
   const q = useStore((s) => s.defaultQuality);
+  const gs = useStore((s) => s.generalSettings);
   const preset = matchPreset(q);
+  const [gpuErr, setGpuErr] = useState<string | null>(null);
 
-  const patchQuality = (patch: Partial<QualitySettings>) => {
+  const patchQuality = (patch: Partial<DefaultQualitySettings>) => {
     store.setDefaultQuality({ ...q, ...patch });
+  };
+
+  const setEncoderGpu = async (encoderGpu: EncoderGpuPreference) => {
+    setGpuErr(null);
+    try {
+      await updateGeneralSettings({ encoderGpu });
+    } catch (e) {
+      setGpuErr(errorText(e));
+    }
   };
 
   return (
@@ -635,6 +647,13 @@ function NetworkSection() {
 
           <span className="qp-label">{t("quality.codec")}</span>
           <div className="segmented">
+            <button
+              className={q.codec === "auto" ? "active" : ""}
+              title={t("codec.hint.auto")}
+              onClick={() => patchQuality({ codec: "auto" })}
+            >
+              {t("codec.autoRecommended")}
+            </button>
             {CODEC_PRIORITY.map((c: Codec) => {
               const ok = decoders.includes(c);
               return (
@@ -661,6 +680,37 @@ function NetworkSection() {
           </span>
         </div>
       </section>
+
+      {api.kind === "desktop" && (
+        <section className="uu-card">
+          <div className="uu-card-head">
+            <div>
+              <div className="uu-card-title">
+                <h3>{t("settings.encoderGpu")}</h3>
+              </div>
+              <p className="page-subtitle">{t("settings.encoderGpuDesc")}</p>
+            </div>
+          </div>
+          {gpuErr && (
+            <div className="error-box left" role="alert">
+              <IconWarn size={15} />
+              <span>{gpuErr}</span>
+            </div>
+          )}
+          <div className="segmented" role="group" aria-label={t("settings.encoderGpu")}>
+            {(["auto", "integrated", "discrete"] as const).map((pref) => (
+              <button
+                key={pref}
+                className={(gs?.encoderGpu ?? "auto") === pref ? "active" : ""}
+                disabled={!gs}
+                onClick={() => void setEncoderGpu(pref)}
+              >
+                {t(`settings.encoderGpu.${pref}`)}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }

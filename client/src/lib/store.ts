@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type {
   AppInfo,
   Codec,
+  DefaultQualitySettings,
   GeneralSettingsSnapshot,
   HostStateSnapshot,
   MouseMode,
@@ -64,7 +65,7 @@ interface State {
   /** 通用设置快照（仅桌面版） */
   generalSettings: GeneralSettingsSnapshot | null;
   /** 新会话默认画质（持久化到 localStorage，跨端预设+自定义） */
-  defaultQuality: QualitySettings;
+  defaultQuality: DefaultQualitySettings;
   /** 新设备默认鼠标模式 */
   defaultMouseMode: MouseMode;
   /** 全屏工具栏停靠位置（顶部 / 底部） */
@@ -223,10 +224,13 @@ export const store = {
   },
   setApp: (app: AppInfo) => set({ app }),
   setUpdate: (update: UpdateStatus) => set({ update }),
-  setDecoders: (decoders: Codec[]) => set({ decoders }),
+  setDecoders: (decoders: Codec[]) => {
+    set({ decoders });
+    for (const s of state.sessions) s.onDecodersUpdated();
+  },
   setHostState: (hostState: HostStateSnapshot | null) => set({ hostState }),
   setGeneralSettings: (generalSettings: GeneralSettingsSnapshot | null) => set({ generalSettings }),
-  setDefaultQuality: (defaultQuality: QualitySettings) => {
+  setDefaultQuality: (defaultQuality: DefaultQualitySettings) => {
     saveDefaultQuality(defaultQuality);
     set({ defaultQuality });
   },

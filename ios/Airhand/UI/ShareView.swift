@@ -9,6 +9,7 @@ struct ShareView: View {
     @State private var confirmKick = false
     @State private var confirmNewCode = false
     @State private var confirmForget = false
+    @State private var revokeTarget: PairedDeviceInfo?
     @State private var confirmStop = false
 
     private var live: HostLive? { app.sharing ? app.hostLive : nil }
@@ -46,6 +47,16 @@ struct ShareView: View {
         .confirmationDialog(L.t("share_forget_paired_title"), isPresented: $confirmForget, titleVisibility: .visible) {
             Button(L.t("forget"), role: .destructive) { app.forgetPaired() }
         } message: { Text(L.t("share_forget_paired_text")) }
+        .confirmationDialog(
+            L.t("share_revoke_device_title"),
+            isPresented: Binding(get: { revokeTarget != nil }, set: { if !$0 { revokeTarget = nil } }),
+            titleVisibility: .visible,
+            presenting: revokeTarget,
+        ) { dev in
+            Button(L.t("share_revoke_device"), role: .destructive) { app.revokePaired(dev.key) }
+        } message: { dev in
+            Text(L.t("share_revoke_device_text", dev.note.isEmpty ? (dev.name.isEmpty ? String(dev.key.prefix(8)) : dev.name) : dev.note))
+        }
         .confirmationDialog(L.t("share_stop_title"), isPresented: $confirmStop, titleVisibility: .visible) {
             Button(L.t("share_stop"), role: .destructive) { HostCommand.send("stop") }
         } message: { Text(L.t("share_stop_text")) }
@@ -128,18 +139,52 @@ struct ShareView: View {
                     }
                 }
                 Divider().overlay(Theme.stroke)
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(L.t("share_pairing")).font(.subheadline).foregroundStyle(Theme.sub)
                         Spacer()
                         Button(L.t("share_pairing_new")) { HostCommand.send("newPairingCode") }.font(.caption.weight(.semibold))
                     }
-                    Text(live.pairingCode.map { Code.format($0) } ?? "— — —")
+                    Text(live.pairingCode.map { Pairing.formatDisplay($0) } ?? "— — — —")
                         .font(.system(size: 30, weight: .bold, design: .rounded)).monospacedDigit()
                         .foregroundStyle(live.pairingLocked ? Theme.faint : Theme.text)
+                        .textSelection(.enabled)
                     Text(live.pairingLocked ? L.t("share_pairing_locked") : L.t("share_pairing_desc"))
                         .font(.caption).foregroundStyle(live.pairingLocked ? Theme.warn : Theme.sub)
-                    if live.pairedCount > 0 {
+                    Picker(
+                        L.t("share_refresh_policy"),
+                        selection: Binding(
+                            get: { RefreshPolicy.of(live.refreshPolicy) },
+                            set: { app.setRefreshPolicy($0) },
+                        ),
+                    ) {
+                        Text(L.t("refresh_after_session")).tag(RefreshPolicy.afterSession)
+                        Text(L.t("refresh_hourly")).tag(RefreshPolicy.hourly)
+                        Text(L.t("refresh_daily")).tag(RefreshPolicy.daily)
+                    }
+                    .pickerStyle(.segmented)
+                    if !live.pairedDevices.isEmpty {
+                        Divider().overlay(Theme.stroke)
+                        HStack {
+                            Text(L.t("share_paired_devices")).font(.caption.weight(.semibold)).foregroundStyle(Theme.sub)
+                            Spacer()
+                            Button(L.t("share_forget_paired", live.pairedCount)) { confirmForget = true }
+                                .font(.caption.weight(.semibold)).foregroundStyle(Theme.bad)
+                        }
+                        ForEach(live.pairedDevices) { dev in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(dev.note.isEmpty ? (dev.name.isEmpty ? L.t("unknown_device") : dev.name) : dev.note)
+                                        .font(.subheadline).foregroundStyle(Theme.text)
+                                    Text(String(dev.key.prefix(8)))
+                                        .font(.caption2).foregroundStyle(Theme.sub).monospaced()
+                                }
+                                Spacer()
+                                Button(L.t("share_revoke_device")) { revokeTarget = dev }
+                                    .font(.caption.weight(.semibold)).foregroundStyle(Theme.bad)
+                            }
+                        }
+                    } else if live.pairedCount > 0 {
                         Button(L.t("share_forget_paired", live.pairedCount)) { confirmForget = true }.font(.caption.weight(.semibold))
                     }
                 }
@@ -150,7 +195,7 @@ struct ShareView: View {
                     } label: { Label(L.t("copy"), systemImage: "doc.on.doc").frame(maxWidth: .infinity) }
                         .buttonStyle(SecondaryButtonStyle())
                     if let c = live.code {
-                        ShareLink(item: L.t("share_code_message", Code.format(String(c)), live.pairingCode.map { Code.format($0) } ?? "")) {
+                        ShareLink(item: Invite.formatShare(Code.format(String(c)), live.pairingLocked ? nil : live.pairingCode)) {
                             Label(L.t("share"), systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(SecondaryButtonStyle())

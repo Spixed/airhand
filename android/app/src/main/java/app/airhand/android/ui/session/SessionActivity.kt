@@ -144,6 +144,9 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         lifecycleScope.launch {
             s.clipboardIn.collect { Toast.makeText(this@SessionActivity, R.string.clipboard_received, Toast.LENGTH_SHORT).show() }
         }
+        lifecycleScope.launch {
+            s.watchDowngraded.collect { Toast.makeText(this@SessionActivity, R.string.watch_mode_downgraded, Toast.LENGTH_SHORT).show() }
+        }
         setContent {
             AirhandTheme(dark = true) {
                 if (tv) {
@@ -260,7 +263,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     }
 
     override fun onToggleKeyboard() {
-        keyboardOpen.value = !keyboardOpen.value
+        if (session?.canControl?.value != false) keyboardOpen.value = !keyboardOpen.value
     }
 }
 

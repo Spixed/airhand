@@ -23,11 +23,13 @@ use std::time::Duration;
 use airhand_link::ServerState;
 use airhand_link::host::{
     Admission, Encoded, Gate, HostCmd, HostEvents, Outbox, Pairing, PairingState, PairingStore,
+    RefreshPolicy,
 };
 use airhand_link::secure::{Identity, PairingAttempt};
 use airhand_proto::handshake::PublicKey;
 use airhand_proto::session::{
-    Codec, DisplayInfo, EncoderInfo, HostMsg, Notice, Platform, SystemAction,
+    Codec, DisplayInfo, EncoderInfo, HostMsg, Notice, Platform, SessionMode, SessionPermissions,
+    SystemAction,
 };
 use airhand_proto::signal::Reclaim;
 use anyhow::Result;
@@ -107,6 +109,12 @@ pub enum Op {
     NewPairingCode,
     /// 忘掉所有配对过的控制端
     ForgetPaired,
+    /// 设置轨道 A 随机配对码刷新策略（`afterSession` / `hourly` / `daily`）
+    SetRefreshPolicy { policy: RefreshPolicy },
+    /// 按定时策略（`hourly` / `daily`）检查并在到期时刷新临时配对码
+    RefreshIfDue,
+    /// 单设备撤销（按 64 位公钥 hex 移除并立即踢出该设备活跃会话）
+    RevokePaired { key: String },
 }
 
 /// 会话开始时告诉控制端的信息，以及之后的变化
@@ -140,6 +148,8 @@ pub(crate) struct Shared {
     identity: Identity,
     /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
     pub files: Mutex<HashMap<u64, airhand_link::files::Files>>,
+    /// 活跃会话单设备撤销通知通道：session_id → (key_hex, kick_tx)
+    pub session_kicks: Mutex<HashMap<u64, (String, mpsc::UnboundedSender<()>)>>,
 }
 
 /// 配对状态交给 Kotlin：`{"type":"pairing","state":{code, locked, paired}}`，它保存下来、显示在"共享本机"页，
@@ -173,6 +183,8 @@ pub(crate) struct ControllerView {
     /// 这次刚用配对码配对（不是之前配对过的）
     #[serde(rename = "justPaired")]
     pub just_paired: bool,
+    /// 会话接入模式（control / watch）
+    pub mode: SessionMode,
 }
 
 impl Shared {
@@ -208,6 +220,7 @@ impl Shared {
             ip: ip.to_string(),
             safety: admitted.safety.clone(),
             just_paired: admitted.admission == Admission::Paired,
+            mode: admitted.mode,
         });
         self.report_controllers();
     }
@@ -221,11 +234,20 @@ impl Gate for Shared {
     }
 
     fn begin_pairing(&self) -> Option<Box<dyn PairingAttempt + '_>> {
+        self.pairing.refresh_if_due();
         self.pairing.begin()
     }
 
     fn is_known(&self, key: &PublicKey) -> bool {
         self.pairing.is_known(key)
+    }
+
+    fn permissions_for(&self, key: &PublicKey) -> SessionPermissions {
+        self.pairing.permissions_for(key)
+    }
+
+    fn record_connected(&self, key: &PublicKey) {
+        self.pairing.record_connected(key);
     }
 }
 
@@ -233,6 +255,7 @@ pub struct Host {
     shared: Arc<Shared>,
     cmd: mpsc::UnboundedSender<HostCmd>,
     task: JoinHandle<()>,
+    refresh_task: JoinHandle<()>,
 }
 
 impl Host {
@@ -266,7 +289,9 @@ impl Host {
             pairing,
             identity,
             files: Mutex::default(),
+            session_kicks: Mutex::default(),
         });
+        shared.pairing.refresh_if_due();
         let reclaim = cfg.reclaim.and_then(|s| {
             Some(Reclaim {
                 code: s.code,
@@ -288,7 +313,22 @@ impl Host {
             },
             rx,
         ));
-        Ok(Arc::new(Host { shared, cmd, task }))
+        let sh_tick = shared.clone();
+        let refresh_task = rt().spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                sh_tick.pairing.refresh_if_due();
+            }
+        });
+        Ok(Arc::new(Host {
+            shared,
+            cmd,
+            task,
+            refresh_task,
+        }))
     }
 
     pub fn poll_event(&self, timeout: Duration) -> Option<String> {
@@ -368,6 +408,26 @@ impl Host {
             }
             Op::NewPairingCode => sh.pairing.new_code(),
             Op::ForgetPaired => sh.pairing.forget(),
+            Op::SetRefreshPolicy { policy } => sh.pairing.set_refresh_policy(policy),
+            Op::RefreshIfDue => {
+                sh.pairing.refresh_if_due();
+            }
+            Op::RevokePaired { key } => {
+                let target = key.trim().to_ascii_lowercase();
+                if sh.pairing.revoke(&target) {
+                    let txs: Vec<_> = sh
+                        .session_kicks
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .filter(|(k, _)| *k == target)
+                        .map(|(_, tx)| tx.clone())
+                        .collect();
+                    for tx in txs {
+                        let _ = tx.send(());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -376,6 +436,7 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
+        self.refresh_task.abort();
         self.task.abort();
         self.shared.events.close();
     }
@@ -401,6 +462,7 @@ impl HostEvents for Shared {
             .unwrap()
             .retain(|c| c.id != session_id);
         self.report_controllers();
+        self.pairing.on_session_ended();
     }
 
     fn offline(&self) {
@@ -429,10 +491,11 @@ mod tests {
             ip: "1.2.3.4".into(),
             safety: "482-913".into(),
             just_paired: true,
+            mode: SessionMode::Control,
         };
         assert_eq!(
             serde_json::to_value(&v).unwrap(),
-            json!({ "id": "18446744073709551615", "key": "ab".repeat(32), "name": "PC", "ip": "1.2.3.4", "safety": "482-913", "justPaired": true })
+            json!({ "id": "18446744073709551615", "key": "ab".repeat(32), "name": "PC", "ip": "1.2.3.4", "safety": "482-913", "justPaired": true, "mode": "control" })
         );
     }
 
@@ -472,6 +535,9 @@ mod tests {
             r#"{"op":"displays","displays":[]}"#,
             r#"{"op":"newPairingCode"}"#,
             r#"{"op":"forgetPaired"}"#,
+            r#"{"op":"setRefreshPolicy","policy":"hourly"}"#,
+            r#"{"op":"refreshIfDue"}"#,
+            r#"{"op":"revokePaired","key":"abab"}"#,
         ] {
             serde_json::from_str::<Op>(op).unwrap_or_else(|e| panic!("{op}: {e}"));
         }

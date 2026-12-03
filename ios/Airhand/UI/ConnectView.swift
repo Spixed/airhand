@@ -122,6 +122,16 @@ struct ConnectView: View {
                 }
                 HStack(spacing: 10) {
                     PasteButton(payloadType: String.self) { strings in
+                        if let inv = strings.lazy.compactMap({ Invite.parse($0) }).first {
+                            DispatchQueue.main.async {
+                                digits = inv.code
+                                if let p = inv.pairing {
+                                    focused = false
+                                    app.connect(code: inv.code, pairing: p)
+                                }
+                            }
+                            return
+                        }
                         guard let code = strings.lazy.compactMap({ Code.find($0) }).first else {
                             DispatchQueue.main.async { app.show(L.t("connect_no_code_in_clipboard")) }
                             return

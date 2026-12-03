@@ -97,7 +97,7 @@ struct SettingsView: View {
                     NavigationLink {
                         DefaultQualitySettingsPage(app: app)
                     } label: {
-                        let q = app.settings.resolvedQuality(fallbackCodec: VideoDecoder.decodable.first ?? .h264)
+                        let q = app.settings.resolvedQuality(fallbackCodec: Codec.priority.first { VideoDecoder.decodable.contains($0) } ?? .h264)
                         LabeledContent(
                             L.t("default_quality"),
                             value: Preset.match(q).map { L.t("preset_\($0.rawValue)") } ?? L.t("preset_custom"),
@@ -252,15 +252,17 @@ struct DefaultQualitySettingsPage: View {
     @Bindable var app: AppModel
 
     var body: some View {
-        let usable = VideoDecoder.decodable.reversed()
-        let fallback = usable.first ?? .h264
+        let usable = Codec.priority.reversed().filter { VideoDecoder.decodable.contains($0) }
+        let fallback = Codec.priority.first { VideoDecoder.decodable.contains($0) } ?? .h264
         List {
             QualityControlsSections(
                 quality: Binding(
                     get: { app.settings.resolvedQuality(fallbackCodec: fallback) },
-                    set: { next in app.settings.applyQuality(next) },
+                    set: { next in app.settings.applyQualityParams(next) },
                 ),
-                usableCodecs: Array(usable),
+                usableCodecs: usable,
+                autoCodec: Codec.fromWire(app.settings.codec) == nil,
+                onSelectCodec: { c in app.settings.applyCodecPref(c) },
             )
         }
         .scrollContentBackground(.hidden)

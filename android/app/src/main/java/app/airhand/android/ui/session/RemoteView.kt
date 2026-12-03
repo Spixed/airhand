@@ -82,6 +82,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     /** 只看画面（电视）：不处理触摸、不发送输入 */
     var interactive = true
 
+    /** 是否具有控制权（仅观看模式下允许本地捏合缩放/平移，但禁止发出远控输入） */
+    var canControl = true
+
     /** 弹出软键盘时为 true（这时视图才是一个"编辑框"） */
     var keyboardWanted = false
 
@@ -106,31 +109,44 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
         override fun contentSize() = content.width() to content.height()
         override fun move(nx: Float, ny: Float) {
+            if (!canControl) return
             overlay.invalidate()
             host.onInput(listOf(Input.move(nx, ny)), false)
         }
 
         override fun delta(nx: Float, ny: Float) {
+            if (!canControl) return
             // 画面宽 / 高的几分之几 → 被控端的像素（不知道对方屏幕多大时按画面的大小）
             val (w, h) = remoteSize ?: (videoW to videoH)
             sendDelta(nx * w, ny * h)
         }
 
-        override fun button(button: String, down: Boolean) = host.onInput(listOf(Input.button(button, down)), true)
-        override fun wheel(dx: Int, dy: Int) = host.onInput(listOf(Input.wheel(dx, dy)), false)
+        override fun button(button: String, down: Boolean) {
+            if (canControl) host.onInput(listOf(Input.button(button, down)), true)
+        }
+
+        override fun wheel(dx: Int, dy: Int) {
+            if (canControl) host.onInput(listOf(Input.wheel(dx, dy)), false)
+        }
         override fun zoom(factor: Float, fx: Float, fy: Float) = zoomBy(factor, fx, fy)
         override fun pan(dx: Float, dy: Float) = panBy(dx, dy)
         override fun follow() = followCursor()
         override fun haptic() {
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (canControl) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         }
 
-        override fun ripple(x: Float, y: Float) = overlay.ripple(x, y)
-        override fun toggleKeyboard() = host.onToggleKeyboard()
+        override fun ripple(x: Float, y: Float) {
+            if (canControl) overlay.ripple(x, y)
+        }
+
+        override fun toggleKeyboard() {
+            if (canControl) host.onToggleKeyboard()
+        }
 
         // 按下 / 抬起马上发，移动和别的移动一起合并着发（8 ms 一批）
-        override fun touch(id: Int, phase: String, nx: Float, ny: Float) =
-            host.onInput(listOf(Input.touch(id, phase, nx, ny)), phase != Gestures.MOVE)
+        override fun touch(id: Int, phase: String, nx: Float, ny: Float) {
+            if (canControl) host.onInput(listOf(Input.touch(id, phase, nx, ny)), phase != Gestures.MOVE)
+        }
     }, timers, ViewConfiguration.get(context).scaledTouchSlop.toFloat(), density)
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -549,7 +565,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             if (ripples.isNotEmpty()) postInvalidateOnAnimation()
 
             // 光标已经画在画面里了（对方拖动、缩放窗口等）：默认照样画（跟手），设置里关掉了就只看画面里的
-            if (!showCursor || !cursor.visible || hiddenWhilePressed || (cursor.inFrame && !localCursor) || content.width() <= 0f) return
+            if (!canControl || !showCursor || !cursor.visible || hiddenWhilePressed || (cursor.inFrame && !localCursor) || content.width() <= 0f) return
             val x = content.left + gestures.cursorX * content.width()
             val y = content.top + gestures.cursorY * content.height()
             val bmp: Bitmap? = cursor.bitmap
@@ -739,7 +755,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
-        if (!interactive || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
+        if (!interactive || !canControl || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
         // 鼠标指针停在哪（编辑方案时也记着）：被系统改成滑动的滚轮从这里开始
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) swipeWheel.pointerAt(e.x, e.y)
         // 编辑方案时不操作对方
@@ -895,7 +911,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 返回、音量键等留给本机；电视上、编辑游戏按键时不发。返回是否发了
      */
     fun hardwareKey(e: KeyEvent): Boolean {
-        if (!interactive || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
+        if (!interactive || !canControl || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
         if (e.device?.isVirtual != false) return false
         return host.keyboard.key(e)
     }
@@ -917,10 +933,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     /** 外接键盘（连上之前、断线时）和软键盘发来的按键：原样发过去（返回、音量键留给本机） */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        if (interactive && passKey(event)) host.keyboard.key(event) else super.onKeyDown(keyCode, event)
+        if (interactive && canControl && passKey(event)) host.keyboard.key(event) else super.onKeyDown(keyCode, event)
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-        if (interactive && passKey(event)) host.keyboard.key(event) else super.onKeyUp(keyCode, event)
+        if (interactive && canControl && passKey(event)) host.keyboard.key(event) else super.onKeyUp(keyCode, event)
 
     private fun passKey(e: KeyEvent): Boolean {
         if (e.keyCode in LOCAL_KEYS) return false
