@@ -72,9 +72,11 @@ import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.Native
+import app.airhand.android.core.Pairing
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
@@ -155,11 +157,11 @@ private fun TvHome(onSettings: () -> Unit) {
     fun connect(c: String) {
         // 输入的是配对码：带着它连刚才那台
         pairingFor?.let { target ->
-            if (!app.airhand.android.core.Pairing.isValid(c)) return
+            if (!Pairing.isValid(c)) return
             pairingFor = null
             error = null
             code = ""
-            app.startSession(target, viewOnly = true, pairing = app.airhand.android.core.Pairing.normalize(c))
+            app.startSession(target, viewOnly = true, pairing = Pairing.normalize(c))
             return
         }
         val parsed = Code.parse(c) ?: run {
@@ -337,20 +339,20 @@ private fun TvHome(onSettings: () -> Unit) {
 
     pairingFor?.let { target ->
         val hint = stringResource(R.string.pairing_hint)
-        app.airhand.android.ui.EditTextDialog(
+        EditTextDialog(
             title = stringResource(R.string.pairing_title),
             initial = "",
             label = stringResource(R.string.pairing_label),
             supporting = error,
             placeholder = "Ab23 Cd45",
             keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
-            validate = { if (app.airhand.android.core.Pairing.isValid(it)) null else hint },
+            validate = { if (Pairing.isValid(it)) null else hint },
             onDismiss = { pairingFor = null },
             onSave = {
                 pairingFor = null
                 error = null
                 code = ""
-                app.startSession(target, viewOnly = true, pairing = app.airhand.android.core.Pairing.normalize(it))
+                app.startSession(target, viewOnly = true, pairing = Pairing.normalize(it))
             },
         )
     }

@@ -369,8 +369,10 @@ data class ShortcutItem(
             val out = ArrayList<ShortcutItem>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id").ifBlank { continue }
-                val label = o.optString("label").ifBlank { continue }
+                val id = o.optString("id")
+                if (id.isBlank()) continue
+                val label = o.optString("label")
+                if (label.isBlank()) continue
                 val ks = o.optJSONArray("keys") ?: continue
                 val keys = (0 until ks.length()).mapNotNull { j -> ks.optString(j).takeIf { it.isNotBlank() } }
                 if (keys.isNotEmpty()) out += ShortcutItem(id, label, keys)

@@ -113,6 +113,7 @@ impl MacInjector {
         self.check_permission();
         for ev in events {
             match ev {
+                InputEvent::SyncLocks { .. } => {}
                 InputEvent::MouseMove { x, y, .. } => {
                     let p = self.global_point(display, *x, *y);
                     self.mouse_move(p);

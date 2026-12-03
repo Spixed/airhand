@@ -84,6 +84,7 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Preset
+import app.airhand.android.core.Quality
 import app.airhand.android.core.ThemeMode
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
@@ -230,7 +231,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     val defQ = s.resolvedQuality(VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264)
                     val matched = Preset.match(defQ)
                     val qLabel = matched?.let { presetName(it) }
-                        ?: "${if (defQ.maxShort == 0) stringResource(R.string.quality_native) else "${defQ.maxShort}p"} · ${defQ.fps}fps · ${app.airhand.android.core.Quality.formatKbps(defQ.kbps)}"
+                        ?: "${if (defQ.maxShort == 0) stringResource(R.string.quality_native) else "${defQ.maxShort}p"} · ${defQ.fps}fps · ${Quality.formatKbps(defQ.kbps)}"
                     Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), qLabel) { dialog = "preset" }
                     Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
                         app.updateSettings { it.copy(showStats = v) }
