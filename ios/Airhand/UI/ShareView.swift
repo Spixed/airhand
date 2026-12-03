@@ -18,6 +18,7 @@ struct ShareView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    allowAssistCard
                     if let live {
                         sharing(live)
                     } else {
@@ -60,6 +61,18 @@ struct ShareView: View {
         .confirmationDialog(L.t("share_stop_title"), isPresented: $confirmStop, titleVisibility: .visible) {
             Button(L.t("share_stop"), role: .destructive) { HostCommand.send("stop") }
         } message: { Text(L.t("share_stop_text")) }
+    }
+
+    private var allowAssistCard: some View {
+        Card {
+            Toggle(isOn: Binding(get: { app.settings.allowRemoteAssist }, set: { app.setAllowRemoteAssist($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L.t("allow_remote_assist")).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
+                    Text(L.t("allow_remote_assist_desc")).font(.caption).foregroundStyle(Theme.sub)
+                }
+            }
+            .tint(Theme.accent)
+        }
     }
 
     // ── 没在共享 ──
@@ -172,16 +185,37 @@ struct ShareView: View {
                                 .font(.caption.weight(.semibold)).foregroundStyle(Theme.bad)
                         }
                         ForEach(live.pairedDevices) { dev in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(dev.note.isEmpty ? (dev.name.isEmpty ? L.t("unknown_device") : dev.name) : dev.note)
-                                        .font(.subheadline).foregroundStyle(Theme.text)
-                                    Text(String(dev.key.prefix(8)))
-                                        .font(.caption2).foregroundStyle(Theme.sub).monospaced()
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(dev.note.isEmpty ? (dev.name.isEmpty ? L.t("unknown_device") : dev.name) : dev.note)
+                                            .font(.subheadline).foregroundStyle(Theme.text)
+                                        Text(String(dev.key.prefix(8)))
+                                            .font(.caption2).foregroundStyle(Theme.sub).monospaced()
+                                    }
+                                    Spacer()
+                                    Text(L.t("share_badge_watch"))
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 7).padding(.vertical, 2)
+                                        .background(Theme.cardHi, in: Capsule())
+                                        .foregroundStyle(Theme.sub)
+                                    Button(L.t("share_revoke_device")) { revokeTarget = dev }
+                                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.bad)
                                 }
-                                Spacer()
-                                Button(L.t("share_revoke_device")) { revokeTarget = dev }
-                                    .font(.caption.weight(.semibold)).foregroundStyle(Theme.bad)
+                                HStack(spacing: 8) {
+                                    permTogglePill(L.t("share_perm_clipboard"), on: dev.permissions.clipboard) {
+                                        var next = dev.permissions
+                                        next.clipboard.toggle()
+                                        next.control = false
+                                        app.updatePairedPermissions(dev.key, permissions: next)
+                                    }
+                                    permTogglePill(L.t("share_perm_files"), on: dev.permissions.files) {
+                                        var next = dev.permissions
+                                        next.files.toggle()
+                                        next.control = false
+                                        app.updatePairedPermissions(dev.key, permissions: next)
+                                    }
+                                }
                             }
                         }
                     } else if live.pairedCount > 0 {
@@ -219,24 +253,54 @@ struct ShareView: View {
             } else {
                 ForEach(live.viewers) { v in
                     Card {
-                        HStack(spacing: 12) {
-                            DeviceIcon(os: .unknown, size: 40)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(v.name.isEmpty ? L.t("unknown_device") : v.name).font(.headline).foregroundStyle(Theme.text)
-                                    if v.justPaired {
-                                        Text(L.t("share_paired_badge")).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(Theme.accentSoft, in: Capsule()).foregroundStyle(Theme.accent)
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 12) {
+                                DeviceIcon(os: .unknown, size: 40)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(v.name.isEmpty ? L.t("unknown_device") : v.name).font(.headline).foregroundStyle(Theme.text)
+                                        if v.justPaired {
+                                            Text(L.t("share_paired_badge")).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
+                                                .background(Theme.accentSoft, in: Capsule()).foregroundStyle(Theme.accent)
+                                        }
+                                        Text(L.t("share_badge_watch")).font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(Theme.cardHi, in: Capsule()).foregroundStyle(Theme.sub)
                                     }
+                                    Text("\(v.ip) · \(L.t("session_safety", v.safety))").font(.caption).foregroundStyle(Theme.sub)
                                 }
-                                Text("\(v.ip) · \(L.t("session_safety", v.safety))").font(.caption).foregroundStyle(Theme.sub)
+                                Spacer()
                             }
-                            Spacer()
+                            HStack(spacing: 8) {
+                                permTogglePill(L.t("share_perm_clipboard"), on: v.permissions.clipboard) {
+                                    var next = v.permissions
+                                    next.clipboard.toggle()
+                                    next.control = false
+                                    app.grantSessionPermissions(v.id, permissions: next)
+                                }
+                                permTogglePill(L.t("share_perm_files"), on: v.permissions.files) {
+                                    var next = v.permissions
+                                    next.files.toggle()
+                                    next.control = false
+                                    app.grantSessionPermissions(v.id, permissions: next)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    private func permTogglePill(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(on ? Theme.accent : Theme.cardHi, in: Capsule())
+                .foregroundStyle(on ? Color.white : Theme.sub)
+        }
+        .buttonStyle(.plain)
     }
 }
 

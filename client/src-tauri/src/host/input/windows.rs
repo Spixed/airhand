@@ -10,15 +10,17 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
@@ -30,10 +32,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow,
-    GetSystemMetrics, GetWindowThreadProcessId, HWND_MESSAGE, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    GetShellWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    HWND_MESSAGE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    WindowFromPoint,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
 
 use super::keymap::{self, Key};
 
@@ -41,7 +44,9 @@ use super::keymap::{self, Key};
 /// （见 `host::virtual_display` 的 `block`）。别的程序也能注入输入（屏幕键盘、按键精灵），只看"是不是注入的"不够
 pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
 
-const SECURITY_MANDATORY_HIGH_RID: u32 = 0x3000;
+const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
+const MAIN_CONTROLS_LOGICAL_W: f64 = 92.0;
+const MAIN_CONTROLS_LOGICAL_H: f64 = 34.0;
 
 static SELF_EXE: LazyLock<Option<PathBuf>> = LazyLock::new(|| std::env::current_exe().ok());
 
@@ -52,11 +57,20 @@ pub struct WinInjector {
     batch: Vec<INPUT>,
     admin_uac: bool,
     expected_caps: Option<bool>,
+    sas_requested: bool,
 }
 
 impl WinInjector {
     pub fn set_admin_uac(&mut self, allow: bool) {
         self.admin_uac = allow;
+    }
+
+    fn has_ctrl_and_alt(&self) -> bool {
+        let ctrl = self.keys.contains(&Key::Scan(0x1D, false))
+            || self.keys.contains(&Key::Scan(0x1D, true));
+        let alt = self.keys.contains(&Key::Scan(0x38, false))
+            || self.keys.contains(&Key::Scan(0x38, true));
+        ctrl && alt
     }
 
     fn sync_caps_if_needed(&mut self, want: bool) {
@@ -73,9 +87,30 @@ pub(crate) fn caps_mismatch_needs_toggle(host_caps_on: bool, controller_caps_on:
     host_caps_on != controller_caps_on
 }
 
-/// 高完整性级别 / SYSTEM（`SECURITY_MANDATORY_HIGH_RID = 0x3000` 及以上）判定。
-pub(crate) fn is_elevated_integrity(rid: u32) -> bool {
-    rid >= SECURITY_MANDATORY_HIGH_RID
+/// 动态完整性级别判定：目标窗口 RID 是否严格高于当前宿主机桌面（`explorer.exe`）。
+pub(crate) fn is_elevated_above_desktop(target_rid: u32, desktop_rid: u32) -> bool {
+    target_rid > desktop_rid
+}
+
+/// 判断屏幕坐标 `(x, y)` 是否命中主窗口右上角控制按钮热区（最小化/最大化/关闭）。
+pub(crate) fn point_in_top_right_controls(
+    x: i32,
+    y: i32,
+    rect: (i32, i32, i32, i32),
+    dpi: u32,
+    logical_w: f64,
+    logical_h: f64,
+) -> bool {
+    let (left, top, right, bottom) = rect;
+    if right <= left || bottom <= top {
+        return false;
+    }
+    let scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
+    let w = (logical_w * scale).round() as i32;
+    let h = (logical_h * scale).round() as i32;
+    let hot_left = (right - w).max(left);
+    let hot_bottom = (top + h).min(bottom);
+    x >= hot_left && x < right && y >= top && y < hot_bottom
 }
 
 pub(crate) fn point_in_rects(x: i32, y: i32, rects: &[(i32, i32, i32, i32)]) -> bool {
@@ -221,6 +256,12 @@ impl WinInjector {
                         continue;
                     };
                     if *down {
+                        if code == "Delete" && self.has_ctrl_and_alt() {
+                            if !self.keys.contains(&k) {
+                                self.sas_requested = true;
+                            }
+                            continue;
+                        }
                         if code == "CapsLock" {
                             let host_on = unsafe { (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 };
                             self.expected_caps = Some(!host_on);
@@ -266,18 +307,21 @@ impl WinInjector {
 
     pub fn release_all(&mut self) {
         self.batch.clear();
+        self.sas_requested = false;
         self.push_release_all();
         self.flush(true);
     }
 
     fn flush(&mut self, release_only: bool) {
-        if self.batch.is_empty() {
+        let sas_requested = std::mem::take(&mut self.sas_requested);
+        if self.batch.is_empty() && !sas_requested {
             return;
         }
         let _ = INJECTOR.send(InputBatch {
             events: std::mem::take(&mut self.batch),
             admin_uac: self.admin_uac,
             release_only,
+            sas_requested,
         });
     }
 }
@@ -286,6 +330,7 @@ struct InputBatch {
     events: Vec<INPUT>,
     admin_uac: bool,
     release_only: bool,
+    sas_requested: bool,
 }
 
 fn process_image(pid: u32) -> Option<PathBuf> {
@@ -313,21 +358,81 @@ fn is_self_process(pid: u32) -> bool {
     process_image(pid).is_some_and(|p| p == *self_exe)
 }
 
-fn is_self_window(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() {
-        return false;
+fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if len <= 0 {
+        return String::new();
     }
-    if crate::host::popup::current_hwnd() == Some(hwnd.0 as isize) {
-        return true;
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+fn window_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    let mut rc = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rc) }
+        .is_ok()
+        .then_some((rc.left, rc.top, rc.right, rc.bottom))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SelfWindowKind {
+    #[default]
+    None,
+    MainControlsHotzone,
+    MainBody,
+    OtherSelf,
+}
+
+fn classify_self_window(hwnd: HWND, point: Option<(i32, i32)>) -> SelfWindowKind {
+    if hwnd.0.is_null() {
+        return SelfWindowKind::None;
+    }
+    let popup_hwnd = crate::host::popup::current_hwnd();
+    if popup_hwnd == Some(hwnd.0 as isize) {
+        return SelfWindowKind::OtherSelf;
     }
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
     let target = if !root.0.is_null() { root } else { hwnd };
-    if crate::host::popup::current_hwnd() == Some(target.0 as isize) {
-        return true;
+    if popup_hwnd == Some(target.0 as isize) {
+        return SelfWindowKind::OtherSelf;
     }
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(target, Some(&mut pid)) };
-    is_self_process(pid)
+    if !is_self_process(pid) {
+        return SelfWindowKind::None;
+    }
+    let title = window_title(target);
+    if title == crate::host::popup::POPUP_TITLE {
+        return SelfWindowKind::OtherSelf;
+    }
+    let is_main = crate::main_window_hwnd() == Some(target.0 as isize)
+        || title == "Airhand 控制台"
+        || title == "Airhand Console";
+    if is_main {
+        if let Some((x, y)) = point
+            && let Some(rect) = window_rect(target)
+        {
+            let dpi = unsafe { GetDpiForWindow(target) };
+            let dpi = if dpi == 0 { 96 } else { dpi };
+            if point_in_top_right_controls(
+                x,
+                y,
+                rect,
+                dpi,
+                MAIN_CONTROLS_LOGICAL_W,
+                MAIN_CONTROLS_LOGICAL_H,
+            ) {
+                return SelfWindowKind::MainControlsHotzone;
+            }
+        }
+        return SelfWindowKind::MainBody;
+    }
+    SelfWindowKind::OtherSelf
+}
+
+fn desktop_integrity_rid() -> u32 {
+    let shell = unsafe { GetShellWindow() };
+    window_integrity_rid(shell).unwrap_or(SECURITY_MANDATORY_MEDIUM_RID)
 }
 
 fn window_integrity_rid(hwnd: HWND) -> Option<u32> {
@@ -457,14 +562,33 @@ fn cached_tray_rects() -> Vec<(i32, i32, i32, i32)> {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct TargetProbe {
-    is_self: bool,
+    self_kind: SelfWindowKind,
     integrity_rid: Option<u32>,
 }
 
-fn probe_window(hwnd: HWND) -> TargetProbe {
+fn probe_window(hwnd: HWND, point: Option<(i32, i32)>) -> TargetProbe {
     TargetProbe {
-        is_self: is_self_window(hwnd),
+        self_kind: classify_self_window(hwnd, point),
         integrity_rid: window_integrity_rid(hwnd),
+    }
+}
+
+/// 通过动态加载系统 `sas.dll` 发送安全注意序列（SYSTEM 服务模式下传入 `AsUser = FALSE`）。
+fn send_sas() {
+    type SendSasFn = unsafe extern "system" fn(BOOL);
+    static SEND_SAS_FN: LazyLock<Option<SendSasFn>> = LazyLock::new(|| unsafe {
+        let Ok(lib) = LoadLibraryW(w!("sas.dll")) else {
+            tracing::debug!("sas.dll unavailable; SendSAS cannot be invoked");
+            return None;
+        };
+        let Some(proc) = GetProcAddress(lib, s!("SendSAS")) else {
+            tracing::debug!("SendSAS export missing in sas.dll");
+            return None;
+        };
+        Some(std::mem::transmute::<_, SendSasFn>(proc))
+    });
+    if let Some(f) = *SEND_SAS_FN {
+        unsafe { f(BOOL(0)) };
     }
 }
 
@@ -497,6 +621,7 @@ fn should_block_batch_with(
     batch: &InputBatch,
     cursor_pos: impl FnOnce() -> Option<(i32, i32)>,
     tray_rects: impl FnOnce() -> Vec<(i32, i32, i32, i32)>,
+    desktop_rid: impl FnOnce() -> u32,
     probe_point: impl FnOnce(i32, i32) -> TargetProbe,
     probe_foreground: impl FnOnce() -> TargetProbe,
 ) -> bool {
@@ -505,6 +630,13 @@ fn should_block_batch_with(
     }
     let (has_button_down, has_wheel) = classify_mouse_events(&batch.events);
     let has_keyboard = batch.events.iter().any(|e| e.r#type == INPUT_KEYBOARD);
+    let mut desktop_rid_fn = Some(desktop_rid);
+    let mut cached_desktop_rid = None;
+    let mut resolve_desktop_rid = || {
+        *cached_desktop_rid.get_or_insert_with(|| {
+            desktop_rid_fn.take().expect("desktop_rid resolved once")()
+        })
+    };
 
     if (has_button_down || has_wheel)
         && let Some((x, y)) = cursor_pos()
@@ -517,26 +649,38 @@ fn should_block_batch_with(
             }
         }
         let target = probe_point(x, y);
-        if target.is_self {
-            tracing::debug!("blocked remote mouse input targeting Airhand window");
-            return true;
+        match target.self_kind {
+            SelfWindowKind::None => {}
+            SelfWindowKind::MainControlsHotzone if has_button_down && !has_wheel => {
+                tracing::debug!(x, y, "allowed click on main window top-right controls");
+            }
+            _ => {
+                tracing::debug!("blocked remote mouse input targeting Airhand window");
+                return true;
+            }
         }
-        if !batch.admin_uac && target.integrity_rid.is_some_and(is_elevated_integrity) {
+        if !batch.admin_uac
+            && let Some(rid) = target.integrity_rid
+            && is_elevated_above_desktop(rid, resolve_desktop_rid())
+        {
             tracing::debug!(
-                "blocked remote mouse input targeting elevated High/SYSTEM window (admin_uac=false)"
+                "blocked remote mouse input targeting window elevated above host desktop (admin_uac=false)"
             );
             return true;
         }
     }
     if has_keyboard {
         let fg = probe_foreground();
-        if fg.is_self {
+        if fg.self_kind != SelfWindowKind::None {
             tracing::debug!("blocked remote keyboard input targeting Airhand window");
             return true;
         }
-        if !batch.admin_uac && fg.integrity_rid.is_some_and(is_elevated_integrity) {
+        if !batch.admin_uac
+            && let Some(rid) = fg.integrity_rid
+            && is_elevated_above_desktop(rid, resolve_desktop_rid())
+        {
             tracing::debug!(
-                "blocked remote keyboard input targeting elevated High/SYSTEM window (admin_uac=false)"
+                "blocked remote keyboard input targeting window elevated above host desktop (admin_uac=false)"
             );
             return true;
         }
@@ -552,8 +696,9 @@ fn should_block_batch(batch: &InputBatch) -> bool {
             unsafe { GetCursorPos(&mut pt) }.is_ok().then_some((pt.x, pt.y))
         },
         cached_tray_rects,
-        |x, y| probe_window(unsafe { WindowFromPoint(POINT { x, y }) }),
-        || probe_window(unsafe { GetForegroundWindow() }),
+        desktop_integrity_rid,
+        |x, y| probe_window(unsafe { WindowFromPoint(POINT { x, y }) }, Some((x, y))),
+        || probe_window(unsafe { GetForegroundWindow() }, None),
     )
 }
 
@@ -564,6 +709,18 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
         .name("airhand-input".into())
         .spawn(move || {
             while let Ok(batch) = rx.recv() {
+                if batch.sas_requested {
+                    if batch.admin_uac {
+                        send_sas();
+                    } else {
+                        tracing::debug!(
+                            "blocked remote Ctrl+Alt+Del (SendSAS) because admin_uac=false"
+                        );
+                    }
+                    if batch.events.is_empty() {
+                        continue;
+                    }
+                }
                 if !batch.release_only && !crate::host::desktop::follow_for_uac(batch.admin_uac) {
                     continue;
                 }
@@ -590,9 +747,23 @@ mod tests {
 
     #[test]
     fn layer1_target_and_integrity_checks() {
-        assert!(!is_elevated_integrity(0x2000)); // Medium
-        assert!(is_elevated_integrity(0x3000)); // High
-        assert!(is_elevated_integrity(0x4000)); // SYSTEM
+        // 标准 Medium (0x2000) 桌面：仅拦截严格高于 Medium 的 High / SYSTEM 窗口
+        assert!(!is_elevated_above_desktop(0x2000, 0x2000));
+        assert!(is_elevated_above_desktop(0x3000, 0x2000));
+        assert!(is_elevated_above_desktop(0x4000, 0x2000));
+
+        // UAC 关闭 / 内置 Administrator (0x3000) 桌面：放行同级 High 窗口，仅拦截 SYSTEM
+        assert!(!is_elevated_above_desktop(0x2000, 0x3000));
+        assert!(!is_elevated_above_desktop(0x3000, 0x3000));
+        assert!(is_elevated_above_desktop(0x4000, 0x3000));
+
+        // main 窗口右上角 92x34 控制按钮热区（100% 与 150% DPI）
+        let rect = (100, 100, 1140, 780);
+        assert!(point_in_top_right_controls(1100, 115, rect, 96, 92.0, 34.0));
+        assert!(!point_in_top_right_controls(1000, 115, rect, 96, 92.0, 34.0));
+        assert!(!point_in_top_right_controls(1100, 140, rect, 96, 92.0, 34.0));
+        assert!(point_in_top_right_controls(1010, 145, rect, 144, 92.0, 34.0));
+        assert!(!point_in_top_right_controls(995, 145, rect, 144, 92.0, 34.0));
 
         let rects = [(1700, 1000, 1740, 1040)];
         assert!(point_in_rects(1720, 1020, &rects));
@@ -619,6 +790,7 @@ mod tests {
             ],
             admin_uac: false,
             release_only: false,
+            sas_requested: false,
         };
 
         // 普通窗口上的滚轮：禁止扫描托盘且放行
@@ -630,8 +802,9 @@ mod tests {
                 tray_scans.set(tray_scans.get() + 1);
                 vec![(0, 0, 500, 500)]
             },
+            || 0x2000,
             |_, _| TargetProbe {
-                is_self: false,
+                self_kind: SelfWindowKind::None,
                 integrity_rid: Some(0x2000),
             },
             || TargetProbe::default(),
@@ -647,8 +820,9 @@ mod tests {
                 tray_scans.set(tray_scans.get() + 1);
                 vec![]
             },
+            || 0x2000,
             |_, _| TargetProbe {
-                is_self: true,
+                self_kind: SelfWindowKind::OtherSelf,
                 integrity_rid: Some(0x2000),
             },
             || TargetProbe::default(),
@@ -656,7 +830,7 @@ mod tests {
         assert!(blocked_self);
         assert_eq!(tray_scans.get(), 0);
 
-        // 高权限窗口上的滚轮（admin_uac=false）：仍拦截，且不扫托盘
+        // 高权限窗口上的滚轮（admin_uac=false）：Medium 桌面拦截 High，High 桌面放行 High
         let blocked_uac = should_block_batch_with(
             &wheel_batch,
             || Some((100, 100)),
@@ -664,14 +838,75 @@ mod tests {
                 tray_scans.set(tray_scans.get() + 1);
                 vec![]
             },
+            || 0x2000,
             |_, _| TargetProbe {
-                is_self: false,
+                self_kind: SelfWindowKind::None,
                 integrity_rid: Some(0x3000),
             },
             || TargetProbe::default(),
         );
         assert!(blocked_uac);
         assert_eq!(tray_scans.get(), 0);
+
+        let allowed_admin_desktop = should_block_batch_with(
+            &wheel_batch,
+            || Some((100, 100)),
+            || vec![],
+            || 0x3000,
+            |_, _| TargetProbe {
+                self_kind: SelfWindowKind::None,
+                integrity_rid: Some(0x3000),
+            },
+            || TargetProbe::default(),
+        );
+        assert!(!allowed_admin_desktop);
+
+        // 鼠标点击 main 右上角控制热区放行，主窗口其余区域拦截，键盘输入在 main 上仍拦截
+        let click_hotzone = InputBatch {
+            events: vec![mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)],
+            admin_uac: false,
+            release_only: false,
+            sas_requested: false,
+        };
+        assert!(!should_block_batch_with(
+            &click_hotzone,
+            || Some((1100, 115)),
+            || vec![],
+            || 0x2000,
+            |_, _| TargetProbe {
+                self_kind: SelfWindowKind::MainControlsHotzone,
+                integrity_rid: Some(0x2000),
+            },
+            || TargetProbe::default(),
+        ));
+        assert!(should_block_batch_with(
+            &click_hotzone,
+            || Some((500, 400)),
+            || vec![],
+            || 0x2000,
+            |_, _| TargetProbe {
+                self_kind: SelfWindowKind::MainBody,
+                integrity_rid: Some(0x2000),
+            },
+            || TargetProbe::default(),
+        ));
+        let key_batch = InputBatch {
+            events: vec![keybd(0x41, 0, KEYBD_EVENT_FLAGS(0))],
+            admin_uac: false,
+            release_only: false,
+            sas_requested: false,
+        };
+        assert!(should_block_batch_with(
+            &key_batch,
+            || None,
+            || vec![],
+            || 0x2000,
+            |_, _| TargetProbe::default(),
+            || TargetProbe {
+                self_kind: SelfWindowKind::MainControlsHotzone,
+                integrity_rid: Some(0x2000),
+            },
+        ));
 
         // 鼠标按键按下：会触发托盘扫描并在命中托盘矩形时拦截
         for flag in [
@@ -685,6 +920,7 @@ mod tests {
                 events: vec![mouse(flag, 0, 0, 0)],
                 admin_uac: false,
                 release_only: false,
+                sas_requested: false,
             };
             let blocked_tray = should_block_batch_with(
                 &click_batch,
@@ -693,6 +929,7 @@ mod tests {
                     scans.set(scans.get() + 1);
                     vec![(1700, 1000, 1740, 1040)]
                 },
+                || 0x2000,
                 |_, _| TargetProbe::default(),
                 || TargetProbe::default(),
             );

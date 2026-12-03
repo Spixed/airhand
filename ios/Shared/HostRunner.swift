@@ -37,6 +37,7 @@ final class HostRunner {
             "version": (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0",
             "displays": [DisplayInfo(index: 0, name: UIDevice.current.model, width: screen.width, height: screen.height, primary: true).json],
             "codecs": ScreenEncoder.codecs.map(\.wire), "input": false, "touch": false, "actions": [String](), "platform": "ios",
+            "allowRemoteAssist": s.allowRemoteAssist,
             "pairing": PairingFile.load() ?? NSNull(),
         ]
         if let c = SavedHostCode.load() { cfg["reclaim"] = ["code": c.code, "secret": c.secret] } else { cfg["reclaim"] = NSNull() }
@@ -157,6 +158,7 @@ final class HostRunner {
                             since: Int64(o.int("since") ?? 0),
                             note: o.str("note") ?? "",
                             lastConnected: Int64(o.int("lastConnected") ?? 0),
+                            permissions: SessionPermissions.parse(o.obj("permissions")),
                         )
                     }
                     let policy = st.str("refreshPolicy") ?? "afterSession"
@@ -170,8 +172,16 @@ final class HostRunner {
                 }
             case "controllers":
                 let list = (e.arr("list") ?? []).compactMap { $0 as? JSON }.map {
-                    HostLive.Viewer(id: $0.str("id") ?? "", key: $0.str("key") ?? "", name: $0.str("name") ?? "", ip: $0.str("ip") ?? "",
-                                    safety: $0.str("safety") ?? "", justPaired: $0.bool("justPaired"))
+                    HostLive.Viewer(
+                        id: $0.str("id") ?? "",
+                        key: $0.str("key") ?? "",
+                        name: $0.str("name") ?? "",
+                        ip: $0.str("ip") ?? "",
+                        safety: $0.str("safety") ?? "",
+                        justPaired: $0.bool("justPaired"),
+                        mode: $0.str("mode") ?? "watch",
+                        permissions: SessionPermissions.parse($0.obj("permissions")),
+                    )
                 }
                 for v in list where !announced.contains(v.key) {
                     announced.insert(v.key)
@@ -235,6 +245,33 @@ final class HostRunner {
                let err = Native.hostCall(host, Json.string(["op": "revokePaired", "key": key]))
             {
                 Log.warn("host revokePaired: \(err)")
+            }
+        case "setAllowRemoteAssist":
+            let allow = c.arg == "true"
+            if let err = Native.hostCall(host, Json.string(["op": "setAllowRemoteAssist", "allow": allow])) {
+                Log.warn("host setAllowRemoteAssist: \(err)")
+            }
+        case "grantSessionPermissions":
+            if let sid = c.arg,
+               let raw = c.payload?.data(using: .utf8),
+               let perms = Json.parse(raw),
+               let err = Native.hostCall(host, Json.string(["op": "grantSessionPermissions", "sessionId": sid, "permissions": perms]))
+            {
+                Log.warn("host grantSessionPermissions: \(err)")
+            }
+        case "downgradeSessionWatch":
+            if let sid = c.arg,
+               let err = Native.hostCall(host, Json.string(["op": "downgradeSessionWatch", "sessionId": sid]))
+            {
+                Log.warn("host downgradeSessionWatch: \(err)")
+            }
+        case "updatePairedPermissions":
+            if let key = c.arg,
+               let raw = c.payload?.data(using: .utf8),
+               let perms = Json.parse(raw),
+               let err = Native.hostCall(host, Json.string(["op": "updatePairedPermissions", "key": key, "permissions": perms]))
+            {
+                Log.warn("host updatePairedPermissions: \(err)")
             }
         default: break
         }

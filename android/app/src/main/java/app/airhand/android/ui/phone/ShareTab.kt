@@ -53,6 +53,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -84,6 +85,7 @@ import app.airhand.android.core.Invite
 import app.airhand.android.core.Pairing
 import app.airhand.android.core.RefreshPolicy
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.SessionPermissions
 import app.airhand.android.data.PairedDevice
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
@@ -116,6 +118,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     var confirmForget by remember { mutableStateOf(false) }
     var revokeTarget by remember { mutableStateOf<PairedDevice?>(null) }
     val pairing by app.pairing.flow.collectAsState()
+    val settings by app.settings.flow.collectAsState()
     var showA11yGuide by remember { mutableStateOf(false) }
     val perms = rememberPermissions()
 
@@ -155,6 +158,34 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
         )
+
+        Card(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.allow_remote_assist), style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        stringResource(R.string.allow_remote_assist_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = settings.allowRemoteAssist,
+                    onCheckedChange = { app.setAllowRemoteAssist(it) },
+                )
+            }
+        }
 
         if (!st.running) {
             Card(
@@ -223,6 +254,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 },
                 onNewCode = { HostService.newPairingCode() },
                 onRefreshPolicyChange = { policy -> app.setRefreshPolicy(policy) },
+                onUpdatePermissions = { key, next -> app.updatePairedPermissions(key, next) },
                 onRevokeDevice = { d -> revokeTarget = d },
                 onForget = { confirmForget = true },
             )
@@ -244,18 +276,54 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     )
                 } else {
                     Column(Modifier.padding(vertical = 8.dp)) {
-                        st.viewers.forEach { v ->
-                            Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(Brand.good))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
-                                    // 安全码：对方显示的是同一个，不一样就是中间有人
-                                    Text(
-                                        "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        st.viewers.forEachIndexed { idx, v ->
+                            if (idx > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (v.permissions.control) Brand.good else Brand.warn),
                                     )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
+                                        Text(
+                                            "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        stringResource(
+                                            when {
+                                                v.upgradeRequested -> R.string.share_upgrade_requested
+                                                v.permissions.control -> R.string.share_badge_control
+                                                else -> R.string.share_badge_watch
+                                            },
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (v.permissions.control) Brand.accent else Brand.warn,
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                PermissionChips(
+                                    perms = v.permissions,
+                                    onChange = { next -> HostService.grantSessionPermissions(v.id, next) },
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (v.upgradeRequested) {
+                                        TextButton(onClick = {
+                                            HostService.grantSessionPermissions(v.id, v.permissions.copy(control = true, watch = true))
+                                        }) {
+                                            Text(stringResource(R.string.share_allow_control))
+                                        }
+                                    } else if (v.permissions.control) {
+                                        TextButton(onClick = { HostService.downgradeSessionWatch(v.id) }) {
+                                            Text(stringResource(R.string.share_downgrade_watch), color = Brand.warn)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -410,6 +478,28 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun PermissionChips(perms: SessionPermissions, onChange: (SessionPermissions) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = perms.control,
+            onClick = { onChange(perms.copy(control = !perms.control, watch = true)) },
+            label = { Text(stringResource(R.string.share_perm_control)) },
+        )
+        FilterChip(
+            selected = perms.clipboard,
+            onClick = { onChange(perms.copy(clipboard = !perms.clipboard)) },
+            label = { Text(stringResource(R.string.share_perm_clipboard)) },
+        )
+        FilterChip(
+            selected = perms.files,
+            onClick = { onChange(perms.copy(files = !perms.files)) },
+            label = { Text(stringResource(R.string.share_perm_files)) },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun PairingCard(
     code: String?,
     locked: Boolean,
@@ -418,6 +508,7 @@ private fun PairingCard(
     onCopy: () -> Unit,
     onNewCode: () -> Unit,
     onRefreshPolicyChange: (RefreshPolicy) -> Unit,
+    onUpdatePermissions: (String, SessionPermissions) -> Unit,
     onRevokeDevice: (PairedDevice) -> Unit,
     onForget: () -> Unit,
 ) {
@@ -492,21 +583,24 @@ private fun PairingCard(
                 paired.forEach { dev ->
                     val title = dev.note.ifBlank { dev.name.ifBlank { stringResource(R.string.unknown_device) } }
                     val time = if (dev.lastConnected > 0) Messages.ago(ctx, dev.lastConnected) else Messages.ago(ctx, dev.since)
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(title, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                listOf(dev.key.take(8), time).filter { it.isNotBlank() }.joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(title, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    listOf(dev.key.take(8), time).filter { it.isNotBlank() }.joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { onRevokeDevice(dev) }) {
+                                Text(stringResource(R.string.share_revoke_device), color = MaterialTheme.colorScheme.error)
+                            }
                         }
-                        TextButton(onClick = { onRevokeDevice(dev) }) {
-                            Text(stringResource(R.string.share_revoke_device), color = MaterialTheme.colorScheme.error)
-                        }
+                        PermissionChips(
+                            perms = dev.permissions,
+                            onChange = { next -> onUpdatePermissions(dev.key, next) },
+                        )
                     }
                 }
             }

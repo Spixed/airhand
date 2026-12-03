@@ -190,6 +190,15 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(legacyDecoded.subtitle, "")
         XCTAssertEqual(legacyDecoded.keys, ["ControlLeft", "KeyC"])
     }
+
+    func testWatchModeAndDrawCursorSerialize() {
+        let q = Quality(fps: 60, kbps: 4000, maxShort: 1080, adaptive: true, codec: .h264, drawCursor: true)
+        XCTAssertEqual(q.json["drawCursor"] as? Bool, true)
+        let cmd = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false, mode: "watch")
+        XCTAssertEqual(cmd.str("mode"), "watch")
+        let defaultQ = Quality(fps: 60, kbps: 4000, maxShort: 1080)
+        XCTAssertNil(defaultQ.json["drawCursor"])
+    }
 }
 
 final class CodecTests: XCTestCase {

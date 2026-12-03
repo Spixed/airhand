@@ -1,5 +1,26 @@
 (function () {
   var lastRenderedKey = "";
+  var collapsed = false;
+  var lastSizeKey = "";
+  var resizeRaf = 0;
+  var IS_WINDOWS = typeof navigator !== "undefined" && /Win/.test(navigator.platform || navigator.userAgent || "");
+
+  function scheduleResize() {
+    if (resizeRaf) cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(function () {
+      resizeRaf = 0;
+      var card = document.getElementById("card");
+      if (!card) return;
+      var rect = card.getBoundingClientRect();
+      var w = Math.ceil(rect.width);
+      var h = Math.ceil(rect.height);
+      if (w <= 0 || h <= 0) return;
+      var key = w + "x" + h;
+      if (key === lastSizeKey) return;
+      lastSizeKey = key;
+      invoke("host_popup_resize", { width: w, height: h }).catch(function () {});
+    });
+  }
 
   function invoke(cmd, args) {
     if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function") {
@@ -27,12 +48,22 @@
   function showError(msg) {
     var el = document.getElementById("err");
     if (el) el.textContent = formatError(msg);
+    scheduleResize();
+  }
+
+  function setCollapsed(next) {
+    collapsed = !!next;
+    var card = document.getElementById("card");
+    if (card) card.classList.toggle("collapsed", collapsed);
+    scheduleResize();
   }
 
   function render(state) {
     var container = document.getElementById("sessions");
     var headerSafety = document.getElementById("headerSafety");
     var dot = document.getElementById("dot");
+    var capsuleDot = document.getElementById("capsuleDot");
+    var capsuleText = document.getElementById("capsuleText");
     if (!container) return;
 
     var list = (state && state.controllers) || [];
@@ -43,13 +74,23 @@
     container.innerHTML = "";
     if (!list.length) {
       if (headerSafety) headerSafety.textContent = "---";
+      if (capsuleText) capsuleText.textContent = "Airhand";
+      scheduleResize();
       return;
     }
 
     var first = list[0];
     if (headerSafety) headerSafety.textContent = first.safety || "---";
-    if (dot) {
-      dot.className = "dot " + (first.pendingApproval ? "pending" : first.permissions && first.permissions.control ? "" : "watch");
+    var hasPending = list.some(function (c) { return !!c.pendingApproval || !!c.upgradeRequested; });
+    var anyControl = list.some(function (c) { return !!(c.permissions && c.permissions.control); });
+    var dotClass = "dot " + (hasPending ? "pending" : anyControl ? "" : "watch");
+    if (dot) dot.className = dotClass;
+    if (capsuleDot) capsuleDot.className = dotClass;
+    if (capsuleText) {
+      var modeLabel = hasPending ? "待确认" : anyControl ? "控制中" : "仅观摩";
+      capsuleText.textContent = list.length > 1
+        ? ("Airhand · " + list.length + " 个会话")
+        : ("Airhand · " + modeLabel);
     }
 
     list.forEach(function (c) {
@@ -110,13 +151,14 @@
         wrap.appendChild(row);
       } else {
         var toggles = document.createElement("div");
-        toggles.className = "toggles";
-        [
+        toggles.className = "toggles" + (IS_WINDOWS ? "" : " no-uac");
+        var permPairs = [
           ["control", "键鼠"],
           ["files", "文件"],
-          ["clipboard", "剪贴板"],
-          ["adminUac", "UAC"]
-        ].forEach(function (pair) {
+          ["clipboard", "剪贴板"]
+        ];
+        if (IS_WINDOWS) permPairs.push(["adminUac", "UAC"]);
+        permPairs.forEach(function (pair) {
           var key = pair[0];
           var btn = document.createElement("button");
           btn.type = "button";
@@ -152,6 +194,7 @@
       }
       container.appendChild(wrap);
     });
+    scheduleResize();
   }
 
   function act(cmd, args) {
@@ -180,6 +223,50 @@
         invoke("plugin:window|start_dragging").catch(function () {});
       });
     }
+    var collapseBtn = document.getElementById("collapseBtn");
+    if (collapseBtn) {
+      collapseBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        setCollapsed(true);
+      });
+    }
+    var expandBtn = document.getElementById("expandBtn");
+    if (expandBtn) {
+      expandBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        setCollapsed(false);
+      });
+    }
+    var capsule = document.getElementById("capsuleBar");
+    if (capsule) {
+      var dragOrigin = null;
+      var dragging = false;
+      capsule.addEventListener("mousedown", function (e) {
+        if (e.button !== 0) return;
+        if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) return;
+        dragOrigin = { x: e.clientX, y: e.clientY };
+        dragging = false;
+      });
+      capsule.addEventListener("mousemove", function (e) {
+        if (!dragOrigin || dragging || (e.buttons & 1) === 0) return;
+        if (Math.abs(e.clientX - dragOrigin.x) >= 4 || Math.abs(e.clientY - dragOrigin.y) >= 4) {
+          dragging = true;
+          invoke("plugin:window|start_dragging").catch(function () {});
+        }
+      });
+      window.addEventListener("mouseup", function () {
+        if (dragOrigin && !dragging) {
+          setCollapsed(false);
+        }
+        dragOrigin = null;
+        dragging = false;
+      });
+    }
+    var card = document.getElementById("card");
+    if (card && typeof ResizeObserver === "function") {
+      new ResizeObserver(scheduleResize).observe(card);
+    }
+    scheduleResize();
     refresh();
     setInterval(refresh, 1200);
   });

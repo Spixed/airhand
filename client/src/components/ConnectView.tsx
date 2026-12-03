@@ -23,6 +23,7 @@ import {
   type ParsedInvite,
 } from "../lib/invite";
 import { errorText, problemText } from "../lib/messages";
+import { OS } from "../lib/platform";
 import { store, useStore } from "../lib/store";
 import { FixedCodeModal } from "./FixedCodeModal";
 import {
@@ -339,7 +340,9 @@ function ControllerPermissionsModal({
   const [perms, setPerms] = useState<SessionPermissions>(controller.permissions);
   const [busy, setBusy] = useState(false);
 
-  const keys: (keyof SessionPermissions)[] = ["watch", "control", "clipboard", "files", "terminal", "privacy", "adminUac"];
+  const keys: (keyof SessionPermissions)[] = OS === "win"
+    ? ["watch", "control", "clipboard", "files", "terminal", "privacy", "adminUac"]
+    : ["watch", "control", "clipboard", "files", "terminal", "privacy"];
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
@@ -357,7 +360,7 @@ function ControllerPermissionsModal({
             </label>
           ))}
         </div>
-        {perms.adminUac && (
+        {OS === "win" && perms.adminUac && (
           <div className="uu-banner-warn" style={{ marginTop: 12 }}>
             <IconWarn size={15} />
             <span>{t("paired.uacWarning")}</span>

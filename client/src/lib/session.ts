@@ -709,14 +709,17 @@ export class RemoteSession {
       case "fileError":
         this.notice = { kind: "fileError", name: ev.name, error: ev.error };
         break;
-      case "permissions":
+      case "permissions": {
+        const prevMode = this.mode;
         this.permissions = ev.permissions;
         this.mode = ev.permissions.control ? "control" : "watch";
+        this.input.interactive = this.canControl;
         if (!this.canControl) {
           this.releaseAll();
-          this.input.interactive = false;
         }
+        if (this.mode !== prevMode) this.pushSettings();
         break;
+      }
       case "notice": {
         const n = ev.notice;
         if (n.kind === "captureRecovered" || n.kind === "audioRecovered") {
@@ -1431,10 +1434,9 @@ export class RemoteSession {
    */
   private effectiveSettings(): QualitySettings {
     const s = { ...this.settings };
-    // 游戏模式：让对方把光标画进画面里（本机指针锁定着、不显示，看到的就是对方真实的光标）。它跟着鼠标模式走，
-    // 不算画质：保存的画质里就算带着也不用
+    // 游戏模式与观看模式：让对方把光标画进画面里，它跟着模式走，不算持久化画质参数
     delete s.drawCursor;
-    if (this.input.mode === "game") s.drawCursor = true;
+    if (this.input.mode === "game" || this.mode === "watch") s.drawCursor = true;
     if (!this.visible && !this.popouts.size) s.fps = Math.min(s.fps, BACKGROUND_FPS);
     return s;
   }

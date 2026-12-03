@@ -17,6 +17,7 @@ mod session;
 pub mod video;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -71,10 +72,17 @@ pub struct HostConfig {
     /// 告诉控制端的平台（默认 Android）。iOS 只能被看：不能操作是这个平台本来就这样，不提示"缺少权限"
     #[serde(default = "default_platform")]
     pub platform: Platform,
+    /// 是否允许其他人远程协助本机（默认 true）
+    #[serde(default = "default_true")]
+    pub allow_remote_assist: bool,
 }
 
 fn default_platform() -> Platform {
     Platform::Android
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -115,6 +123,25 @@ pub enum Op {
     RefreshIfDue,
     /// 单设备撤销（按 64 位公钥 hex 移除并立即踢出该设备活跃会话）
     RevokePaired { key: String },
+    /// 开关「允许他人远程协助」
+    SetAllowRemoteAssist { allow: bool },
+    /// 实时调整某个活跃会话的权限
+    GrantSessionPermissions {
+        session_id: String,
+        permissions: SessionPermissions,
+    },
+    /// 将某个活跃会话降级为仅观看
+    DowngradeSessionWatch { session_id: String },
+    /// 更新某个已配对设备的持久权限，并同步到该设备的活跃会话
+    UpdatePairedPermissions {
+        key: String,
+        permissions: SessionPermissions,
+    },
+}
+
+pub(crate) enum SessionAction {
+    GrantPermissions(SessionPermissions),
+    Kick,
 }
 
 /// 会话开始时告诉控制端的信息，以及之后的变化
@@ -148,8 +175,10 @@ pub(crate) struct Shared {
     identity: Identity,
     /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
     pub files: Mutex<HashMap<u64, airhand_link::files::Files>>,
-    /// 活跃会话单设备撤销通知通道：session_id → (key_hex, kick_tx)
-    pub session_kicks: Mutex<HashMap<u64, (String, mpsc::UnboundedSender<()>)>>,
+    /// 活跃会话控制与撤销通道：session_id → (key_hex, action_tx)
+    pub session_actions: Mutex<HashMap<u64, (String, mpsc::UnboundedSender<SessionAction>)>>,
+    /// 是否允许新入站远程协助
+    pub allow_remote_assist: AtomicBool,
 }
 
 /// 配对状态交给 Kotlin：`{"type":"pairing","state":{code, locked, paired}}`，它保存下来、显示在"共享本机"页，
@@ -185,6 +214,11 @@ pub(crate) struct ControllerView {
     pub just_paired: bool,
     /// 会话接入模式（control / watch）
     pub mode: SessionMode,
+    /// 当前会话生效权限
+    pub permissions: SessionPermissions,
+    /// 控制端是否正在申请从仅观看升级为控制权
+    #[serde(rename = "upgradeRequested", default)]
+    pub upgrade_requested: bool,
 }
 
 impl Shared {
@@ -221,7 +255,38 @@ impl Shared {
             safety: admitted.safety.clone(),
             just_paired: admitted.admission == Admission::Paired,
             mode: admitted.mode,
+            permissions: admitted.permissions,
+            upgrade_requested: false,
         });
+        self.report_controllers();
+    }
+
+    pub fn update_controller_permissions(&self, session_id: u64, permissions: SessionPermissions) {
+        let mut list = self.controllers.lock().unwrap();
+        let Some(c) = list.iter_mut().find(|c| c.id == session_id) else {
+            return;
+        };
+        c.permissions = permissions;
+        c.mode = if permissions.control {
+            SessionMode::Control
+        } else {
+            SessionMode::Watch
+        };
+        c.upgrade_requested = false;
+        drop(list);
+        self.report_controllers();
+    }
+
+    pub fn set_upgrade_requested(&self, session_id: u64, requested: bool) {
+        let mut list = self.controllers.lock().unwrap();
+        let Some(c) = list.iter_mut().find(|c| c.id == session_id) else {
+            return;
+        };
+        if c.upgrade_requested == requested {
+            return;
+        }
+        c.upgrade_requested = requested;
+        drop(list);
         self.report_controllers();
     }
 }
@@ -231,6 +296,10 @@ impl Shared {
 impl Gate for Shared {
     fn identity(&self) -> Identity {
         self.identity.clone()
+    }
+
+    fn remote_assist_allowed(&self) -> bool {
+        self.allow_remote_assist.load(Ordering::Acquire)
     }
 
     fn begin_pairing(&self) -> Option<Box<dyn PairingAttempt + '_>> {
@@ -289,7 +358,8 @@ impl Host {
             pairing,
             identity,
             files: Mutex::default(),
-            session_kicks: Mutex::default(),
+            session_actions: Mutex::default(),
+            allow_remote_assist: AtomicBool::new(cfg.allow_remote_assist),
         });
         shared.pairing.refresh_if_due();
         let reclaim = cfg.reclaim.and_then(|s| {
@@ -416,7 +486,7 @@ impl Host {
                 let target = key.trim().to_ascii_lowercase();
                 if sh.pairing.revoke(&target) {
                     let txs: Vec<_> = sh
-                        .session_kicks
+                        .session_actions
                         .lock()
                         .unwrap()
                         .values()
@@ -424,7 +494,66 @@ impl Host {
                         .map(|(_, tx)| tx.clone())
                         .collect();
                     for tx in txs {
-                        let _ = tx.send(());
+                        let _ = tx.send(SessionAction::Kick);
+                    }
+                }
+            }
+            Op::SetAllowRemoteAssist { allow } => {
+                sh.allow_remote_assist.store(allow, Ordering::Release);
+            }
+            Op::GrantSessionPermissions {
+                session_id,
+                mut permissions,
+            } => {
+                if let Ok(sid) = session_id.trim().parse::<u64>() {
+                    permissions.admin_uac = false;
+                    if sh.info.lock().unwrap().platform == Platform::Ios {
+                        permissions.control = false;
+                    }
+                    if let Some((_, tx)) = sh.session_actions.lock().unwrap().get(&sid) {
+                        let _ = tx.send(SessionAction::GrantPermissions(permissions));
+                    }
+                }
+            }
+            Op::DowngradeSessionWatch { session_id } => {
+                if let Ok(sid) = session_id.trim().parse::<u64>() {
+                    let current = sh
+                        .controllers
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|c| c.id == sid)
+                        .map(|c| c.permissions)
+                        .unwrap_or_default();
+                    let downgraded = current.apply_mode(SessionMode::Watch);
+                    if let Some((_, tx)) = sh.session_actions.lock().unwrap().get(&sid) {
+                        let _ = tx.send(SessionAction::GrantPermissions(downgraded));
+                    }
+                }
+            }
+            Op::UpdatePairedPermissions {
+                key,
+                mut permissions,
+            } => {
+                let target = key.trim().to_ascii_lowercase();
+                permissions.admin_uac = false;
+                if sh.info.lock().unwrap().platform == Platform::Ios {
+                    permissions.control = false;
+                }
+                if sh
+                    .pairing
+                    .update_paired(&target, None, None, Some(permissions))
+                {
+                    let txs: Vec<_> = sh
+                        .session_actions
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .filter(|(k, _)| *k == target)
+                        .map(|(_, tx)| tx.clone())
+                        .collect();
+                    for tx in txs {
+                        let _ = tx.send(SessionAction::GrantPermissions(permissions));
                     }
                 }
             }
@@ -492,10 +621,22 @@ mod tests {
             safety: "482-913".into(),
             just_paired: true,
             mode: SessionMode::Control,
+            permissions: SessionPermissions::standard_control(),
+            upgrade_requested: false,
         };
         assert_eq!(
             serde_json::to_value(&v).unwrap(),
-            json!({ "id": "18446744073709551615", "key": "ab".repeat(32), "name": "PC", "ip": "1.2.3.4", "safety": "482-913", "justPaired": true, "mode": "control" })
+            json!({
+                "id": "18446744073709551615",
+                "key": "ab".repeat(32),
+                "name": "PC",
+                "ip": "1.2.3.4",
+                "safety": "482-913",
+                "justPaired": true,
+                "mode": "control",
+                "permissions": SessionPermissions::standard_control(),
+                "upgradeRequested": false,
+            })
         );
     }
 
@@ -510,6 +651,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.link.name, "Pixel 8");
+        assert!(cfg.allow_remote_assist);
         assert_eq!(cfg.codecs, [Codec::H264, Codec::H265]);
         assert_eq!(cfg.reclaim.unwrap().code, 123456);
         assert!(cfg.touch);
@@ -538,6 +680,10 @@ mod tests {
             r#"{"op":"setRefreshPolicy","policy":"hourly"}"#,
             r#"{"op":"refreshIfDue"}"#,
             r#"{"op":"revokePaired","key":"abab"}"#,
+            r#"{"op":"setAllowRemoteAssist","allow":false}"#,
+            r#"{"op":"downgradeSessionWatch","sessionId":"42"}"#,
+            r#"{"op":"grantSessionPermissions","sessionId":"42","permissions":{"watch":true,"control":false,"files":true,"terminal":false,"clipboard":true,"privacy":false,"adminUac":false}}"#,
+            r#"{"op":"updatePairedPermissions","key":"abab","permissions":{"watch":true,"control":true,"files":false,"terminal":false,"clipboard":true,"privacy":false,"adminUac":false}}"#,
         ] {
             serde_json::from_str::<Op>(op).unwrap_or_else(|e| panic!("{op}: {e}"));
         }

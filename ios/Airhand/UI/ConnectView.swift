@@ -5,6 +5,7 @@ import UIKit
 struct ConnectView: View {
     @Bindable var app: AppModel
     @State private var digits = ""
+    @State private var viewOnly = false
     @FocusState private var focused: Bool
     @State private var renaming: SavedDevice?
     @State private var newName = ""
@@ -120,6 +121,11 @@ struct ConnectView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .transition(.opacity)
                 }
+                Picker("", selection: $viewOnly) {
+                    Text(L.t("connect_mode_control")).tag(false)
+                    Text(L.t("connect_mode_watch")).tag(true)
+                }
+                .pickerStyle(.segmented)
                 HStack(spacing: 10) {
                     PasteButton(payloadType: String.self) { strings in
                         if let inv = strings.lazy.compactMap({ Invite.parse($0) }).first {
@@ -127,7 +133,7 @@ struct ConnectView: View {
                                 digits = inv.code
                                 if let p = inv.pairing {
                                     focused = false
-                                    app.connect(code: inv.code, pairing: p)
+                                    app.connect(code: inv.code, pairing: p, viewOnly: viewOnly)
                                 }
                             }
                             return
@@ -171,7 +177,7 @@ struct ConnectView: View {
         }
         focused = false
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        app.connect(code: code)
+        app.connect(code: code, viewOnly: viewOnly)
     }
 
     // ── 我的设备 ──
@@ -188,8 +194,11 @@ struct ConnectView: View {
                 }
             } else {
                 ForEach(app.devices.list) { d in
-                    DeviceRow(app: app, device: d)
+                    DeviceRow(app: app, device: d, viewOnly: viewOnly)
                         .contextMenu {
+                            Button { app.connect(code: d.code, viewOnly: true) } label: {
+                                Label(L.t("connect_watch_only"), systemImage: "eye")
+                            }
                             Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
                             Button {
                                 UIPasteboard.general.string = Code.format(d.code)
@@ -264,6 +273,7 @@ struct ServerPill: View {
 struct DeviceRow: View {
     let app: AppModel
     let device: SavedDevice
+    var viewOnly: Bool = false
 
     private var session: RemoteSession? { app.session?.code == device.code ? app.session : nil }
 
@@ -277,7 +287,7 @@ struct DeviceRow: View {
     var body: some View {
         Button {
             if waiting { return }
-            app.connect(code: device.code)
+            app.connect(code: device.code, viewOnly: viewOnly)
         } label: {
             HStack(spacing: 14) {
                 DeviceIcon(os: device.os)

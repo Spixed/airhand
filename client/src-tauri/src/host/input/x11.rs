@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
 use anyhow::{Context, Result, bail};
-use tracing::warn;
+use tracing::{debug, warn};
 use x11rb::connection::Connection;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{self, ConnectionExt as _, ModMask};
+use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, ModMask, Window};
 use x11rb::protocol::xtest::{self, ConnectionExt as _};
 
 use super::evdev;
@@ -109,6 +109,10 @@ impl X11Injector {
                         continue;
                     }
                     if *down {
+                        if c.is_mouse_blocked_on_self() {
+                            debug!("blocked remote mouse click targeting Airhand window on X11");
+                            continue;
+                        }
                         self.buttons.insert(*button);
                     } else if !self.buttons.remove(button) {
                         continue;
@@ -136,6 +140,10 @@ impl X11Injector {
                         continue;
                     };
                     if *down {
+                        if c.is_keyboard_blocked_on_self() {
+                            debug!("blocked remote keyboard input targeting Airhand window on X11");
+                            continue;
+                        }
                         if !self.keys.insert(kc) {
                             // 已经按着：自动重复由 X 服务器负责
                             continue;
@@ -146,7 +154,13 @@ impl X11Injector {
                     }
                     c.key(kc, *down)?;
                 }
-                InputEvent::Text { text } => c.type_text(text)?,
+                InputEvent::Text { text } => {
+                    if c.is_keyboard_blocked_on_self() {
+                        debug!("blocked remote text input targeting Airhand window on X11");
+                        continue;
+                    }
+                    c.type_text(text)?;
+                }
                 InputEvent::ReleaseAll => {
                     for kc in self.keys.drain() {
                         c.key(kc, false)?;
@@ -211,9 +225,22 @@ fn keysym(c: char) -> Option<u32> {
 struct Conn {
     x: X11,
     xkb: bool,
+    net_wm_pid: u32,
+    net_wm_name: u32,
+    utf8_string: u32,
     /// 为了输入文字临时绑定到空闲键码上的字符：键码 → (keysym, 最近一次使用)
     bound: HashMap<u8, (u32, u64)>,
     tick: u64,
+}
+
+fn point_in_top_right_controls(x: i32, y: i32, rect: (i32, i32, i32, i32)) -> bool {
+    let (left, top, right, bottom) = rect;
+    if right <= left || bottom <= top {
+        return false;
+    }
+    let hot_left = (right - 92).max(left);
+    let hot_bottom = (top + 34).min(bottom);
+    x >= hot_left && x < right && y >= top && y < hot_bottom
 }
 
 impl Conn {
@@ -228,12 +255,140 @@ impl Conn {
                 .xkb_use_extension(1, 0)?
                 .reply()
                 .is_ok_and(|r| r.supported);
+        let net_wm_pid = x
+            .conn
+            .intern_atom(false, b"_NET_WM_PID")?
+            .reply()
+            .map_or(0, |r| r.atom);
+        let net_wm_name = x
+            .conn
+            .intern_atom(false, b"_NET_WM_NAME")?
+            .reply()
+            .map_or(0, |r| r.atom);
+        let utf8_string = x
+            .conn
+            .intern_atom(false, b"UTF8_STRING")?
+            .reply()
+            .map_or(0, |r| r.atom);
         Ok(Self {
             x,
             xkb,
+            net_wm_pid,
+            net_wm_name,
+            utf8_string,
             bound: HashMap::new(),
             tick: 0,
         })
+    }
+
+    fn window_pid_upward(&self, start: Window) -> Option<(Window, u32)> {
+        if start <= 1 || self.net_wm_pid == 0 {
+            return None;
+        }
+        let root = self.x.root();
+        let mut cur = start;
+        for _ in 0..16 {
+            if let Ok(cookie) = self.x.conn.get_property(
+                false,
+                cur,
+                self.net_wm_pid,
+                AtomEnum::CARDINAL,
+                0,
+                1,
+            ) && let Ok(reply) = cookie.reply()
+                && let Some(pid) = reply.value32().and_then(|mut it| it.next())
+            {
+                return Some((cur, pid));
+            }
+            let Ok(tree_cookie) = self.x.conn.query_tree(cur) else {
+                break;
+            };
+            let Ok(tree) = tree_cookie.reply() else {
+                break;
+            };
+            if tree.parent == 0 || tree.parent == root || tree.parent == cur {
+                break;
+            }
+            cur = tree.parent;
+        }
+        None
+    }
+
+    fn window_title(&self, win: Window) -> String {
+        if self.net_wm_name != 0
+            && self.utf8_string != 0
+            && let Ok(c) = self.x.conn.get_property(false, win, self.net_wm_name, self.utf8_string, 0, 128)
+            && let Ok(r) = c.reply()
+            && !r.value.is_empty()
+        {
+            return String::from_utf8_lossy(&r.value).into_owned();
+        }
+        if let Ok(c) = self.x.conn.get_property(false, win, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 128)
+            && let Ok(r) = c.reply()
+            && !r.value.is_empty()
+        {
+            return String::from_utf8_lossy(&r.value).into_owned();
+        }
+        String::new()
+    }
+
+    fn window_root_rect(&self, win: Window) -> Option<(i32, i32, i32, i32)> {
+        let geom = self.x.conn.get_geometry(win).ok()?.reply().ok()?;
+        let pos = self
+            .x
+            .conn
+            .translate_coordinates(win, self.x.root(), 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        let x = i32::from(pos.dst_x);
+        let y = i32::from(pos.dst_y);
+        Some((x, y, x + i32::from(geom.width), y + i32::from(geom.height)))
+    }
+
+    fn is_mouse_blocked_on_self(&self) -> bool {
+        let Ok(ptr) = self.x.conn.query_pointer(self.x.root()).and_then(|c| c.reply().map_err(Into::into)) else {
+            return false;
+        };
+        let (rx, ry) = (i32::from(ptr.root_x), i32::from(ptr.root_y));
+        let mut cur = ptr.child;
+        if cur == 0 {
+            return false;
+        }
+        for _ in 0..16 {
+            let Ok(r) = self.x.conn.query_pointer(cur).and_then(|c| c.reply().map_err(Into::into)) else {
+                break;
+            };
+            if r.child == 0 {
+                break;
+            }
+            cur = r.child;
+        }
+        let Some((pid_win, pid)) = self.window_pid_upward(cur) else {
+            return false;
+        };
+        if pid != std::process::id() {
+            return false;
+        }
+        let title = self.window_title(pid_win);
+        if title == crate::host::popup::POPUP_TITLE {
+            return true;
+        }
+        if (title == "Airhand 控制台" || title == "Airhand Console")
+            && let Some(rect) = self.window_root_rect(pid_win)
+            && point_in_top_right_controls(rx, ry, rect)
+        {
+            return false;
+        }
+        true
+    }
+
+    fn is_keyboard_blocked_on_self(&self) -> bool {
+        let Ok(focus) = self.x.conn.get_input_focus().and_then(|c| c.reply().map_err(Into::into)) else {
+            return false;
+        };
+        self.window_pid_upward(focus.focus)
+            .is_some_and(|(_, pid)| pid == std::process::id())
     }
 
     fn fake(&self, ty: u8, detail: u8, x: i16, y: i16) -> Result<()> {
@@ -483,5 +638,13 @@ mod tests {
         assert_eq!(to_root(&d, 0.0, 0.0), (1920, 0));
         assert_eq!(to_root(&d, 1.0, 1.0), (3199, 1023));
         assert_eq!(to_root(&d, 2.0, -1.0), (3199, 0));
+    }
+
+    #[test]
+    fn x11_top_right_controls_hotzone() {
+        let rect = (100, 100, 1140, 780);
+        assert!(point_in_top_right_controls(1100, 115, rect));
+        assert!(!point_in_top_right_controls(1000, 115, rect));
+        assert!(!point_in_top_right_controls(1100, 140, rect));
     }
 }

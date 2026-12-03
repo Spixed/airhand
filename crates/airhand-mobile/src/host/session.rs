@@ -20,7 +20,7 @@ use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
 use tracing::warn;
 
-use super::{Shared, audio, video};
+use super::{SessionAction, Shared, audio, video};
 use airhand_link::host::Incoming;
 
 pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
@@ -59,8 +59,8 @@ pub(crate) struct Phone {
     permissions: SessionPermissions,
     /// 发给所有会话的消息：会话开始时订阅（Hello 里带着那时的状态，之后的变化从这里来）
     broadcasts: Option<broadcast::Receiver<Encoded>>,
-    /// 单设备撤销踢出信号
-    kick_rx: mpsc::UnboundedReceiver<()>,
+    /// 活跃会话控制与单设备撤销信号
+    action_rx: mpsc::UnboundedReceiver<SessionAction>,
     /// 控制端确认了握手时在列表里显示的（[`Platform::confirmed`]）
     publish: Option<(std::net::IpAddr, Admitted)>,
 }
@@ -77,12 +77,12 @@ impl Phone {
         if let Some(f) = &senders.files {
             shared.files.lock().unwrap().insert(id, f.clone());
         }
-        let (kick_tx, kick_rx) = mpsc::unbounded_channel();
+        let (action_tx, action_rx) = mpsc::unbounded_channel();
         shared
-            .session_kicks
+            .session_actions
             .lock()
             .unwrap()
-            .insert(id, (key_hex, kick_tx));
+            .insert(id, (key_hex, action_tx));
         Self {
             shared,
             id,
@@ -96,7 +96,7 @@ impl Phone {
             audio: senders.audio,
             permissions,
             broadcasts: None,
-            kick_rx,
+            action_rx,
             publish: None,
         }
     }
@@ -105,7 +105,7 @@ impl Phone {
 /// 会话随时可能在某个 await 处被取消（断网、更换控制码、停止共享）：清理工作放在 Drop 里
 impl Drop for Phone {
     fn drop(&mut self) {
-        self.shared.session_kicks.lock().unwrap().remove(&self.id);
+        self.shared.session_actions.lock().unwrap().remove(&self.id);
         self.shared.files.lock().unwrap().remove(&self.id);
         self.shared.video.remove(self.id);
         self.shared.audio.unsubscribe(self.id);
@@ -150,7 +150,7 @@ impl Acks for VideoAcks {
 
 pub(crate) enum PhoneEvent {
     Broadcast(Result<Encoded, broadcast::error::RecvError>),
-    Revoked,
+    Action(SessionAction),
 }
 
 impl Platform for Phone {
@@ -255,7 +255,11 @@ impl Platform for Phone {
             Request::Mic(_) => {}
             // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
             Request::Privacy(_) => {}
-            Request::RequestControlUpgrade => {}
+            Request::RequestControlUpgrade => {
+                if !self.permissions.control {
+                    sh.set_upgrade_requested(self.id, true);
+                }
+            }
         }
         Ok(())
     }
@@ -268,15 +272,29 @@ impl Platform for Phone {
                     None => std::future::pending().await,
                 }
             } => PhoneEvent::Broadcast(ev),
-            Some(()) = self.kick_rx.recv() => PhoneEvent::Revoked,
+            Some(act) = self.action_rx.recv() => PhoneEvent::Action(act),
         }
     }
 
     async fn event(&mut self, event: Self::Event) -> Result<()> {
         match event {
-            PhoneEvent::Revoked => {
+            PhoneEvent::Action(SessionAction::Kick) => {
                 let _ = self.out.send(&HostMsg::Bye(ByeReason::Revoked));
                 bail!("paired device revoked");
+            }
+            PhoneEvent::Action(SessionAction::GrantPermissions(next)) => {
+                let was_control = self.permissions.control;
+                if self.permissions != next {
+                    self.permissions = next;
+                    if was_control && !next.control {
+                        self.shared
+                            .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+                    }
+                    self.shared.update_controller_permissions(self.id, next);
+                    self.out.send(&HostMsg::GrantPermissions(next))?;
+                } else {
+                    self.shared.set_upgrade_requested(self.id, false);
+                }
             }
             PhoneEvent::Broadcast(Ok(msg)) => {
                 let lane = msg.lane();
@@ -438,7 +456,17 @@ mod tests {
         let got = lists(&host);
         assert_eq!(
             got[0]["list"],
-            json!([{ "id": "9", "key": "00".repeat(32), "name": "PC", "ip": "10.0.0.2", "safety": "482-913", "justPaired": true, "mode": "control" }])
+            json!([{
+                "id": "9",
+                "key": "00".repeat(32),
+                "name": "PC",
+                "ip": "10.0.0.2",
+                "safety": "482-913",
+                "justPaired": true,
+                "mode": "control",
+                "permissions": SessionPermissions::standard_control(),
+                "upgradeRequested": false,
+            }])
         );
         // 只发布一次
         phone.confirmed();
@@ -496,5 +524,75 @@ mod tests {
                 .any(|v| v["type"] == "input" || v["type"] == "clipboard"),
             "watch_only must not forward input or clipboard events: {events:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn live_downgrade_watch_releases_and_blocks_input() {
+        let cfg: HostConfig = serde_json::from_value(json!({
+            "server": "127.0.0.1:1", "fingerprint": "", "name": "test", "os": "test",
+            "version": "test", "reclaim": null, "displays": [], "codecs": ["h264"],
+            "input": true, "allowRemoteAssist": true
+        }))
+        .unwrap();
+        let host = Host::start(cfg).unwrap();
+        while host.poll_event(Duration::ZERO).is_some() {}
+
+        let (video_tx, _video_rx) = mpsc::channel(video::QUEUE);
+        let (audio_tx, _audio_rx) = mpsc::channel(audio::QUEUE);
+        let (out, _control, _bulk) = queue::channel();
+        let mut phone = Phone::new(
+            host.shared.clone(),
+            21,
+            Senders {
+                out,
+                video: vec![video_tx],
+                audio: audio_tx,
+                files: None,
+            },
+            SessionPermissions::standard_control(),
+            "22".repeat(32),
+        );
+        phone.publish = Some((
+            "10.0.0.3".parse().unwrap(),
+            Admitted {
+                key: [0x22; 32],
+                name: "Phone".into(),
+                os: "Android".into(),
+                safety: "123-456".into(),
+                admission: airhand_link::host::Admission::Paired,
+                settings: Default::default(),
+                audio: false,
+                view: Vec::new(),
+                privacy: false,
+                mode: airhand_proto::session::SessionMode::Control,
+                permissions: SessionPermissions::standard_control(),
+            },
+        ));
+        phone.confirmed();
+        host.call(r#"{"op":"downgradeSessionWatch","sessionId":"21"}"#)
+            .unwrap();
+        let act = phone.next_event().await;
+        phone.event(act).await.unwrap();
+        phone
+            .request(Request::Input(vec![InputEvent::Key {
+                code: "KeyB".into(),
+                down: true,
+            }]))
+            .await
+            .unwrap();
+        drop(phone);
+
+        let events: Vec<serde_json::Value> =
+            std::iter::from_fn(|| host.poll_event(Duration::ZERO))
+                .map(|e| serde_json::from_str::<serde_json::Value>(&e).unwrap())
+                .collect();
+        assert!(events.iter().any(|v| {
+            v["type"] == "controllers"
+                && v["list"][0]["mode"] == "watch"
+                && v["list"][0]["permissions"]["control"] == false
+        }));
+        assert!(!events.iter().any(|v| {
+            v["type"] == "input" && v["events"][0]["code"] == "KeyB"
+        }));
     }
 }

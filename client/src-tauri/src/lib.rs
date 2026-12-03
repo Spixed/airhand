@@ -63,6 +63,14 @@ const CONSOLE: &str = "main";
 
 /// 正在退出（或卸载）：不再弹提示（见 `clipfiles::macos`）
 static EXITING: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+pub(crate) fn main_window_hwnd() -> Option<isize> {
+    let v = MAIN_HWND.load(Ordering::Acquire);
+    (v != 0).then_some(v)
+}
 
 pub struct AppState {
     hub: StatusHub,
@@ -282,6 +290,10 @@ fn show_console_window(app: &AppHandle) {
         let built = builder.build();
         match built {
             Ok(w) => {
+                #[cfg(windows)]
+                if let Ok(hwnd) = w.hwnd() {
+                    MAIN_HWND.store(hwnd.0 as isize, Ordering::Release);
+                }
                 let _ = w.set_focus();
             }
             Err(e) => warn!("can't open the console: {e}"),
@@ -1134,6 +1146,11 @@ fn host_session_disconnect(
 }
 
 #[tauri::command]
+fn host_popup_resize(app: AppHandle, width: f64, height: f64) {
+    host::popup::resize_popup(&app, width, height);
+}
+
+#[tauri::command]
 async fn recent_devices_list() -> Vec<devices::Device> {
     tauri::async_runtime::spawn_blocking(devices::load)
         .await
@@ -1663,6 +1680,7 @@ pub fn run() {
             host_session_downgrade_watch,
             host_session_decision,
             host_session_disconnect,
+            host_popup_resize,
             recent_devices_list,
             recent_device_star,
             recent_device_update,
@@ -1758,6 +1776,8 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
+                #[cfg(windows)]
+                MAIN_HWND.store(0, Ordering::Release);
                 on_console_destroyed(window.app_handle());
             }
         })
