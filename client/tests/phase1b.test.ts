@@ -52,13 +52,19 @@ test("defaultQuality storage persists custom parameters and supports legacy pres
   };
 
   assert.equal(matchPreset(loadDefaultQuality(storage)), DEFAULT_PRESET);
+  assert.equal(loadDefaultQuality(storage).codec, "auto");
 
   mem.set("airhand.defaultQuality", "ultra");
   assert.equal(loadDefaultQuality(storage).fps, 120);
+  assert.equal(loadDefaultQuality(storage).codec, "auto");
 
   const custom = { fps: 90, bitrateKbps: 22000, maxShort: 1440, adaptive: false, codec: "av1" as const };
   saveDefaultQuality(custom, storage);
   assert.deepEqual(loadDefaultQuality(storage), custom);
+
+  const autoCustom = { fps: 60, bitrateKbps: 16000, maxShort: 1440, adaptive: true, codec: "auto" as const };
+  saveDefaultQuality(autoCustom, storage);
+  assert.deepEqual(loadDefaultQuality(storage), autoCustom);
 });
 
 test("invite formatting, clipboard parsing, and pairing normalization handle v11 codes", () => {

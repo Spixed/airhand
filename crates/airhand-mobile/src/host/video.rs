@@ -529,9 +529,9 @@ mod tests {
         );
     }
 
-    /// 一帧占在途字节上限的 2/5：发了两帧之后就放不下平均大小的下一帧了
+    /// 一帧占在途字节上限的 9/20：发了两帧之后就放不下平均大小的下一帧了
     fn big() -> Vec<u8> {
-        vec![0; Flow::default().window_bytes() * 2 / 5]
+        vec![0; Flow::default().window_bytes() * 9 / 20]
     }
 
     #[test]

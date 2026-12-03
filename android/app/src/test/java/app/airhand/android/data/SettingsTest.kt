@@ -72,5 +72,10 @@ class SettingsTest {
         assertEquals(updated, parsed)
         assertEquals(120, parsed.resolvedQuality(app.airhand.android.core.Codec.H264).fps)
         assertEquals(app.airhand.android.core.ThemeMode.DARK, parsed.themeMode)
+
+        // 默认编码为 auto（空字符串），且修改参数不锁死 H.264
+        val autoSettings = def.withQualityParams(app.airhand.android.core.Preset.ULTRA.quality(app.airhand.android.core.Codec.H264))
+        assertEquals("", autoSettings.codec)
+        assertEquals(app.airhand.android.core.Codec.AV1, autoSettings.resolvedQuality(app.airhand.android.core.Codec.AV1).codec)
     }
 }

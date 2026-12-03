@@ -18,6 +18,8 @@ import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 
 export type Codec = "h264" | "h265" | "av1";
+export type CodecPref = "auto" | Codec;
+export type EncoderGpuPreference = "auto" | "integrated" | "discrete";
 
 /** 与 airhand_proto::session::QualitySettings 对应 */
 export interface QualitySettings {
@@ -32,6 +34,15 @@ export interface QualitySettings {
    * （session.ts 的 effectiveSettings），保存的画质里没有它
    */
   drawCursor?: boolean;
+}
+
+/** 新会话默认画质与编码偏好（支持 "auto" 自动协商最优编码） */
+export interface DefaultQualitySettings {
+  fps: number;
+  bitrateKbps: number;
+  maxShort: number;
+  adaptive: boolean;
+  codec: CodecPref;
 }
 
 /**
@@ -271,7 +282,7 @@ export interface FixedCodeStatus {
 }
 
 export interface ControllerInfo {
-  sessionId: number;
+  sessionId: string;
   peer: { name: string; ip?: string };
   safety: string;
   key: string | null;
@@ -315,6 +326,7 @@ export interface GeneralSettingsSnapshot {
   clipboardSync: boolean;
   privacyMode: boolean;
   lockOnCircuitBreak: boolean;
+  encoderGpu: EncoderGpuPreference;
   language: Lang | null;
 }
 
@@ -325,6 +337,7 @@ export interface GeneralSettingsPatch {
   preventSleep?: boolean;
   clipboardSync?: boolean;
   lockOnCircuitBreak?: boolean;
+  encoderGpu?: EncoderGpuPreference;
   language?: Lang;
 }
 
@@ -624,10 +637,10 @@ export interface Backend {
   ): Promise<void>;
   hostPairedRevoke(key: string): Promise<void>;
   hostForgetPaired(): Promise<void>;
-  hostSessionGrantPermissions(sessionId: number, permissions: SessionPermissions): Promise<void>;
-  hostSessionDowngradeWatch(sessionId: number): Promise<void>;
-  hostSessionDecision(sessionId: number, decision: SessionDecision): Promise<void>;
-  hostSessionDisconnect(sessionId: number): Promise<void>;
+  hostSessionGrantPermissions(sessionId: string, permissions: SessionPermissions): Promise<void>;
+  hostSessionDowngradeWatch(sessionId: string): Promise<void>;
+  hostSessionDecision(sessionId: string, decision: SessionDecision): Promise<void>;
+  hostSessionDisconnect(sessionId: string): Promise<void>;
   recentDevicesList(): Promise<SavedDevice[]>;
   recentDeviceStar(code: string, starred: boolean): Promise<SavedDevice[]>;
   recentDeviceUpdate(code: string, alias: string | null, group: string | null): Promise<SavedDevice[]>;

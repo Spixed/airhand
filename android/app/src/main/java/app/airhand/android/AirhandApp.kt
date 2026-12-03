@@ -16,6 +16,7 @@ import app.airhand.android.controller.ControllerClient
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
+import app.airhand.android.core.RefreshPolicy
 import app.airhand.android.core.Updater
 import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
@@ -129,6 +130,14 @@ class AirhandApp : Application() {
     /** 忘掉配对过的控制端：在共享就交给 Rust（它改完发回来再保存），没在共享就直接改保存的 */
     fun forgetPaired() {
         if (!HostService.forgetPaired()) pairing.forget()
+    }
+
+    fun revokePaired(key: String) {
+        if (!HostService.revokePaired(key)) pairing.revoke(key)
+    }
+
+    fun setRefreshPolicy(policy: RefreshPolicy) {
+        if (!HostService.setRefreshPolicy(policy)) pairing.setRefreshPolicy(policy)
     }
 
     /** 改设置。服务器、证书指纹、本机名称变了要重新连接（清掉第一次连接时记下的指纹也算） */

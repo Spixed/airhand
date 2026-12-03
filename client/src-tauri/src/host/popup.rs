@@ -8,14 +8,17 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
+};
 use tracing::warn;
 
 use crate::status::StatusHub;
 
 pub const HOST_POPUP_LABEL: &str = "host-popup";
 
-const POPUP_WIDTH: i32 = 344;
+const POPUP_WIDTH: i32 = 356;
 const POPUP_MARGIN: i32 = 16;
 
 static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -52,9 +55,29 @@ pub fn bottom_right_position(width: i32, height: i32, area: WorkArea) -> (i32, i
     clamp_to_work_area(x, y, width, height, area)
 }
 
+/// 计算右下角停靠坐标（逻辑尺寸按显示器 `scale_factor` 换算为物理坐标，含边距并钳制在工作区内）。
+pub fn bottom_right_position_scaled(
+    logical_width: i32,
+    logical_height: i32,
+    scale_factor: f64,
+    area: WorkArea,
+) -> (i32, i32) {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let phys_w = (logical_width as f64 * scale).round() as i32;
+    let phys_h = (logical_height as f64 * scale).round() as i32;
+    let phys_margin = (POPUP_MARGIN as f64 * scale).round() as i32;
+    let x = area.right - phys_w - phys_margin;
+    let y = area.bottom - phys_h - phys_margin;
+    clamp_to_work_area(x, y, phys_w, phys_h, area)
+}
+
 pub fn popup_height_for(controller_count: usize) -> i32 {
     let rows = controller_count.clamp(1, 3) as i32;
-    68 + rows * 114
+    112 + rows * 124
 }
 
 #[cfg(windows)]
@@ -85,20 +108,16 @@ fn primary_work_area(app: &AppHandle) -> WorkArea {
     }
 }
 
-fn apply_protection(window: &WebviewWindow, area: WorkArea) {
-    let _ = window.set_always_on_top(true);
-    let _ = window.set_minimizable(false);
+fn primary_scale_factor(app: &AppHandle) -> f64 {
+    app.primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(1.0)
+}
 
-    #[cfg(windows)]
-    if let Ok(hwnd) = window.hwnd() {
-        POPUP_HWND.store(hwnd.0 as isize, Ordering::Release);
-        win_impl::protect(hwnd.0 as isize, area);
-    }
-
-    #[cfg(target_os = "macos")]
-    mac_impl::exclude_from_capture(window);
-
-    // 统一在各平台钳制到主工作区
+fn clamp_popup_to_work_area(window: &WebviewWindow, area: WorkArea) {
     if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
         let (cx, cy) = clamp_to_work_area(
             pos.x,
@@ -113,17 +132,40 @@ fn apply_protection(window: &WebviewWindow, area: WorkArea) {
     }
 }
 
+fn apply_protection(window: &WebviewWindow, area: WorkArea, clamp_position: bool) {
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_minimizable(false);
+
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        POPUP_HWND.store(hwnd.0 as isize, Ordering::Release);
+        win_impl::protect(hwnd.0 as isize, area);
+    }
+
+    #[cfg(target_os = "macos")]
+    mac_impl::exclude_from_capture(window);
+
+    // 仅在巡检或新建/缩放时钳制到主工作区，避免拖动过程中打断或弹回
+    if clamp_position {
+        clamp_popup_to_work_area(window, area);
+    }
+}
+
 fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     let area = primary_work_area(app);
     let h = popup_height_for(count);
-    let (dx, dy) = bottom_right_position(POPUP_WIDTH, h, area);
 
     if let Some(w) = app.get_webview_window(HOST_POPUP_LABEL) {
-        let _ = w.set_size(PhysicalSize::new(POPUP_WIDTH as u32, h as u32));
-        apply_protection(&w, area);
+        let _ = w.set_size(LogicalSize::new(POPUP_WIDTH as f64, h as f64));
+        apply_protection(&w, area, true);
         let _ = w.show();
         return Some(w);
     }
+
+    let scale = primary_scale_factor(app);
+    let (dx, dy) = bottom_right_position_scaled(POPUP_WIDTH, h, scale, area);
+    let lx = dx as f64 / scale;
+    let ly = dy as f64 / scale;
 
     let builder = WebviewWindowBuilder::new(
         app,
@@ -132,7 +174,7 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     )
     .title("Airhand Security Control")
     .inner_size(POPUP_WIDTH as f64, h as f64)
-    .position(dx as f64, dy as f64)
+    .position(lx, ly)
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
@@ -151,16 +193,22 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
         }
     };
 
-    let _ = window.set_position(PhysicalPosition::new(dx, dy));
-    apply_protection(&window, area);
+    let actual_scale = window
+        .scale_factor()
+        .ok()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(scale);
+    let (px, py) = bottom_right_position_scaled(POPUP_WIDTH, h, actual_scale, area);
+    let _ = window.set_size(LogicalSize::new(POPUP_WIDTH as f64, h as f64));
+    let _ = window.set_position(PhysicalPosition::new(px, py));
+    apply_protection(&window, area, true);
     let _ = window.show();
 
-    let app_for_move = app.clone();
-    let win_for_move = window.clone();
+    // 不在 WindowEvent::Moved 中调用 SetWindowPos / set_position，允许用户在主工作区内自由拖动；
+    // 若拖出主工作区边界，由定时巡检（guard_tick）将其轻轻拉回工作区内。
     window.on_window_event(move |event| {
-        if let WindowEvent::Moved(_) = event {
-            let area = primary_work_area(&app_for_move);
-            apply_protection(&win_for_move, area);
+        if let WindowEvent::ScaleFactorChanged { .. } = event {
+            // 跨 DPI 显示器变化时保持逻辑尺寸
         }
     });
 
@@ -214,7 +262,7 @@ pub fn start(app: AppHandle, hub: StatusHub) {
                         let _ = app.run_on_main_thread(move || {
                             if let Some(w) = app_g.get_webview_window(HOST_POPUP_LABEL) {
                                 let area = primary_work_area(&app_g);
-                                apply_protection(&w, area);
+                                apply_protection(&w, area, true);
                             }
                         });
                     }
@@ -309,6 +357,21 @@ mod tests {
         assert_eq!(
             clamp_to_work_area(2000, 1200, 344, 182, area),
             (1920 - 344, 1040 - 182)
+        );
+
+        let area_4k = WorkArea {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2080,
+        };
+        let (sx, sy) = bottom_right_position_scaled(356, 236, 1.5, area_4k);
+        assert_eq!(
+            (sx, sy),
+            (
+                3840 - (356.0_f64 * 1.5).round() as i32 - (POPUP_MARGIN as f64 * 1.5).round() as i32,
+                2080 - (236.0_f64 * 1.5).round() as i32 - (POPUP_MARGIN as f64 * 1.5).round() as i32
+            )
         );
     }
 }

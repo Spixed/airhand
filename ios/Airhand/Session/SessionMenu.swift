@@ -251,10 +251,12 @@ struct QualityPage: View {
                     get: { session.quality },
                     set: { next in
                         session.setQuality(next)
-                        app.settings.applyQuality(next)
+                        app.settings.applyQualityParams(next)
                     },
                 ),
                 usableCodecs: session.usableCodecs,
+                autoCodec: Codec.fromWire(app.settings.codec) == nil,
+                onSelectCodec: { c in session.setCodec(c) },
             )
             if let e = session.encoder {
                 Section {

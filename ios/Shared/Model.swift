@@ -118,21 +118,40 @@ struct ShortcutItem: Codable, Equatable, Identifiable {
     ]
 }
 
+enum RefreshPolicy: String, CaseIterable, Codable, Identifiable {
+    case afterSession, hourly, daily
+    var id: String { rawValue }
+    static func of(_ s: String?) -> RefreshPolicy { RefreshPolicy(rawValue: s ?? "") ?? .afterSession }
+}
+
+struct PairedDeviceInfo: Codable, Equatable, Identifiable {
+    var key: String
+    var name: String
+    var since: Int64
+    var note: String = ""
+    var lastConnected: Int64 = 0
+    var id: String { key }
+}
+
 enum Pairing {
     private static let charset = Set("23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
 
+    private static func isAnySpace(_ ch: Character) -> Bool {
+        ch.isWhitespace || ch == "\u{00A0}" || ch == "\u{2007}" || ch == "\u{202F}" || ch == "\u{3000}"
+    }
+
     static func isTempCode(_ raw: String) -> Bool {
-        let stripped = raw.filter { !$0.isWhitespace }
+        let stripped = raw.filter { !isAnySpace($0) }
         return stripped.count == 8 && stripped.allSatisfy { charset.contains($0) }
     }
 
     static func normalize(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = String(raw.drop(while: isAnySpace).reversed().drop(while: isAnySpace).reversed())
         guard !trimmed.isEmpty else { return "" }
         if isTempCode(trimmed) {
-            return trimmed.filter { !$0.isWhitespace }
+            return trimmed.filter { !isAnySpace($0) }
         }
-        let stripped = trimmed.filter { !$0.isWhitespace && $0 != "-" }
+        let stripped = trimmed.filter { !isAnySpace($0) && $0 != "-" }
         if stripped.count == 6 && stripped.allSatisfy({ $0.isASCII && $0.isNumber }) {
             return stripped
         }
@@ -145,6 +164,71 @@ enum Pairing {
         return (8...64).contains(norm.count) && norm.unicodeScalars.allSatisfy {
             !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0)
         }
+    }
+
+    static func formatDisplay(_ raw: String) -> String {
+        if isTempCode(raw) {
+            let clean = raw.filter { !isAnySpace($0) }
+            let idx = clean.index(clean.startIndex, offsetBy: 4)
+            return "\(clean[..<idx]) \(clean[idx...])"
+        }
+        return Code.format(raw)
+    }
+}
+
+struct ParsedInvite: Equatable {
+    var code: String
+    var pairing: String?
+}
+
+enum Invite {
+    static func formatShare(_ formattedControlCode: String, _ formattedPairingCode: String? = nil) -> String {
+        var lines = ["Airhand 远程协助", "设备 ID：\(formattedControlCode)"]
+        if let p = formattedPairingCode?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+            lines.append("验证码：\(Pairing.formatDisplay(p))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func parse(_ text: String) -> ParsedInvite? {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let ns = raw as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        var code: String?
+        if let idRe = try? NSRegularExpression(pattern: #"(?:设备\s*ID|Device\s*ID|控制码|Code|ID)\s*[:：]\s*([1-9](?:[\s\u{3000}\u{00A0}-]?\d){5})"#, options: [.caseInsensitive]),
+           let m = idRe.firstMatch(in: raw, range: fullRange), m.numberOfRanges > 1
+        {
+            let digits = ns.substring(with: m.range(at: 1)).filter { $0.isASCII && $0.isNumber }
+            code = Code.parse(digits)
+        }
+        if code == nil, raw.range(of: "airhand", options: .caseInsensitive) != nil,
+           let fbRe = try? NSRegularExpression(pattern: #"\b([1-9]\d{2}[\s\u{3000}\u{00A0}-]?\d{3})\b"#),
+           let m = fbRe.firstMatch(in: raw, range: fullRange), m.numberOfRanges > 1
+        {
+            let digits = ns.substring(with: m.range(at: 1)).filter { $0.isASCII && $0.isNumber }
+            code = Code.parse(digits)
+        }
+        guard let code else { return nil }
+
+        var pairing: String?
+        if let pairRe = try? NSRegularExpression(pattern: #"(?:验证码|配对码|固定密码|密码|Pairing(?:\s*Code)?|Password|PIN)\s*[:：]\s*([^\r\n]+)"#, options: [.caseInsensitive]),
+           let m = pairRe.firstMatch(in: raw, range: fullRange), m.numberOfRanges > 1
+        {
+            let tail = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+            let tailNs = tail as NSString
+            var candidate = tail.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+            if let twoRe = try? NSRegularExpression(pattern: #"^([2-9A-Za-z]{4}[\s\u{3000}\u{00A0}]+[2-9A-Za-z]{4})(?:[\s\u{3000}\u{00A0}]|$)"#),
+               let tm = twoRe.firstMatch(in: tail, range: NSRange(location: 0, length: tailNs.length)), tm.numberOfRanges > 1
+            {
+                let two = tailNs.substring(with: tm.range(at: 1))
+                if Pairing.isTempCode(two) { candidate = two }
+            }
+            let norm = Pairing.normalize(candidate)
+            if Pairing.isValid(norm) { pairing = norm }
+        }
+        return ParsedInvite(code: code, pairing: pairing)
     }
 }
 

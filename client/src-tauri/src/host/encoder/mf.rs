@@ -304,23 +304,63 @@ fn max_bitrate(bps: u32, vendor: GpuVendor) -> u32 {
 
 fn rank_candidate(
     prefer: EncoderPrefer,
+    gpu_pref: crate::config::EncoderGpuPreference,
     vendor: GpuVendor,
     same_gpu: bool,
     idx: usize,
 ) -> (u8, bool, u8, usize) {
-    let prefer_tier = match prefer {
-        EncoderPrefer::Auto => 0,
-        EncoderPrefer::Nvidia => u8::from(vendor != GpuVendor::Nvidia),
-        EncoderPrefer::Intel => u8::from(vendor != GpuVendor::Intel),
-        EncoderPrefer::Amd => u8::from(vendor != GpuVendor::Amd),
-    };
-    let vendor_rank = match vendor {
-        GpuVendor::Nvidia => 0,
-        GpuVendor::Intel => 1,
-        GpuVendor::Amd => 2,
-        GpuVendor::Other => 3,
-    };
-    (prefer_tier, !same_gpu, vendor_rank, idx)
+    if prefer != EncoderPrefer::Auto {
+        let prefer_tier = match prefer {
+            EncoderPrefer::Auto => 0,
+            EncoderPrefer::Nvidia => u8::from(vendor != GpuVendor::Nvidia),
+            EncoderPrefer::Intel => u8::from(vendor != GpuVendor::Intel),
+            EncoderPrefer::Amd => u8::from(vendor != GpuVendor::Amd),
+        };
+        let vendor_rank = match vendor {
+            GpuVendor::Nvidia => 0,
+            GpuVendor::Intel => 1,
+            GpuVendor::Amd => 2,
+            GpuVendor::Other => 3,
+        };
+        return (prefer_tier, !same_gpu, vendor_rank, idx);
+    }
+    match gpu_pref {
+        crate::config::EncoderGpuPreference::Auto => {
+            let vendor_rank = match vendor {
+                GpuVendor::Nvidia => 0,
+                GpuVendor::Intel => 1,
+                GpuVendor::Amd => 2,
+                GpuVendor::Other => 3,
+            };
+            (0, !same_gpu, vendor_rank, idx)
+        }
+        crate::config::EncoderGpuPreference::Integrated => {
+            let vendor_rank = match vendor {
+                GpuVendor::Intel => 0,
+                GpuVendor::Amd => 1,
+                GpuVendor::Other => 2,
+                GpuVendor::Nvidia => 3,
+            };
+            (u8::from(vendor == GpuVendor::Nvidia), !same_gpu, vendor_rank, idx)
+        }
+        crate::config::EncoderGpuPreference::Discrete => {
+            // 优先选择独立显卡硬件编码（NVIDIA NVENC 或非采显卡的跨卡硬件编码器）；无独显时平滑回退到可用编码器
+            let tier = if vendor == GpuVendor::Nvidia {
+                0
+            } else if !same_gpu {
+                1
+            } else {
+                2
+            };
+            let vendor_rank = match vendor {
+                GpuVendor::Nvidia => 0,
+                GpuVendor::Amd => 1,
+                GpuVendor::Intel => 2,
+                GpuVendor::Other => 3,
+            };
+            (tier, same_gpu && vendor != GpuVendor::Nvidia, vendor_rank, idx)
+        }
+    }
 }
 
 /// Windows 被标记成了 Windows To Go：`HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0。
@@ -1127,6 +1167,7 @@ impl MfEncoder {
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
         let prefer = encoder_prefer();
+        let gpu_pref = crate::config::encoder_gpu();
         let capture_vendor = gpu
             .and_then(|g| find_adapter_by_luid(g.d3d().luid()))
             .map(|(_, vid)| vendor_from_id(vid));
@@ -1171,7 +1212,7 @@ impl MfEncoder {
             })
             .collect();
 
-        candidates.sort_by_key(|c| rank_candidate(prefer, c.vendor, c.same_gpu, c.idx));
+        candidates.sort_by_key(|c| rank_candidate(prefer, gpu_pref, c.vendor, c.same_gpu, c.idx));
 
         let mut last_err = anyhow!("no hardware encoder available");
         for c in candidates {
@@ -2282,27 +2323,50 @@ mod tests {
         assert_eq!(max_bitrate(10_000_000, GpuVendor::Nvidia), 15_000_000);
 
         // 默认 auto 下：同卡 zero_copy 严格优先于跨卡 cross_gpu（即使跨卡是 NVIDIA）
-        let nv_cross = rank_candidate(EncoderPrefer::Auto, GpuVendor::Nvidia, false, 1);
-        let amd_same = rank_candidate(EncoderPrefer::Auto, GpuVendor::Amd, true, 0);
+        let auto = crate::config::EncoderGpuPreference::Auto;
+        let nv_cross = rank_candidate(EncoderPrefer::Auto, auto, GpuVendor::Nvidia, false, 1);
+        let amd_same = rank_candidate(EncoderPrefer::Auto, auto, GpuVendor::Amd, true, 0);
         assert!(amd_same < nv_cross);
-        let intel_same = rank_candidate(EncoderPrefer::Auto, GpuVendor::Intel, true, 0);
+        let intel_same = rank_candidate(EncoderPrefer::Auto, auto, GpuVendor::Intel, true, 0);
         assert!(intel_same < nv_cross);
-        let nv_same = rank_candidate(EncoderPrefer::Auto, GpuVendor::Nvidia, true, 1);
+        let nv_same = rank_candidate(EncoderPrefer::Auto, auto, GpuVendor::Nvidia, true, 1);
         assert!(nv_same < amd_same);
 
+        // 偏好 Integrated 时：核显同卡零拷贝优先于独显跨卡
+        let integrated = crate::config::EncoderGpuPreference::Integrated;
+        assert!(
+            rank_candidate(EncoderPrefer::Auto, integrated, GpuVendor::Amd, true, 0)
+                < rank_candidate(EncoderPrefer::Auto, integrated, GpuVendor::Nvidia, false, 1)
+        );
+        assert!(
+            rank_candidate(EncoderPrefer::Auto, integrated, GpuVendor::Intel, true, 0)
+                < rank_candidate(EncoderPrefer::Auto, integrated, GpuVendor::Nvidia, false, 1)
+        );
+
+        // 偏好 Discrete 时：独显（NVIDIA / 跨卡独显）优先于核显同卡
+        let discrete = crate::config::EncoderGpuPreference::Discrete;
+        assert!(
+            rank_candidate(EncoderPrefer::Auto, discrete, GpuVendor::Nvidia, false, 1)
+                < rank_candidate(EncoderPrefer::Auto, discrete, GpuVendor::Amd, true, 0)
+        );
+        assert!(
+            rank_candidate(EncoderPrefer::Auto, discrete, GpuVendor::Amd, false, 1)
+                < rank_candidate(EncoderPrefer::Auto, discrete, GpuVendor::Intel, true, 0)
+        );
+
         // 显式指定 AIRHAND_ENCODER_PREFER=nvidia 时，NVIDIA 优先于 AMD 同卡
-        let nv_pref = rank_candidate(EncoderPrefer::Nvidia, GpuVendor::Nvidia, false, 1);
-        let amd_pref_nv = rank_candidate(EncoderPrefer::Nvidia, GpuVendor::Amd, true, 0);
+        let nv_pref = rank_candidate(EncoderPrefer::Nvidia, auto, GpuVendor::Nvidia, false, 1);
+        let amd_pref_nv = rank_candidate(EncoderPrefer::Nvidia, auto, GpuVendor::Amd, true, 0);
         assert!(nv_pref < amd_pref_nv);
 
         // 显式指定 AIRHAND_ENCODER_PREFER=amd 时，AMD 优先于 NVIDIA
-        let nv_pref_amd = rank_candidate(EncoderPrefer::Amd, GpuVendor::Nvidia, false, 1);
-        let amd_pref_amd = rank_candidate(EncoderPrefer::Amd, GpuVendor::Amd, true, 0);
+        let nv_pref_amd = rank_candidate(EncoderPrefer::Amd, auto, GpuVendor::Nvidia, false, 1);
+        let amd_pref_amd = rank_candidate(EncoderPrefer::Amd, auto, GpuVendor::Amd, true, 0);
         assert!(amd_pref_amd < nv_pref_amd);
 
         // 均不可同卡零拷贝时（如 cross_gpu AV1 或 cpu_mem）：NVIDIA > Intel > AMD
-        let intel_cross = rank_candidate(EncoderPrefer::Auto, GpuVendor::Intel, false, 0);
-        let amd_cross = rank_candidate(EncoderPrefer::Auto, GpuVendor::Amd, false, 1);
+        let intel_cross = rank_candidate(EncoderPrefer::Auto, auto, GpuVendor::Intel, false, 0);
+        let amd_cross = rank_candidate(EncoderPrefer::Auto, auto, GpuVendor::Amd, false, 1);
         assert!(nv_cross < intel_cross);
         assert!(intel_cross < amd_cross);
     }

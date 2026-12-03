@@ -43,15 +43,16 @@ export async function openSession(code: string, settings?: QualitySettings, opts
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
   const saved = st.devices.find((d) => d.code === code);
-  const baseQuality = settings ?? saved?.quality ?? {
+  const autoCodec = !settings && !saved?.quality && st.defaultQuality.codec === "auto";
+  const baseQuality: QualitySettings = settings ?? saved?.quality ?? {
     ...st.defaultQuality,
-    codec: st.defaultQuality.codec || bestCodec(st.decoders),
+    codec: st.defaultQuality.codec === "auto" ? bestCodec(st.decoders) : st.defaultQuality.codec,
   };
   const pairing = opts.pairing ? normalizePairingInput(opts.pairing) : null;
   const mode = opts.mode ?? "control";
   store.patchDraft({ code, ...(pairing !== null ? { pairing } : {}), mode, busy: true, error: null });
   store.setNav("assist");
-  const s = new RemoteSession(code, baseQuality, saved, pairing, mode);
+  const s = new RemoteSession(code, baseQuality, saved, pairing, mode, autoCodec);
   pending = s;
   try {
     await s.open();

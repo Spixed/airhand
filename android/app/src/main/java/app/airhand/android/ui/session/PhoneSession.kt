@@ -939,12 +939,16 @@ private fun Quality(session: RemoteSession) {
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
     val encoder by session.encoder.collectAsState()
+    val settings by AirhandApp.instance.settings.flow.collectAsState()
     val hostCodecs = hello?.codecs ?: listOf(Codec.H264)
     val usable = Codec.PRIORITY.reversed().filter { it in hostCodecs && it in VideoDecoder.decodable }
+    val autoCodec = Codec.fromWire(settings.codec) == null
     QualityControls(
         quality = q,
         usableCodecs = usable,
+        autoCodec = autoCodec,
         onChange = { session.setQuality(it) },
+        onCodecChange = { session.setCodec(it) },
         modifier = Modifier.padding(horizontal = 20.dp),
     )
     encoder?.let { e ->

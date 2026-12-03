@@ -790,3 +790,37 @@ test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示�
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.equal(other.notice?.kind, "noDisplays");
 });
+
+test("仅观摩模式或 control=false 时禁止向远端发送输入", () => {
+  const { session } = sessionHarness();
+  let sentCount = 0;
+  session.input = {
+    interactive: false,
+    enqueue() { sentCount++; },
+    releaseAll() {},
+    reset() {},
+  };
+  session.mode = "watch";
+  assert.equal(session.canControl, false);
+  session.sendCombo(["KeyA"]);
+  session.sendText("hello");
+  assert.equal(sentCount, 0);
+
+  // 宿主机授予 control 权限后恢复可控制
+  session.onEvent({
+    type: "permissions",
+    permissions: { watch: true, control: true, files: true, terminal: false, clipboard: true, privacy: false, adminUac: false },
+  });
+  assert.equal(session.canControl, true);
+  session.sendCombo(["KeyA"]);
+  assert.equal(sentCount, 1);
+
+  // 降级回 watch 后再次拦截
+  session.onEvent({
+    type: "permissions",
+    permissions: { watch: true, control: false, files: false, terminal: false, clipboard: false, privacy: false, adminUac: false },
+  });
+  assert.equal(session.canControl, false);
+  session.sendText("blocked");
+  assert.equal(sentCount, 1);
+});

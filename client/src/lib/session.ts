@@ -24,6 +24,7 @@ import {
   api,
   toProblem,
   type Codec,
+  type CodecPref,
   type Command,
   type DisplayInfo,
   type InputEvent,
@@ -77,6 +78,8 @@ export interface Stats {
   width: number;
   height: number;
   decodeMs: number;
+  jitterMs: number | null;
+  stallPct: number;
   /** 画面是从直连来的（不经过服务器） */
   direct: boolean;
 }
@@ -145,7 +148,7 @@ export class RemoteSession {
   /** 对方支持的系统操作（手机的返回、主页……）；电脑为空 */
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
-  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false };
+  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, jitterMs: null, stallPct: 0, direct: false };
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
   /** 关掉过的建议（对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go）：这个标签页里不再提示（重连之后对方会再说一遍） */
@@ -186,6 +189,8 @@ export class RemoteSession {
   mode: SessionMode = "control";
   /** 宿主机下发的当前会话权限 */
   permissions: SessionPermissions | null = null;
+  /** 是否允许自动按双方支持的最优编码（AV1 > H.265 > H.264）协商 */
+  autoCodec = false;
   retries = 0;
   /** 这个标签里连上过：之后重连凭证作废了（对方断开过所有控制端）就不再自动重连，见 connect */
   private connectedOnce = false;
@@ -300,11 +305,13 @@ export class RemoteSession {
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
     pairing?: string | null,
     mode: SessionMode = "control",
+    autoCodec = false,
   ) {
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
     this.settings = settings;
     this.mode = mode;
+    this.autoCodec = autoCodec;
     if (saved) {
       this.resume = saved.resume;
       this.hostName = saved.name;
@@ -353,9 +360,9 @@ export class RemoteSession {
   private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }) {
     const input = new RemoteInput(
       screen,
-      () => this.sid !== null && !this.disposed,
+      () => this.sid !== null && !this.disposed && this.canControl,
       (events) => {
-        if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
+        if (this.sid !== null && this.canControl) this.command({ cmd: "input", sid: this.sid, events });
       },
       locate,
     );
@@ -396,9 +403,12 @@ export class RemoteSession {
   getVersion = () => this.version;
 
   private emit() {
-    // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
-    const live = this.state === "live" && !this.disposed;
+    // 弹出窗口里的画面：连着且允许控制时就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
+    const live = this.state === "live" && !this.disposed && this.canControl;
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
+    if (this.input.interactive !== (this.interactive && this.canControl)) {
+      this.input.interactive = this.interactive && this.canControl;
+    }
     this.version++;
     for (const l of this.listeners) l();
   }
@@ -671,6 +681,8 @@ export class RemoteSession {
           width: ev.width,
           height: ev.height,
           decodeMs: this.decodeMs,
+          jitterMs: ev.jitterMs,
+          stallPct: ev.stallPct,
           direct: ev.direct,
         };
         this.syncStats = this.videoSync;
@@ -700,6 +712,10 @@ export class RemoteSession {
       case "permissions":
         this.permissions = ev.permissions;
         this.mode = ev.permissions.control ? "control" : "watch";
+        if (!this.canControl) {
+          this.releaseAll();
+          this.input.interactive = false;
+        }
         break;
       case "notice": {
         const n = ev.notice;
@@ -1352,11 +1368,36 @@ export class RemoteSession {
     this.emit();
   }
 
+  get canControl(): boolean {
+    return this.mode !== "watch" && (this.permissions?.control ?? true);
+  }
+
   setInteractive(v: boolean) {
     this.interactive = v;
-    this.input.interactive = v;
-    if (!v) this.releaseAll();
+    this.input.interactive = v && this.canControl;
+    if (!v || !this.canControl) this.releaseAll();
     this.layout();
+  }
+
+  setCodecPref(pref: CodecPref) {
+    if (pref === "auto") {
+      this.autoCodec = true;
+      const best = bestCodec(store.get().decoders, this.hostCodecs);
+      if (this.settings.codec !== best) {
+        this.updateSettings({ ...this.settings, codec: best });
+      } else {
+        this.emit();
+      }
+      return;
+    }
+    this.autoCodec = false;
+    this.updateSettings({ ...this.settings, codec: pref });
+  }
+
+  onDecodersUpdated() {
+    if (this.autoCodec && this.sid !== null && !this.disposed) {
+      this.fitCodec();
+    }
   }
 
   updateSettings(s: QualitySettings) {
@@ -1367,11 +1408,19 @@ export class RemoteSession {
   }
 
   /**
-   * 知道对方支持哪些格式之后：当前选的格式双方不是都支持时，按优先级（AV1 > HEVC > H.264）换成能用的里最好的。
-   * 例如 Mac 被控端没有 AV1 编码器：请求 AV1 时对方自己只会回退到 H.264，这里改为请求 HEVC。
+   * 知道对方支持哪些格式之后：
+   * - 若处于 auto 模式，始终按优先级（AV1 > HEVC > H.264）选择双方都支持的最优编码；
+   * - 否则仅在当前锁定的编码不可用时回退到 bestCodec。
    */
   private fitCodec() {
     const decoders = store.get().decoders;
+    if (this.autoCodec) {
+      const best = bestCodec(decoders, this.hostCodecs);
+      if (this.settings.codec !== best) {
+        this.updateSettings({ ...this.settings, codec: best });
+      }
+      return;
+    }
     if (codecUsable(this.settings.codec, decoders, this.hostCodecs)) return;
     this.updateSettings({ ...this.settings, codec: bestCodec(decoders, this.hostCodecs) });
   }
@@ -1652,7 +1701,10 @@ export class RemoteSession {
 
   focus() { this.input.focus(); }
   private releaseAll() { this.input.releaseAll(); }
-  private enqueue(events: InputEvent[], urgent: boolean) { this.input.enqueue(events, urgent); }
+  private enqueue(events: InputEvent[], urgent: boolean) {
+    if (!this.canControl) return;
+    this.input.enqueue(events, urgent);
+  }
 }
 
 /** 放在单独窗口里的一个显示器（见 popout.ts） */

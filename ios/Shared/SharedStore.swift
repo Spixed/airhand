@@ -118,14 +118,31 @@ struct AppSettings: Codable, Equatable {
     func save() { SharedStore.write(SharedStore.settingsFile, self) }
 
     func resolvedQuality(fallbackCodec: Codec) -> Quality {
-        if let q = customQuality { return q }
-        return Preset.of(preset).quality(Codec.fromWire(codec) ?? fallbackCodec)
+        let effective = Codec.fromWire(codec) ?? fallbackCodec
+        if var q = customQuality {
+            q.codec = effective
+            return q
+        }
+        return Preset.of(preset).quality(effective)
     }
 
     mutating func applyQuality(_ q: Quality) {
         customQuality = q
         preset = Preset.match(q)?.rawValue ?? "custom"
         codec = q.codec.wire
+    }
+
+    mutating func applyQualityParams(_ q: Quality) {
+        customQuality = q
+        preset = Preset.match(q)?.rawValue ?? "custom"
+    }
+
+    mutating func applyCodecPref(_ c: Codec?) {
+        codec = c?.wire ?? ""
+        if let c, var q = customQuality {
+            q.codec = c
+            customQuality = q
+        }
     }
 
     /// 第一次连上服务器时记下的指纹（交给 Rust）
@@ -191,10 +208,42 @@ struct HostLive: Codable, Equatable {
     var pairingCode: String? = nil
     var pairingLocked = false
     var pairedCount = 0
+    var refreshPolicy: String = "afterSession"
+    var pairedDevices: [PairedDeviceInfo] = []
     var viewers: [Viewer] = []
     var watching = false
     var audioActive = false
     var audioFailure: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case running, updated, server, serverProblem, code, pairingCode, pairingLocked, pairedCount
+        case refreshPolicy, pairedDevices, viewers, watching, audioActive, audioFailure
+    }
+
+    init() {}
+
+    init(running: Bool = false, updated: Double = 0) {
+        self.running = running
+        self.updated = updated
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        running = (try? c.decode(Bool.self, forKey: .running)) ?? false
+        updated = (try? c.decode(Double.self, forKey: .updated)) ?? 0
+        server = (try? c.decode(String.self, forKey: .server)) ?? "connecting"
+        serverProblem = try? c.decodeIfPresent(String.self, forKey: .serverProblem)
+        code = try? c.decodeIfPresent(Int.self, forKey: .code)
+        pairingCode = try? c.decodeIfPresent(String.self, forKey: .pairingCode)
+        pairingLocked = (try? c.decode(Bool.self, forKey: .pairingLocked)) ?? false
+        pairedCount = (try? c.decode(Int.self, forKey: .pairedCount)) ?? 0
+        refreshPolicy = (try? c.decode(String.self, forKey: .refreshPolicy)) ?? "afterSession"
+        pairedDevices = (try? c.decode([PairedDeviceInfo].self, forKey: .pairedDevices)) ?? []
+        viewers = (try? c.decode([Viewer].self, forKey: .viewers)) ?? []
+        watching = (try? c.decode(Bool.self, forKey: .watching)) ?? false
+        audioActive = (try? c.decode(Bool.self, forKey: .audioActive)) ?? false
+        audioFailure = try? c.decodeIfPresent(String.self, forKey: .audioFailure)
+    }
 
     var isLive: Bool { running && Date().timeIntervalSince1970 - updated < 6 }
 
@@ -205,16 +254,17 @@ struct HostLive: Codable, Equatable {
 /// App 发给广播扩展的命令
 struct HostCommand: Codable {
     var id: String
-    /// kickAll / newCode / newPairingCode / forgetPaired / stop
+    /// kickAll / newCode / newPairingCode / forgetPaired / setRefreshPolicy / revokePaired / stop
     var op: String
+    var arg: String? = nil
 
-    static func send(_ op: String) {
-        SharedStore.write(SharedStore.hostCommandFile, HostCommand(id: UUID().uuidString, op: op))
+    static func send(_ op: String, arg: String? = nil) {
+        SharedStore.write(SharedStore.hostCommandFile, HostCommand(id: UUID().uuidString, op: op, arg: arg))
         IPC.post(IPC.hostCommand)
     }
 }
 
-/// 配对状态（Rust 的 PairingState：`{code, locked, paired:[{key,name,since}]}`），原样存着
+/// 配对状态（Rust 的 PairingState：`{code, refreshPolicy, locked, paired:[{key,name,since,note,lastConnected}]}`），原样存着
 enum PairingFile {
     static func load() -> JSON? { SharedStore.readRaw(SharedStore.pairingFile) }
     static func save(_ state: Any) { SharedStore.writeRaw(SharedStore.pairingFile, state) }
@@ -224,6 +274,20 @@ enum PairingFile {
     static func forgetPaired() {
         guard var s = load() else { return }
         s["paired"] = [Any]()
+        save(s)
+    }
+
+    static func revoke(_ key: String) {
+        guard var s = load() else { return }
+        let target = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let next = (s.arr("paired") ?? []).filter { (($0 as? JSON)?.str("key") ?? "").lowercased() != target }
+        s["paired"] = next
+        save(s)
+    }
+
+    static func setRefreshPolicy(_ policy: RefreshPolicy) {
+        guard var s = load() else { return }
+        s["refreshPolicy"] = policy.rawValue
         save(s)
     }
 

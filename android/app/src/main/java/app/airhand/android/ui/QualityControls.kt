@@ -33,6 +33,8 @@ fun QualityControls(
     usableCodecs: List<Codec>,
     onChange: (Quality) -> Unit,
     modifier: Modifier = Modifier,
+    autoCodec: Boolean = false,
+    onCodecChange: ((Codec?) -> Unit)? = null,
 ) {
     val currentPreset = Preset.match(quality)
 
@@ -107,11 +109,20 @@ fun QualityControls(
         Text(stringResource(R.string.codec), style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(4.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (onCodecChange != null) {
+                FilterChip(
+                    selected = autoCodec,
+                    onClick = { onCodecChange(null) },
+                    label = { Text(stringResource(R.string.codec_auto)) },
+                )
+            }
             Codec.PRIORITY.reversed().forEach { c ->
                 val ok = c in usableCodecs
                 FilterChip(
-                    selected = quality.codec == c,
-                    onClick = { onChange(quality.copy(codec = c)) },
+                    selected = !autoCodec && quality.codec == c,
+                    onClick = {
+                        if (onCodecChange != null) onCodecChange(c) else onChange(quality.copy(codec = c))
+                    },
                     enabled = ok,
                     label = { Text(c.label) },
                 )

@@ -77,6 +77,14 @@
     <string name="share_forget_paired_title">忘掉已配对的设备？</string>
     <string name="share_forget_paired_text">它们下次连接时要重新输入配对码。正连着的设备不会被断开。</string>
     <string name="forget">忘掉</string>
+    <string name="share_refresh_policy">临时码刷新策略</string>
+    <string name="refresh_after_session">每次远控后</string>
+    <string name="refresh_hourly">每小时</string>
+    <string name="refresh_daily">每天</string>
+    <string name="share_paired_devices">已配对设备</string>
+    <string name="share_revoke_device">撤销</string>
+    <string name="share_revoke_device_title">撤销该设备的信任？</string>
+    <string name="share_revoke_device_text">%1$s 将立即断开连接，下次接入需重新输入配对码。</string>
     <string name="connections_channel">连接提醒</string>
     <string name="connected_title">%1$s 连上了本机</string>
     <string name="connected_paired_title">%1$s 刚刚配对并连上了本机</string>
@@ -572,6 +580,7 @@
     <string name="tv_sound">声音</string>
     <string name="tv_info">显示连接信息</string>
     <string name="tv_device_delete_hint">删除设备：按设备右边的删除按钮，或者在设备上长按确认键 / 按菜单键</string>
+    <string name="codec_auto">自动（推荐）</string>
     <string name="codec_auto_value">自动（%1$s）</string>
     <string name="tv_scale">画面缩放</string>
     <string name="tv_scale_fit">完整显示</string>

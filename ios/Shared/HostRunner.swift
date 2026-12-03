@@ -149,10 +149,23 @@ final class HostRunner {
             case "pairing":
                 if let st = e.obj("state") {
                     PairingFile.save(st)
+                    let pairedList: [PairedDeviceInfo] = (st.arr("paired") ?? []).compactMap { item in
+                        guard let o = item as? JSON, let key = o.str("key") else { return nil }
+                        return PairedDeviceInfo(
+                            key: key,
+                            name: o.str("name") ?? "",
+                            since: Int64(o.int("since") ?? 0),
+                            note: o.str("note") ?? "",
+                            lastConnected: Int64(o.int("lastConnected") ?? 0),
+                        )
+                    }
+                    let policy = st.str("refreshPolicy") ?? "afterSession"
                     update {
                         $0.pairingCode = st.str("code")
                         $0.pairingLocked = st.bool("locked")
-                        $0.pairedCount = st.arr("paired")?.count ?? 0
+                        $0.pairedCount = pairedList.count
+                        $0.refreshPolicy = policy
+                        $0.pairedDevices = pairedList
                     }
                 }
             case "controllers":
@@ -211,6 +224,18 @@ final class HostRunner {
         case "kickAll", "newCode", "newPairingCode", "forgetPaired":
             if c.op == "newCode" { announced.removeAll() }
             if let err = Native.hostCall(host, Json.string(["op": c.op])) { Log.warn("host \(c.op): \(err)") }
+        case "setRefreshPolicy":
+            if let policy = c.arg,
+               let err = Native.hostCall(host, Json.string(["op": "setRefreshPolicy", "policy": policy]))
+            {
+                Log.warn("host setRefreshPolicy: \(err)")
+            }
+        case "revokePaired":
+            if let key = c.arg,
+               let err = Native.hostCall(host, Json.string(["op": "revokePaired", "key": key]))
+            {
+                Log.warn("host revokePaired: \(err)")
+            }
         default: break
         }
     }

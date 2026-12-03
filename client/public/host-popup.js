@@ -1,14 +1,32 @@
 (function () {
+  var lastRenderedKey = "";
+
   function invoke(cmd, args) {
+    if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function") {
+      return window.__TAURI__.core.invoke(cmd, args || {});
+    }
     if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {
       return window.__TAURI_INTERNALS__.invoke(cmd, args || {});
     }
     return Promise.reject(new Error("Tauri IPC unavailable"));
   }
 
+  function formatError(err) {
+    if (!err) return "";
+    if (typeof err === "string") return err;
+    if (typeof err.detail === "string" && err.detail) return err.detail;
+    if (typeof err.message === "string" && err.message) return err.message;
+    if (typeof err.kind === "string" && err.kind) return err.kind;
+    try {
+      return JSON.stringify(err);
+    } catch (_e) {
+      return String(err);
+    }
+  }
+
   function showError(msg) {
     var el = document.getElementById("err");
-    if (el) el.textContent = msg ? String(msg) : "";
+    if (el) el.textContent = formatError(msg);
   }
 
   function render(state) {
@@ -16,12 +34,18 @@
     var headerSafety = document.getElementById("headerSafety");
     var dot = document.getElementById("dot");
     if (!container) return;
+
     var list = (state && state.controllers) || [];
+    var renderKey = JSON.stringify(list);
+    if (renderKey === lastRenderedKey) return;
+    lastRenderedKey = renderKey;
+
     container.innerHTML = "";
     if (!list.length) {
       if (headerSafety) headerSafety.textContent = "---";
       return;
     }
+
     var first = list[0];
     if (headerSafety) headerSafety.textContent = first.safety || "---";
     if (dot) {
@@ -29,6 +53,7 @@
     }
 
     list.forEach(function (c) {
+      var sid = String(c.sessionId);
       var wrap = document.createElement("div");
       wrap.className = "session";
       var p = c.permissions || {};
@@ -58,24 +83,27 @@
         row.className = "actions";
         if (c.pendingApproval) {
           var bWatch = document.createElement("button");
+          bWatch.type = "button";
           bWatch.textContent = "允许仅观摩";
-          bWatch.onclick = function () { act("host_session_decision", { sessionId: c.sessionId, decision: "allowWatch" }); };
+          bWatch.onclick = function () { act("host_session_decision", { sessionId: sid, decision: "allowWatch" }); };
           row.appendChild(bWatch);
         }
         var bCtrl = document.createElement("button");
+        bCtrl.type = "button";
         bCtrl.className = "on";
         bCtrl.textContent = "允许控制";
-        bCtrl.onclick = function () { act("host_session_decision", { sessionId: c.sessionId, decision: "allowControl" }); };
+        bCtrl.onclick = function () { act("host_session_decision", { sessionId: sid, decision: "allowControl" }); };
         row.appendChild(bCtrl);
 
         var bDeny = document.createElement("button");
+        bDeny.type = "button";
         bDeny.className = "danger";
         bDeny.textContent = "拒绝";
         bDeny.onclick = function () {
           if (c.pendingApproval) {
-            act("host_session_decision", { sessionId: c.sessionId, decision: "reject" });
+            act("host_session_decision", { sessionId: sid, decision: "reject" });
           } else {
-            act("host_session_downgrade_watch", { sessionId: c.sessionId });
+            act("host_session_downgrade_watch", { sessionId: sid });
           }
         };
         row.appendChild(bDeny);
@@ -91,13 +119,14 @@
         ].forEach(function (pair) {
           var key = pair[0];
           var btn = document.createElement("button");
+          btn.type = "button";
           btn.className = p[key] ? "on" : "";
           btn.textContent = pair[1];
           btn.onclick = function () {
             var next = Object.assign({}, p);
             next[key] = !p[key];
             if (key === "adminUac" && next.adminUac) next.control = true;
-            act("host_session_grant_permissions", { sessionId: c.sessionId, permissions: next });
+            act("host_session_grant_permissions", { sessionId: sid, permissions: next });
           };
           toggles.appendChild(btn);
         });
@@ -107,15 +136,17 @@
         actions.className = "actions";
         if (p.control) {
           var down = document.createElement("button");
+          down.type = "button";
           down.className = "warn";
           down.textContent = "降级观摩";
-          down.onclick = function () { act("host_session_downgrade_watch", { sessionId: c.sessionId }); };
+          down.onclick = function () { act("host_session_downgrade_watch", { sessionId: sid }); };
           actions.appendChild(down);
         }
         var disc = document.createElement("button");
+        disc.type = "button";
         disc.className = "danger";
         disc.textContent = "断开连接";
-        disc.onclick = function () { act("host_session_disconnect", { sessionId: c.sessionId }); };
+        disc.onclick = function () { act("host_session_disconnect", { sessionId: sid }); };
         actions.appendChild(disc);
         wrap.appendChild(actions);
       }
@@ -128,7 +159,7 @@
     invoke(cmd, args).then(function () {
       return invoke("host_state");
     }).then(render).catch(function (e) {
-      showError(e && e.detail ? e.detail : e);
+      showError(e);
     });
   }
 
@@ -141,6 +172,14 @@
   }
 
   document.addEventListener("DOMContentLoaded", function () {
+    var header = document.getElementById("dragHeader");
+    if (header) {
+      header.addEventListener("mousedown", function (e) {
+        if (e.button !== 0) return;
+        if (e.target && typeof e.target.closest === "function" && e.target.closest("button")) return;
+        invoke("plugin:window|start_dragging").catch(function () {});
+      });
+    }
     refresh();
     setInterval(refresh, 1200);
   });

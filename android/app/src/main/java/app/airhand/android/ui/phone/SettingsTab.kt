@@ -440,6 +440,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
         )
         "preset" -> {
             val defQ = s.resolvedQuality(VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264)
+            val autoCodec = Codec.fromWire(s.codec) == null
             AlertDialog(
                 onDismissRequest = { dialog = null },
                 title = { Text(stringResource(R.string.default_quality)) },
@@ -448,7 +449,9 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         QualityControls(
                             quality = defQ,
                             usableCodecs = Codec.PRIORITY.reversed().filter { it in VideoDecoder.decodable },
-                            onChange = { next -> app.updateSettings { it.withQuality(next) } },
+                            autoCodec = autoCodec,
+                            onChange = { next -> app.updateSettings { it.withQualityParams(next) } },
+                            onCodecChange = { c -> app.updateSettings { it.withCodecPref(c) } },
                         )
                     }
                 },

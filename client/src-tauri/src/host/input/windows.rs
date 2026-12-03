@@ -5,8 +5,9 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::LazyLock;
 use std::sync::mpsc;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT};
@@ -423,54 +424,137 @@ fn airhand_tray_rects() -> Vec<(i32, i32, i32, i32)> {
     rects
 }
 
-fn should_block_batch(batch: &InputBatch) -> bool {
+const TRAY_RECTS_TTL: Duration = Duration::from_secs(3);
+static TRAY_RECTS_CACHE: LazyLock<Mutex<(Instant, Vec<(i32, i32, i32, i32)>)>> =
+    LazyLock::new(|| Mutex::new((Instant::now() - TRAY_RECTS_TTL, Vec::new())));
+
+fn cached_tray_rects_with(
+    cache: &Mutex<(Instant, Vec<(i32, i32, i32, i32)>)>,
+    now: Instant,
+    ttl: Duration,
+    fetch: impl FnOnce() -> Vec<(i32, i32, i32, i32)>,
+) -> Vec<(i32, i32, i32, i32)> {
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if now.saturating_duration_since(guard.0) < ttl {
+            return guard.1.clone();
+        }
+    }
+    let rects = fetch();
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = (now, rects.clone());
+    rects
+}
+
+fn cached_tray_rects() -> Vec<(i32, i32, i32, i32)> {
+    cached_tray_rects_with(
+        &TRAY_RECTS_CACHE,
+        Instant::now(),
+        TRAY_RECTS_TTL,
+        airhand_tray_rects,
+    )
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct TargetProbe {
+    is_self: bool,
+    integrity_rid: Option<u32>,
+}
+
+fn probe_window(hwnd: HWND) -> TargetProbe {
+    TargetProbe {
+        is_self: is_self_window(hwnd),
+        integrity_rid: window_integrity_rid(hwnd),
+    }
+}
+
+/// 拆分鼠标事件：按钮按下类（会触发托盘图标扫描）与滚轮类（仅做轻量窗口/权限检查）。
+fn classify_mouse_events(events: &[INPUT]) -> (bool, bool) {
+    let mut has_button_down = false;
+    let mut has_wheel = false;
+    for e in events {
+        if e.r#type != INPUT_MOUSE {
+            continue;
+        }
+        let flags = unsafe { e.Anonymous.mi.dwFlags.0 };
+        if (flags
+            & (MOUSEEVENTF_LEFTDOWN.0
+                | MOUSEEVENTF_RIGHTDOWN.0
+                | MOUSEEVENTF_MIDDLEDOWN.0
+                | MOUSEEVENTF_XDOWN.0))
+            != 0
+        {
+            has_button_down = true;
+        }
+        if (flags & (MOUSEEVENTF_WHEEL.0 | MOUSEEVENTF_HWHEEL.0)) != 0 {
+            has_wheel = true;
+        }
+    }
+    (has_button_down, has_wheel)
+}
+
+fn should_block_batch_with(
+    batch: &InputBatch,
+    cursor_pos: impl FnOnce() -> Option<(i32, i32)>,
+    tray_rects: impl FnOnce() -> Vec<(i32, i32, i32, i32)>,
+    probe_point: impl FnOnce(i32, i32) -> TargetProbe,
+    probe_foreground: impl FnOnce() -> TargetProbe,
+) -> bool {
     if batch.release_only {
         return false;
     }
-    let has_mouse_action = batch.events.iter().any(|e| unsafe {
-        e.r#type == INPUT_MOUSE
-            && (e.Anonymous.mi.dwFlags.0 & !MOUSEEVENTF_MOVE.0 & !MOUSEEVENTF_ABSOLUTE.0 & !MOUSEEVENTF_VIRTUALDESK.0) != 0
-    });
-    let has_keyboard = batch
-        .events
-        .iter()
-        .any(|e| e.r#type == INPUT_KEYBOARD);
+    let (has_button_down, has_wheel) = classify_mouse_events(&batch.events);
+    let has_keyboard = batch.events.iter().any(|e| e.r#type == INPUT_KEYBOARD);
 
-    if has_mouse_action {
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-            let tray_rects = airhand_tray_rects();
-            if point_in_rects(pt.x, pt.y, &tray_rects) {
-                tracing::debug!(x = pt.x, y = pt.y, "blocked remote click inside Airhand tray icon");
+    if (has_button_down || has_wheel)
+        && let Some((x, y)) = cursor_pos()
+    {
+        if has_button_down {
+            let rects = tray_rects();
+            if point_in_rects(x, y, &rects) {
+                tracing::debug!(x, y, "blocked remote click inside Airhand tray icon");
                 return true;
             }
-            let hwnd = unsafe { WindowFromPoint(pt) };
-            if is_self_window(hwnd) {
-                tracing::debug!("blocked remote mouse click targeting Airhand window");
-                return true;
-            }
-            if !batch.admin_uac
-                && window_integrity_rid(hwnd).is_some_and(is_elevated_integrity)
-            {
-                tracing::debug!("blocked remote click targeting elevated High/SYSTEM window (admin_uac=false)");
-                return true;
-            }
+        }
+        let target = probe_point(x, y);
+        if target.is_self {
+            tracing::debug!("blocked remote mouse input targeting Airhand window");
+            return true;
+        }
+        if !batch.admin_uac && target.integrity_rid.is_some_and(is_elevated_integrity) {
+            tracing::debug!(
+                "blocked remote mouse input targeting elevated High/SYSTEM window (admin_uac=false)"
+            );
+            return true;
         }
     }
     if has_keyboard {
-        let fg = unsafe { GetForegroundWindow() };
-        if is_self_window(fg) {
+        let fg = probe_foreground();
+        if fg.is_self {
             tracing::debug!("blocked remote keyboard input targeting Airhand window");
             return true;
         }
-        if !batch.admin_uac
-            && window_integrity_rid(fg).is_some_and(is_elevated_integrity)
-        {
-            tracing::debug!("blocked remote keyboard input targeting elevated High/SYSTEM window (admin_uac=false)");
+        if !batch.admin_uac && fg.integrity_rid.is_some_and(is_elevated_integrity) {
+            tracing::debug!(
+                "blocked remote keyboard input targeting elevated High/SYSTEM window (admin_uac=false)"
+            );
             return true;
         }
     }
     false
+}
+
+fn should_block_batch(batch: &InputBatch) -> bool {
+    should_block_batch_with(
+        batch,
+        || {
+            let mut pt = POINT::default();
+            unsafe { GetCursorPos(&mut pt) }.is_ok().then_some((pt.x, pt.y))
+        },
+        cached_tray_rects,
+        |x, y| probe_window(unsafe { WindowFromPoint(POINT { x, y }) }),
+        || probe_window(unsafe { GetForegroundWindow() }),
+    )
 }
 
 /// 注入线程（第一次使用时启动，随进程退出）
@@ -486,7 +570,11 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
                 if should_block_batch(&batch) {
                     continue;
                 }
-                crate::host::input_guard::note_injected_input();
+                let (has_button_down, has_wheel) = classify_mouse_events(&batch.events);
+                let has_keyboard = batch.events.iter().any(|e| e.r#type == INPUT_KEYBOARD);
+                if has_button_down || has_wheel || has_keyboard {
+                    crate::host::input_guard::note_injected_input();
+                }
                 crate::host::dpi_aware(|| unsafe {
                     SendInput(&batch.events, std::mem::size_of::<INPUT>() as i32);
                 });
@@ -518,5 +606,127 @@ mod tests {
         assert!(caps_mismatch_needs_toggle(false, true));
         assert!(!caps_mismatch_needs_toggle(true, true));
         assert!(!caps_mismatch_needs_toggle(false, false));
+    }
+
+    #[test]
+    fn wheel_skips_tray_scan_but_keeps_self_and_uac_guards() {
+        use std::cell::Cell;
+
+        let wheel_batch = InputBatch {
+            events: vec![
+                mouse(MOUSEEVENTF_WHEEL, 0, 0, 120),
+                mouse(MOUSEEVENTF_HWHEEL, 0, 0, (-120i32) as u32),
+            ],
+            admin_uac: false,
+            release_only: false,
+        };
+
+        // 普通窗口上的滚轮：禁止扫描托盘且放行
+        let tray_scans = Cell::new(0usize);
+        let blocked = should_block_batch_with(
+            &wheel_batch,
+            || Some((100, 100)),
+            || {
+                tray_scans.set(tray_scans.get() + 1);
+                vec![(0, 0, 500, 500)]
+            },
+            |_, _| TargetProbe {
+                is_self: false,
+                integrity_rid: Some(0x2000),
+            },
+            || TargetProbe::default(),
+        );
+        assert!(!blocked);
+        assert_eq!(tray_scans.get(), 0);
+
+        // 自身窗口上的滚轮：仍拦截，且不扫托盘
+        let blocked_self = should_block_batch_with(
+            &wheel_batch,
+            || Some((100, 100)),
+            || {
+                tray_scans.set(tray_scans.get() + 1);
+                vec![]
+            },
+            |_, _| TargetProbe {
+                is_self: true,
+                integrity_rid: Some(0x2000),
+            },
+            || TargetProbe::default(),
+        );
+        assert!(blocked_self);
+        assert_eq!(tray_scans.get(), 0);
+
+        // 高权限窗口上的滚轮（admin_uac=false）：仍拦截，且不扫托盘
+        let blocked_uac = should_block_batch_with(
+            &wheel_batch,
+            || Some((100, 100)),
+            || {
+                tray_scans.set(tray_scans.get() + 1);
+                vec![]
+            },
+            |_, _| TargetProbe {
+                is_self: false,
+                integrity_rid: Some(0x3000),
+            },
+            || TargetProbe::default(),
+        );
+        assert!(blocked_uac);
+        assert_eq!(tray_scans.get(), 0);
+
+        // 鼠标按键按下：会触发托盘扫描并在命中托盘矩形时拦截
+        for flag in [
+            MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_RIGHTDOWN,
+            MOUSEEVENTF_MIDDLEDOWN,
+            MOUSEEVENTF_XDOWN,
+        ] {
+            let scans = Cell::new(0usize);
+            let click_batch = InputBatch {
+                events: vec![mouse(flag, 0, 0, 0)],
+                admin_uac: false,
+                release_only: false,
+            };
+            let blocked_tray = should_block_batch_with(
+                &click_batch,
+                || Some((1720, 1020)),
+                || {
+                    scans.set(scans.get() + 1);
+                    vec![(1700, 1000, 1740, 1040)]
+                },
+                |_, _| TargetProbe::default(),
+                || TargetProbe::default(),
+            );
+            assert!(blocked_tray);
+            assert_eq!(scans.get(), 1);
+        }
+    }
+
+    #[test]
+    fn tray_rects_cache_respects_ttl() {
+        let ttl = Duration::from_secs(3);
+        let t0 = Instant::now();
+        let cache = Mutex::new((t0 - ttl, Vec::new()));
+        let mut fetches = 0usize;
+
+        let r1 = cached_tray_rects_with(&cache, t0, ttl, || {
+            fetches += 1;
+            vec![(1, 2, 3, 4)]
+        });
+        assert_eq!(r1, vec![(1, 2, 3, 4)]);
+        assert_eq!(fetches, 1);
+
+        let r2 = cached_tray_rects_with(&cache, t0 + Duration::from_secs(1), ttl, || {
+            fetches += 1;
+            vec![(9, 9, 9, 9)]
+        });
+        assert_eq!(r2, vec![(1, 2, 3, 4)]);
+        assert_eq!(fetches, 1);
+
+        let r3 = cached_tray_rects_with(&cache, t0 + Duration::from_secs(4), ttl, || {
+            fetches += 1;
+            vec![(5, 6, 7, 8)]
+        });
+        assert_eq!(r3, vec![(5, 6, 7, 8)]);
+        assert_eq!(fetches, 2);
     }
 }

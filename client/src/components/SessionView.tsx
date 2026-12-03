@@ -100,7 +100,7 @@ const combosFor = (platform: Platform | null, os: string) => {
   return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
 };
 
-type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
+type Menu = null | "stats" | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
@@ -284,9 +284,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {fmtCode(s.code)}
           </span>
 
-          <div className="addr-stats">
+          <div className="menu-anchor addr-stats-anchor">
             {live ? (
-              <>
+              <button
+                className={`addr-stats addr-stats-btn ${menu === "stats" ? "on" : ""}`}
+                title={t("session.statsHint")}
+                onClick={() => toggleMenu("stats")}
+              >
                 <span>{Math.round(st.fps)} fps</span>
                 <span>{fmtKbps(st.kbps)}</span>
                 <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
@@ -305,10 +309,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     {st.width}×{st.height}
                   </span>
                 )}
-              </>
+              </button>
             ) : (
-              <span className="muted">{sessionStateText(s)}</span>
+              <div className="addr-stats">
+                <span className="muted">{sessionStateText(s)}</span>
+              </div>
             )}
+            {menu === "stats" && live && <StatsPopover s={s} onClose={closeMenu} />}
           </div>
           {s.encoder && live && (
             <span className={`tag ${s.encoder.hardware ? "hw" : ""}`} title={s.encoder.name}>
@@ -652,7 +659,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>
-          {s.mode === "watch" && (
+          {!s.canControl && (
             <>
               <span className="watch-pill">{t("session.watchOnlyBadge")}</span>
               <button className="chip-btn" onClick={() => s.requestControlUpgrade()}>
@@ -1017,6 +1024,53 @@ function SwitcherItem({ s, active, onPick }: { s: RemoteSession; active: boolean
       </span>
       <span className="muted small">{s.state === "live" ? fmtCode(s.code) : sessionStateText(s)}</span>
     </button>
+  );
+}
+
+function StatsPopover({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
+  useSession(s);
+  const st = s.stats;
+  const enc = s.encoder;
+  const rtt = st.rttMs != null ? `${Math.round(st.rttMs)} ms` : "—";
+  const jitter = st.jitterMs != null ? `${st.jitterMs.toFixed(1)} ms` : "—";
+  const decode = st.decodeMs > 0 ? `${st.decodeMs.toFixed(1)} ms` : "—";
+  const res = st.width > 0 ? `${st.width}×${st.height}` : enc ? `${enc.width}×${enc.height}` : "—";
+  const codecLine = enc
+    ? `${CODEC_LABEL[enc.codec]} · ${enc.name} (${enc.hardware ? t("quality.hardware") : t("quality.software")})`
+    : CODEC_LABEL[s.settings.codec];
+
+  return (
+    <Popover className="stats-popover" onClose={onClose}>
+      <div className="stats-head pop-title">{t("stats.title")}</div>
+      <div className="stats-grid">
+        <span className="muted">{t("stats.path")}</span>
+        <span>{st.direct ? t("stats.directUdp") : t("session.relayed")}</span>
+
+        <span className="muted">{t("stats.encoder")}</span>
+        <span className="stats-val-wrap">{codecLine}</span>
+
+        <span className="muted">{t("stats.resolution")}</span>
+        <span>{res}</span>
+
+        <span className="muted">{t("stats.fps")}</span>
+        <span>{Math.round(st.fps)} fps</span>
+
+        <span className="muted">{t("stats.bitrate")}</span>
+        <span>{fmtKbps(st.kbps)}</span>
+
+        <span className="muted">{t("stats.rtt")}</span>
+        <span>{rtt}</span>
+
+        <span className="muted">{t("stats.decode")}</span>
+        <span>{decode}</span>
+
+        <span className="muted">{t("stats.jitter")}</span>
+        <span>{jitter}</span>
+
+        <span className="muted">{t("stats.stall")}</span>
+        <span>{`${st.stallPct.toFixed(1)}%`}</span>
+      </div>
+    </Popover>
   );
 }
 
