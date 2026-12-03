@@ -73,6 +73,10 @@ final class RemoteSession {
 
     /// 只能看（对方是 iPhone / iPad）
     var viewOnly: Bool { os == .ios }
+    /// 宿主机当前是否允许本端发送控制输入
+    private(set) var hostControlAllowed = true
+    /// 当前会话实际是否可操作
+    var canControl: Bool { !viewOnly && hostControlAllowed }
 
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private let client: ControllerClient
@@ -128,7 +132,7 @@ final class RemoteSession {
             self?.command { Commands.keyframe($0) }
         }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) })
         sender = InputSender { [weak self] events in
-            guard let self, !self.viewOnly else { return }
+            guard let self, self.canControl else { return }
             self.command { Commands.input($0, events) }
         }
     }
@@ -207,6 +211,7 @@ final class RemoteSession {
                 sid = -1
                 // 对方还没重新说它的防窥模式（要不要开着留着，重连时告诉它）
                 main {
+                    self.hostControlAllowed = true
                     self.privacyState = nil
                     self.privacyDetail = nil
                 }
@@ -283,6 +288,11 @@ final class RemoteSession {
             if !self.grantOs.isEmpty { self.hostOs = self.grantOs }
             self.micState = nil
             self.micOn = false
+            if let perms = ok.obj("permissions"), perms["control"] != nil {
+                self.hostControlAllowed = perms.bool("control")
+            } else {
+                self.hostControlAllowed = true
+            }
             // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）
             self.privacyState = nil
             self.privacyDetail = nil
@@ -462,6 +472,16 @@ final class RemoteSession {
                 // 没能打开（Windows 换虚拟显示器要几秒，用户可能已经关了菜单）：提示一下
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
             }
+        case "permissions":
+            guard let perms = e.obj("permissions") else { return }
+            let next = (perms["control"] as? Bool) ?? true
+            main {
+                let prev = self.hostControlAllowed
+                self.hostControlAllowed = next
+                if prev && !next && !self.viewOnly {
+                    self.app?.show(L.t("watch_mode_downgraded"))
+                }
+            }
         default: break
         }
     }
@@ -518,7 +538,12 @@ final class RemoteSession {
 
     /// 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并
     func input(_ events: [JSON], now: Bool = true) {
-        if !viewOnly, phase == .live { sender.send(events, now: now) }
+        if canControl, phase == .live { sender.send(events, now: now) }
+    }
+
+    func requestControlUpgrade() {
+        guard !viewOnly, !canControl else { return }
+        command { Commands.requestControlUpgrade($0) }
     }
 
     func setQuality(_ q: Quality) {
@@ -665,7 +690,7 @@ final class RemoteSession {
     /// 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
     /// 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
     func setPrivacy(_ on: Bool) {
-        guard !viewOnly else { return }
+        guard canControl else { return }
         if let s = privacyState, !s.usable { return }
         privacyWanted = on
         guard privacyState != nil, handle != 0, sid >= 0, !closed else { return }

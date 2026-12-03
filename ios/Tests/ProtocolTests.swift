@@ -162,6 +162,34 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(p[2].int("dx"), -10)
         XCTAssertEqual(p[2].int("dy"), 105)
     }
+
+    func testRequestControlUpgradeCommand() {
+        let cmd = Commands.requestControlUpgrade(3)
+        XCTAssertEqual(cmd.str("cmd"), "requestControlUpgrade")
+        XCTAssertEqual(cmd.int("sid"), 3)
+    }
+
+    func testShortcutItemSubtitleAndLegacyDecode() throws {
+        let item = ShortcutItem(
+            id: "custom1",
+            label: "Win+E",
+            keys: ["MetaLeft", "KeyE", "MetaLeft", "ShiftLeft", "KeyA", "KeyB"],
+            subtitle: "Explorer"
+        )
+        XCTAssertEqual(item.keys, ["MetaLeft", "KeyE", "ShiftLeft", "KeyA"])
+        XCTAssertEqual(item.subtitle, "Explorer")
+
+        let encoded = try JSONEncoder().encode(item)
+        let decoded = try JSONDecoder().decode(ShortcutItem.self, from: encoded)
+        XCTAssertEqual(decoded, item)
+
+        let legacyJSON = #"{"id":"legacy1","label":"Ctrl+C","keys":["ControlLeft","KeyC"]}"#.data(using: .utf8)!
+        let legacyDecoded = try JSONDecoder().decode(ShortcutItem.self, from: legacyJSON)
+        XCTAssertEqual(legacyDecoded.id, "legacy1")
+        XCTAssertEqual(legacyDecoded.label, "Ctrl+C")
+        XCTAssertEqual(legacyDecoded.subtitle, "")
+        XCTAssertEqual(legacyDecoded.keys, ["ControlLeft", "KeyC"])
+    }
 }
 
 final class CodecTests: XCTestCase {

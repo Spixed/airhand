@@ -367,6 +367,10 @@
     <string name="hud_stall">卡顿帧</string>
     <string name="clipboard_received">已复制对方的剪贴板内容</string>
     <string name="audio_playback_failed">无法播放声音：%1$s</string>
+    <string name="watch_only_badge">仅观看</string>
+    <string name="request_control_upgrade">申请控制权限</string>
+    <string name="control_upgrade_requested">已发送控制权限申请</string>
+    <string name="watch_mode_downgraded">对方已切换为仅观看模式</string>
     <string name="menu_keyboard">键盘</string>
     <string name="menu_shortcuts">快捷键</string>
     <string name="swap_ctrl_command">互换 Ctrl 和 ⌘ Command</string>

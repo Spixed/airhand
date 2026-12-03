@@ -187,4 +187,12 @@ class ProtocolTest {
         assertEquals(JSONObject.NULL, Resume.toJson("12"))
         assertNull(Resume.fromJson(JSONArray().put(1)))
     }
+
+    @Test
+    fun requestControlUpgradeCommand() {
+        assertSame(
+            JSONObject().put("cmd", "requestControlUpgrade").put("sid", 3),
+            Commands.requestControlUpgrade(3),
+        )
+    }
 }

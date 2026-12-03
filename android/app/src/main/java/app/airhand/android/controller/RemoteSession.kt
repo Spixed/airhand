@@ -143,6 +143,14 @@ class RemoteSession(
     /** 被控端复制了文本（已经写进本机剪贴板），界面提示一下 */
     val clipboardIn: SharedFlow<String> = _clipboard.asSharedFlow()
 
+    /** 当前是否具有控制权（viewOnly 或被宿主机降级为仅观看时为 false） */
+    val canControl = MutableStateFlow(!viewOnly)
+
+    private val _watchDowngraded = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+
+    /** 宿主机在会话期间主动把控制权降级为仅观看时通知界面 */
+    val watchDowngraded: SharedFlow<Unit> = _watchDowngraded.asSharedFlow()
+
     /** 对方的平台：连上之后以对方报告的为准，之前按系统名称猜 */
     val os: OsKind get() = hello.value?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs.value)
 
@@ -209,7 +217,7 @@ class RemoteSession(
     @Volatile private var audio: AudioPlayer? = null
     private var audioToken = 0L
     private val sender = InputSender { events ->
-        if (!viewOnly) command { Commands.input(it, events) }
+        if (!viewOnly && canControl.value) command { Commands.input(it, events) }
     }
 
     fun start() {
@@ -271,6 +279,7 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    canControl.value = !viewOnly
                     resetPrivacy()
                     decoder.resetStream()
                     stats.value = null
@@ -368,6 +377,8 @@ class RemoteSession(
         if (grantName.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = grantName
         hostOs.value = grantOs
         // 开始时要不要声音已经在握手里告诉对方了；连接期间变了（例如切到了后台）再告诉它（对方同意之前只是记下来）
+        val permObj = ok.optJSONObject("permissions")
+        canControl.value = !viewOnly && (permObj?.optBoolean("control", true) ?: true)
         if (audioOn.value && !background) startAudio(tell = !sentAudio) else if (sentAudio) command { Commands.audio(it, false) }
         if (background) applyBackground()
         Log.i(TAG, "connected to $code ($grantName, $grantOs)")
@@ -551,6 +562,13 @@ class RemoteSession(
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
             }
+            "permissions" -> {
+                val p = e.optJSONObject("permissions") ?: return
+                val next = !viewOnly && p.optBoolean("control", true)
+                val prev = canControl.value
+                canControl.value = next
+                if (prev && !next && !viewOnly) _watchDowngraded.tryEmit(Unit)
+            }
         }
     }
 
@@ -635,7 +653,13 @@ class RemoteSession(
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
-        if (!viewOnly && _phase.value == Phase.Live) sender.send(events, now)
+        if (!viewOnly && canControl.value && _phase.value == Phase.Live) sender.send(events, now)
+    }
+
+    /** 向宿主机发起恢复/申请控制权限请求 */
+    fun requestControlUpgrade() {
+        if (viewOnly || canControl.value) return
+        command { Commands.requestControlUpgrade(it) }
     }
 
     fun setQuality(q: Quality) {
@@ -695,7 +719,7 @@ class RemoteSession(
      * 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
      */
     fun setPrivacy(on: Boolean) {
-        if (viewOnly) return
+        if (viewOnly || !canControl.value) return
         val s = privacyState.value
         if (s != null && !s.usable) return
         privacyWanted = on
@@ -750,7 +774,7 @@ class RemoteSession(
     /** 把文本同步到对方的剪贴板（对方之后可以粘贴） */
     /** 系统操作（只有对方在 Hello 里列出的才发） */
     fun system(action: SystemAction) {
-        if (hello.value?.actions?.contains(action) == true) input(listOf(Input.system(action)))
+        if (canControl.value && hello.value?.actions?.contains(action) == true) input(listOf(Input.system(action)))
     }
 
     fun sendClipboard(text: String) {

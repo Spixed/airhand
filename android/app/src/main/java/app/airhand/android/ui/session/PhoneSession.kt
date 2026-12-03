@@ -179,6 +179,7 @@ fun PhoneSession(
     val audioError by session.audioError.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
+    val canControl by session.canControl.collectAsState()
     val phase by session.phase.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
@@ -234,6 +235,16 @@ fun PhoneSession(
     var draftShortcuts by remember { mutableStateOf(settings.shortcuts) }
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisibleInIme by remember { mutableStateOf(false) }
+
+    LaunchedEffect(canControl) {
+        view.canControl = canControl
+        if (!canControl) {
+            keyboardOpen.value = false
+            panelMode = KeyboardPanelMode.CLOSED
+            editingShortcuts = false
+            addingShortcut = false
+        }
+    }
 
     LaunchedEffect(keyboardOpen.value) {
         if (keyboardOpen.value) {
@@ -304,9 +315,9 @@ fun PhoneSession(
 
         val covered = SessionStatus(session, big = false, onExit = onExit)
 
-        // 游戏按键：连上了、没盖住、没开底部键盘面板、没在编辑时才显示；收起、换方案都先松开按着的键
+        // 游戏按键：连上了、没盖住、没开底部键盘面板、没在编辑、且有控制权限时才显示；收起、换方案都先松开按着的键
         val live = phase == RemoteSession.Phase.Live && video != null
-        val showGame = gameOn && live && !covered && panelMode == KeyboardPanelMode.CLOSED && !addingShortcut && editor == null
+        val showGame = gameOn && canControl && live && !covered && panelMode == KeyboardPanelMode.CLOSED && !addingShortcut && editor == null
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
@@ -326,6 +337,12 @@ fun PhoneSession(
             ) {
                 // 横屏开着底部键盘面板时不显示状态信息：本来就没剩多高了
                 if (settings.showStats && !covered && !((panelMode != KeyboardPanelMode.CLOSED) && landscape)) StatsHud(session)
+                if (!session.viewOnly && !canControl && live && !covered) {
+                    WatchOnlyPill(onRequestUpgrade = {
+                        session.requestControlUpgrade()
+                        android.widget.Toast.makeText(ctx, R.string.control_upgrade_requested, android.widget.Toast.LENGTH_SHORT).show()
+                    })
+                }
                 messages.forEach { (key, text) ->
                     Box(Modifier.padding(horizontal = 44.dp)) {
                         NoticePill(text) { dismissed = dismissed + key }
@@ -400,7 +417,7 @@ fun PhoneSession(
                     page = Page.MAIN
                     menu = true
                 },
-                onDoubleTap = { keyboardOpen.value = !keyboardOpen.value },
+                onDoubleTap = { if (canControl) keyboardOpen.value = !keyboardOpen.value },
             )
         }
 
@@ -740,6 +757,8 @@ private fun MainMenu(
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val canControl by session.canControl.collectAsState()
+    val ctx = LocalContext.current
 
     Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
@@ -773,13 +792,21 @@ private fun MainMenu(
     }
     Spacer(Modifier.height(8.dp))
 
+    if (!session.viewOnly && !canControl) {
+        WatchOnlyMenuBanner(onRequestUpgrade = {
+            session.requestControlUpgrade()
+            android.widget.Toast.makeText(ctx, R.string.control_upgrade_requested, android.widget.Toast.LENGTH_SHORT).show()
+        })
+        Spacer(Modifier.height(8.dp))
+    }
+
     // 4 个最高频单步快捷动作
     FlowRow(
         Modifier.padding(horizontal = 8.dp),
         maxItemsInEachRow = 4,
     ) {
         val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+        Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, enabled = canControl, onClick = onKeyboard)
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
             stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
@@ -806,8 +833,8 @@ private fun MainMenu(
         Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true) { onPage(Page.VIDEO) }
         Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = avSyncOn && audioOn) { onPage(Page.AUDIO) }
         Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
-        Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
-        Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
+        Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell, enabled = canControl) { onPage(Page.KEYBOARD) }
+        Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn, enabled = canControl) { onPage(Page.ON_SCREEN_KEYS) }
         Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
     }
 }
@@ -1474,6 +1501,51 @@ private fun NavKey(symbol: String, desc: String, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Text(symbol, color = Color.White, fontSize = 22.sp)
+    }
+}
+
+@Composable
+private fun WatchOnlyPill(onRequestUpgrade: () -> Unit) {
+    Surface(shape = RoundedCornerShape(999.dp), color = Color.Black.copy(alpha = 0.72f)) {
+        Row(
+            Modifier.padding(start = 12.dp, top = 5.dp, bottom = 5.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Outlined.TouchApp, null, tint = Brand.accent, modifier = Modifier.size(16.dp))
+            Text(stringResource(R.string.watch_only_badge), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Brand.accent)
+                    .clickable(onClick = onRequestUpgrade)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(stringResource(R.string.request_control_upgrade), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchOnlyMenuBanner(onRequestUpgrade: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = c.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Outlined.TouchApp, null, tint = c.primary, modifier = Modifier.size(20.dp))
+            Text(stringResource(R.string.watch_only_badge), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Button(onClick = onRequestUpgrade, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                Text(stringResource(R.string.request_control_upgrade), fontSize = 12.sp)
+            }
+        }
     }
 }
 

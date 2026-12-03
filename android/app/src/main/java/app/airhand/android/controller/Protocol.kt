@@ -140,6 +140,7 @@ object Commands {
     /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
+    fun requestControlUpgrade(sid: Int): JSONObject = cmd("requestControlUpgrade", sid)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
 }
 

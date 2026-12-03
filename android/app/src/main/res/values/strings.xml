@@ -374,6 +374,10 @@
     <string name="hud_stall">Stalled</string>
     <string name="clipboard_received">Copied the remote clipboard</string>
     <string name="audio_playback_failed">Can\'t play the sound: %1$s</string>
+    <string name="watch_only_badge">View only</string>
+    <string name="request_control_upgrade">Request control</string>
+    <string name="control_upgrade_requested">Control request sent</string>
+    <string name="watch_mode_downgraded">Switched to view-only mode by host</string>
     <string name="menu_keyboard">Keyboard</string>
     <string name="menu_shortcuts">Shortcuts</string>
     <string name="swap_ctrl_command">Swap Ctrl and ⌘ Command</string>
