@@ -92,9 +92,41 @@ pub fn resize_popup(app: &AppHandle, width: f64, height: f64) {
     let app_h = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = app_h.get_webview_window(HOST_POPUP_LABEL) {
-            let _ = window.set_size(LogicalSize::new(w_logical, h_logical));
             let area = primary_work_area(&app_h);
-            clamp_popup_to_work_area(&window, area);
+            let scale = window
+                .scale_factor()
+                .ok()
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(1.0);
+            let new_phys_w = (w_logical * scale).round() as i32;
+            let new_phys_h = (h_logical * scale).round() as i32;
+
+            if let (Ok(pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) {
+                let center_x = pos.x + (old_size.width as i32) / 2;
+                let center_y = pos.y + (old_size.height as i32) / 2;
+                let area_center_x = (area.left + area.right) / 2;
+                let area_center_y = (area.top + area.bottom) / 2;
+
+                // 靠右半边时按右边缘对齐缩放，靠左半边时按左边缘对齐缩放
+                let target_x = if center_x >= area_center_x {
+                    pos.x + old_size.width as i32 - new_phys_w
+                } else {
+                    pos.x
+                };
+                // 靠下半边时按底边缘对齐缩放，避免折叠时浮窗往上跳
+                let target_y = if center_y >= area_center_y {
+                    pos.y + old_size.height as i32 - new_phys_h
+                } else {
+                    pos.y
+                };
+
+                let (cx, cy) = clamp_to_work_area(target_x, target_y, new_phys_w, new_phys_h, area);
+                let _ = window.set_size(LogicalSize::new(w_logical, h_logical));
+                let _ = window.set_position(PhysicalPosition::new(cx, cy));
+            } else {
+                let _ = window.set_size(LogicalSize::new(w_logical, h_logical));
+                clamp_popup_to_work_area(&window, area);
+            }
         }
     });
 }

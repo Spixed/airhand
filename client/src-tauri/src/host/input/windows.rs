@@ -45,7 +45,7 @@ use super::keymap::{self, Key};
 pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
 
 const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
-const MAIN_CONTROLS_LOGICAL_W: f64 = 92.0;
+const MAIN_CONTROLS_LOGICAL_W: f64 = 138.0;
 const MAIN_CONTROLS_LOGICAL_H: f64 = 34.0;
 
 static SELF_EXE: LazyLock<Option<PathBuf>> = LazyLock::new(|| std::env::current_exe().ok());
@@ -757,13 +757,13 @@ mod tests {
         assert!(!is_elevated_above_desktop(0x3000, 0x3000));
         assert!(is_elevated_above_desktop(0x4000, 0x3000));
 
-        // main 窗口右上角 92x34 控制按钮热区（100% 与 150% DPI）
+        // main 窗口右上角 138x34 控制按钮热区（100% 与 150% DPI）
         let rect = (100, 100, 1140, 780);
-        assert!(point_in_top_right_controls(1100, 115, rect, 96, 92.0, 34.0));
-        assert!(!point_in_top_right_controls(1000, 115, rect, 96, 92.0, 34.0));
-        assert!(!point_in_top_right_controls(1100, 140, rect, 96, 92.0, 34.0));
-        assert!(point_in_top_right_controls(1010, 145, rect, 144, 92.0, 34.0));
-        assert!(!point_in_top_right_controls(995, 145, rect, 144, 92.0, 34.0));
+        assert!(point_in_top_right_controls(1010, 115, rect, 96, 138.0, 34.0));
+        assert!(!point_in_top_right_controls(1000, 115, rect, 96, 138.0, 34.0));
+        assert!(!point_in_top_right_controls(1100, 140, rect, 96, 138.0, 34.0));
+        assert!(point_in_top_right_controls(940, 145, rect, 144, 138.0, 34.0));
+        assert!(!point_in_top_right_controls(930, 145, rect, 144, 138.0, 34.0));
 
         let rects = [(1700, 1000, 1740, 1040)];
         assert!(point_in_rects(1720, 1020, &rects));

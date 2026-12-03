@@ -238,7 +238,7 @@ fn point_in_top_right_controls(x: i32, y: i32, rect: (i32, i32, i32, i32)) -> bo
     if right <= left || bottom <= top {
         return false;
     }
-    let hot_left = (right - 92).max(left);
+    let hot_left = (right - 138).max(left);
     let hot_bottom = (top + 34).min(bottom);
     x >= hot_left && x < right && y >= top && y < hot_bottom
 }
@@ -347,7 +347,7 @@ impl Conn {
     }
 
     fn is_mouse_blocked_on_self(&self) -> bool {
-        let Ok(ptr) = self.x.conn.query_pointer(self.x.root()).and_then(|c| c.reply().map_err(Into::into)) else {
+        let Some(ptr) = self.x.conn.query_pointer(self.x.root()).ok().and_then(|c| c.reply().ok()) else {
             return false;
         };
         let (rx, ry) = (i32::from(ptr.root_x), i32::from(ptr.root_y));
@@ -356,7 +356,7 @@ impl Conn {
             return false;
         }
         for _ in 0..16 {
-            let Ok(r) = self.x.conn.query_pointer(cur).and_then(|c| c.reply().map_err(Into::into)) else {
+            let Some(r) = self.x.conn.query_pointer(cur).ok().and_then(|c| c.reply().ok()) else {
                 break;
             };
             if r.child == 0 {
@@ -384,7 +384,7 @@ impl Conn {
     }
 
     fn is_keyboard_blocked_on_self(&self) -> bool {
-        let Ok(focus) = self.x.conn.get_input_focus().and_then(|c| c.reply().map_err(Into::into)) else {
+        let Some(focus) = self.x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()) else {
             return false;
         };
         self.window_pid_upward(focus.focus)
@@ -643,7 +643,7 @@ mod tests {
     #[test]
     fn x11_top_right_controls_hotzone() {
         let rect = (100, 100, 1140, 780);
-        assert!(point_in_top_right_controls(1100, 115, rect));
+        assert!(point_in_top_right_controls(1010, 115, rect));
         assert!(!point_in_top_right_controls(1000, 115, rect));
         assert!(!point_in_top_right_controls(1100, 140, rect));
     }
