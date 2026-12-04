@@ -763,6 +763,19 @@ fn require_physical(state: &AppState, action: &str) -> Result<(), Problem> {
     host::input_guard::require_physical_input(action, active_remote_count(state))
 }
 
+pub(crate) fn allow_tray_input(app: &AppHandle, action: &str) -> bool {
+    let Some(state) = app.try_state::<AppState>() else {
+        return true;
+    };
+    match require_physical(&state, action) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::debug!(action, ?err, "ignored non-physical tray input");
+            false
+        }
+    }
+}
+
 /// 获取宿主机被控完整状态
 #[tauri::command]
 fn host_state(state: tauri::State<'_, AppState>) -> HostStateSnapshot {

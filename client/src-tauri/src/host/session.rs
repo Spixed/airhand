@@ -155,8 +155,9 @@ fn ticker(period: Duration) -> Interval {
 }
 
 /// 等显示器出来（虚拟显示器补上、睡着的显示器亮起来），最多 `wait`：列出的显示器，等不到就是空的
-async fn wait_for_displays(wait: Duration) -> Vec<DisplayInfo> {
+async fn wait_for_displays(wait: Duration, wake_power: bool) -> Vec<DisplayInfo> {
     let deadline = tokio::time::Instant::now() + wait;
+    let mut retried_wake = false;
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let now = tokio::task::spawn_blocking(capture::displays)
@@ -165,8 +166,33 @@ async fn wait_for_displays(wait: Duration) -> Vec<DisplayInfo> {
         if !now.is_empty() {
             return now;
         }
+        if wake_power && !retried_wake {
+            retried_wake = true;
+            power::wake_display();
+        }
     }
     Vec::new()
+}
+
+/// 显示器列表变化时决定新视角：此前完全没有显示器（`NoDisplays`）时按请求视角重新解析并标记为恢复，否则沿用 `follow_view`
+fn next_view_on_display_change(
+    old_displays: &[DisplayInfo],
+    current_view: &[StreamView],
+    requested_view: &[StreamView],
+    new_displays: &[DisplayInfo],
+    fill_in: Option<&str>,
+) -> (Vec<StreamView>, bool) {
+    if old_displays.is_empty() {
+        (
+            resolve_view(requested_view, new_displays.len(), MAX_STREAMS),
+            true,
+        )
+    } else {
+        (
+            follow_view(old_displays, current_view, new_displays, fill_in),
+            false,
+        )
+    }
 }
 
 pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
@@ -630,19 +656,20 @@ impl Platform for Desktop {
         .await
         .unwrap_or_default();
         if displays.is_empty() && self.screens.can_fill_in() {
-            // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
+            // 本机的显示器关了电源（或者没接）：先显式唤醒虚拟显示器调度循环再等它补屏，不先告诉控制端"没有显示器"
+            self.screens.wake();
             info!(
                 session_id = self.session_id,
                 "no displays, waiting for the virtual display"
             );
-            displays = wait_for_displays(virtual_display::APPEAR_WAIT).await;
-        } else if displays.is_empty() && cfg!(target_os = "macos") {
-            // macOS：睡着的显示器可能列不出来（锁屏之后常见），上面刚叫醒它：等它亮起来，同样不先说"没有显示器"
+            displays = wait_for_displays(virtual_display::APPEAR_WAIT, !dark).await;
+        } else if displays.is_empty() && cfg!(any(windows, target_os = "macos")) {
+            // 睡着的显示器可能列不出来（合盖/锁屏之后常见），上面刚叫醒它：等它亮起来，同样不先说"没有显示器"
             info!(
                 session_id = self.session_id,
                 "no displays, waiting for the display to wake up"
             );
-            displays = wait_for_displays(WAKE_WAIT).await;
+            displays = wait_for_displays(WAKE_WAIT, !dark).await;
         }
         self.displays = displays;
         let view = resolve_view(&start.view, self.displays.len(), MAX_STREAMS);
@@ -686,7 +713,11 @@ impl Platform for Desktop {
         // 开始时的画质和看哪几个显示器在握手里：等待本地确认期间暂不推流与放行输入
         self.settings = start.settings;
         self.requested_audio = start.audio;
-        self.requested_view = view.clone();
+        self.requested_view = if self.displays.is_empty() {
+            start.view.clone()
+        } else {
+            view.clone()
+        };
         self.injector
             .set_admin_uac(!self.pending_approval && self.permissions.admin_uac);
         self.out
@@ -891,13 +922,35 @@ impl Platform for Desktop {
                 .unwrap_or_default();
                 // 列不出来（例如切换显示模式的瞬间）时保留原来的列表
                 if !now.is_empty() && now != self.displays {
-                    let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
-                    info!(session_id, ?now, view = ?next, "displays changed");
+                    let (next, recovered) = next_view_on_display_change(
+                        &self.displays,
+                        &self.view,
+                        &self.requested_view,
+                        &now,
+                        fill_in.as_deref(),
+                    );
+                    if recovered {
+                        self.requested_view = next.clone();
+                    }
+                    info!(session_id, ?now, view = ?next, recovered, "displays changed");
                     self.displays = now;
-                    // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
-                    self.apply_view(next).await;
-                    // 只留最新的一个（见 airhand_link::host::queue）
-                    self.out.send(&self.displays_msg())?;
+                    if !self.pending_approval && self.permissions.watch {
+                        // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
+                        self.apply_view(next).await;
+                        if recovered && self.requested_audio && self.sound.is_none() {
+                            self.subscribe_audio()?;
+                        }
+                        // 只留最新的一个（见 airhand_link::host::queue）
+                        self.out.send(&self.displays_msg())?;
+                    } else {
+                        let shown: Vec<u8> = next.iter().map(|v| v.display).collect();
+                        let current = shown.first().copied().unwrap_or(0);
+                        self.out.send(&HostMsg::Displays {
+                            displays: self.displays.clone(),
+                            current,
+                            shown,
+                        })?;
+                    }
                 }
             }
             Tick::Mic(status) => self.send_mic(status)?,
@@ -1085,6 +1138,26 @@ mod tests {
         assert_eq!(
             follow_view(&filling, &view(&[0]), &resized, Some("DISPLAY19")),
             view(&[0])
+        );
+    }
+
+    #[test]
+    fn recovers_requested_view_after_no_displays() {
+        let now = [
+            d(0, "DISPLAY1", 0, 1920, 1080),
+            d(1, "DISPLAY2", 1920, 1920, 1080),
+        ];
+        assert_eq!(
+            next_view_on_display_change(&[], &[], &view(&[1]), &now, None),
+            (view(&[1]), true)
+        );
+        assert_eq!(
+            next_view_on_display_change(&[], &[], &view(&[7]), &now, None),
+            (view(&[0]), true)
+        );
+        assert_eq!(
+            next_view_on_display_change(&now[..1], &view(&[0]), &view(&[1]), &now, None),
+            (view(&[0]), false)
         );
     }
 }

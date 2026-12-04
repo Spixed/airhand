@@ -85,23 +85,37 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .menu(&build_menu(app, &st)?)
         // macOS 保留左键菜单；Windows 用左键双击打开控制台。
         .show_menu_on_left_click(cfg!(target_os = "macos"))
-        .on_menu_event(|app, event| crate::on_menu(app, event.id().as_ref()))
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            if crate::allow_tray_input(app, &format!("tray_menu:{id}")) {
+                crate::on_menu(app, id);
+            }
+        })
         .on_tray_icon_event(|tray, event| {
             // macOS 上左键弹出的是菜单（菜单里有"打开控制台"），不再另外打开控制台
             if cfg!(target_os = "macos") {
                 return;
             }
+            let app = tray.app_handle();
             match event {
                 #[cfg(windows)]
                 TrayIconEvent::DoubleClick {
                     button: MouseButton::Left,
                     ..
-                } => crate::open_console(tray.app_handle()),
+                } => {
+                    if crate::allow_tray_input(app, "tray_double_click") {
+                        crate::open_console(app);
+                    }
+                }
                 TrayIconEvent::Click {
                     button: MouseButton::Left,
                     button_state: MouseButtonState::Up,
                     ..
-                } => crate::on_tray_left_click(tray.app_handle()),
+                } => {
+                    if crate::allow_tray_input(app, "tray_left_click") {
+                        crate::on_tray_left_click(app);
+                    }
+                }
                 _ => {}
             }
         })

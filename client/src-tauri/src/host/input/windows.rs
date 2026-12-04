@@ -31,10 +31,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow,
-    GetShellWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    HWND_MESSAGE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    WindowFromPoint,
+    EnumWindows, FindWindowExW, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_MESSAGE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
 
@@ -480,6 +480,39 @@ fn window_integrity_rid(hwnd: HWND) -> Option<u32> {
     }
 }
 
+pub(crate) fn is_overflow_tray_class(class_name: &str) -> bool {
+    class_name.contains("NotifyIconOverflowWindow")
+        || class_name.contains("TopLevelWindowForOverflowXamlIsland")
+}
+
+fn window_class_name(hwnd: HWND) -> String {
+    if hwnd.0.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+fn rect_in_expanded_overflow(rc: &RECT) -> bool {
+    let pt = windows::Win32::Foundation::POINT {
+        x: rc.left + (rc.right - rc.left) / 2,
+        y: rc.top + (rc.bottom - rc.top) / 2,
+    };
+    let hwnd = unsafe { WindowFromPoint(pt) };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    if is_overflow_tray_class(&window_class_name(hwnd)) {
+        return true;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    !root.0.is_null() && is_overflow_tray_class(&window_class_name(root))
+}
+
 /// 枚举 Airhand 进程相关窗口，通过 `Shell_NotifyIconGetRect` 获取托盘图标矩形坐标。
 fn airhand_tray_rects() -> Vec<(i32, i32, i32, i32)> {
     let mut hwnds: Vec<HWND> = Vec::new();
@@ -521,6 +554,7 @@ fn airhand_tray_rects() -> Vec<(i32, i32, i32, i32)> {
             if let Ok(rc) = unsafe { Shell_NotifyIconGetRect(&id) }
                 && rc.right > rc.left
                 && rc.bottom > rc.top
+                && rect_in_expanded_overflow(&rc)
             {
                 rects.push((rc.left, rc.top, rc.right, rc.bottom));
             }
@@ -965,5 +999,14 @@ mod tests {
         });
         assert_eq!(r3, vec![(5, 6, 7, 8)]);
         assert_eq!(fetches, 2);
+    }
+
+    #[test]
+    fn overflow_tray_class_filter_matches_only_expanded_overflow_popups() {
+        assert!(is_overflow_tray_class("NotifyIconOverflowWindow"));
+        assert!(is_overflow_tray_class("TopLevelWindowForOverflowXamlIsland"));
+        assert!(!is_overflow_tray_class("Shell_TrayWnd"));
+        assert!(!is_overflow_tray_class("TrayNotifyWnd"));
+        assert!(!is_overflow_tray_class(""));
     }
 }

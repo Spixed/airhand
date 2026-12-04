@@ -297,6 +297,11 @@ impl Lease {
     pub fn can_fill_in(&self) -> bool {
         HUB.wants.lock().unwrap().usable
     }
+
+    /// 主动唤醒虚拟显示器调度循环（用于无屏等待前的补屏同步，不改变防窥开关状态）
+    pub fn wake(&self) {
+        HUB.wants.lock().unwrap().poke();
+    }
 }
 
 impl Drop for Lease {
