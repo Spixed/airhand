@@ -28,6 +28,7 @@
       "nsis": {
         "installMode": "both",
         "languages": ["SimpChinese", "English"],
+        "template": "./windows/installer.nsi",
         "installerHooks": "./windows/hooks.nsh"
       }
     }
