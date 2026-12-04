@@ -371,7 +371,14 @@ jobs:
         if: needs.prepare.outputs.run_macos == 'true'
         continue-on-error: true
         run: |
-          (cd client && npx tauri build --target aarch64-apple-darwin --verbose)
+          for attempt in 1 2 3; do
+            if (cd client && npx tauri build --target aarch64-apple-darwin --verbose); then
+              break
+            fi
+            echo "::warning::macOS arm64 build/bundle attempt $attempt failed; retrying in 5s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
           mkdir -p dist
           cp client/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-arm64.dmg"
           rm -rf client/src-tauri/target/aarch64-apple-darwin/release/bundle
@@ -380,7 +387,17 @@ jobs:
         if: needs.prepare.outputs.run_macos == 'true'
         continue-on-error: true
         run: |
-          (cd client && npx tauri build --target x86_64-apple-darwin --verbose)
+          for attempt in 1 2 3; do
+            if (cd client && npx tauri build --target x86_64-apple-darwin --verbose); then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "::warning::macOS x64 build/DMG packaging failed (attempt $attempt/3), retrying in 5s..."
+            rm -rf client/src-tauri/target/x86_64-apple-darwin/release/bundle/dmg
+            sleep 5
+          done
           mkdir -p dist
           cp client/src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-x64.dmg"
           rm -rf client/src-tauri/target/x86_64-apple-darwin/release/bundle
