@@ -24,11 +24,8 @@ const targets = [
   ["client/src-tauri/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
   // 前端 package.json
   ["client/package.json", /("version"\s*:\s*")([^"]*)(")/, version],
-  // 服务端（workspace Cargo.toml + Cargo.lock 全部 4 个工作区成员，保证 Docker --locked 通过）
+  // 服务端（仅 server/Cargo.toml 继承根 Cargo.toml 的 workspace version）
   ["Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
-  ["Cargo.lock", /^(name = "airhand-proto"\r?\nversion = ")([^"]*)(")/m, version],
-  ["Cargo.lock", /^(name = "airhand-link"\r?\nversion = ")([^"]*)(")/m, version],
-  ["Cargo.lock", /^(name = "airhand-mobile"\r?\nversion = ")([^"]*)(")/m, version],
   ["Cargo.lock", /^(name = "airhand-server"\r?\nversion = ")([^"]*)(")/m, version],
   // Android：versionName 和 APK 文件名
   ["android/app/build.gradle.kts", /^(val appVersion\s*=\s*")([^"]*)(")/m, version],
@@ -37,13 +34,8 @@ const targets = [
   ["ios/native/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
   ["ios/project.yml", /^(\s*MARKETING_VERSION:\s*")([^"]*)(")/m, base],
   ["ios/project.yml", /^(\s*AIRHAND_VERSION:\s*")([^"]*)(")/m, version],
-  // 网页控制台（菜单里显示的版本 = web/src/console.rs 的 CARGO_PKG_VERSION）。它的 Docker 镜像用 --locked 构建，
-  // Cargo.lock 里记着它自己的版本，要一起改，否则 cargo 要更新 Cargo.lock、构建失败
+  // 网页控制台
   ["web/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
-  ["web/Cargo.lock", /^(name = "airhand-web"\r?\nversion = ")([^"]*)(")/m, version],
-  ["web/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
-  ["web/Cargo.lock", /^(name = "airhand-proto"\r?\nversion = ")([^"]*)(")/m, version],
-  ["web/Cargo.lock", /^(name = "airhand-link"\r?\nversion = ")([^"]*)(")/m, version],
   ["web/Cargo.lock", /^(name = "airhand-web"\r?\nversion = ")([^"]*)(")/m, version],
 ];
 
