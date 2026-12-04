@@ -78,7 +78,7 @@ fn run() {
         }
         desktop::follow();
         let facts = device::enabled().and_then(topology::facts);
-        let facts = match facts {
+        let mut facts = match facts {
             Ok(f) => {
                 look_failures = 0;
                 f
@@ -104,6 +104,14 @@ fn run() {
         if !facts.enabled {
             enabled_at = None;
             mode_set = false;
+        }
+        if wants.sessions && !facts.enabled && facts.physical_active {
+            let dxgi_empty = crate::host::capture::displays().is_empty();
+            if reconcile_physical_active(wants, &mut facts, dxgi_empty) {
+                info!(
+                    "QueryDisplayConfig reported physical_active but DXGI has no captureable displays; forcing virtual display fill-in"
+                );
+            }
         }
         if facts.physical_active
             && !plan.isolated
@@ -254,6 +262,21 @@ fn run() {
     info!("virtual display manager stopped");
 }
 
+/// 对齐 `QueryDisplayConfig` 与 DXGI 实际可采集显示器口径：
+/// 合盖/息屏场景下 `QueryDisplayConfig` 可能仍把内屏标记为 `physical_active = true`，
+/// 但 DXGI（`capture::displays()`）返回为空；此时强行按无物理屏处理，触发补屏。
+fn reconcile_physical_active(
+    wants: Wants,
+    facts: &mut super::plan::Facts,
+    dxgi_empty: bool,
+) -> bool {
+    if wants.sessions && !facts.enabled && facts.physical_active && dxgi_empty {
+        facts.physical_active = false;
+        return true;
+    }
+    false
+}
+
 fn error_backoff_period(look_failures: u32) -> Duration {
     if look_failures < LOOK_TRIES {
         BUSY
@@ -339,5 +362,49 @@ mod tests {
         }
         assert!(wait(Duration::from_millis(50)));
         assert!(!HUB.wants.lock().unwrap().poked);
+    }
+
+    #[test]
+    fn dxgi_empty_reconciles_phantom_physical_active_to_enable_virtual_display() {
+        let t0 = Instant::now();
+        let session_wants = Wants {
+            privacy: false,
+            sessions: true,
+        };
+        let mut facts = super::super::plan::Facts {
+            enabled: false,
+            physical_active: true,
+            ..Default::default()
+        };
+
+        // DXGI 非空时保持 physical_active=true，不拉起虚拟屏
+        assert!(!reconcile_physical_active(session_wants, &mut facts, false));
+        assert!(facts.physical_active);
+        assert_eq!(Plan::default().step(session_wants, &facts, t0), Step::Idle);
+
+        // DXGI 为空且虚拟屏关闭、有会话时：置 physical_active=false，立即触发 Step::Enable
+        assert!(reconcile_physical_active(session_wants, &mut facts, true));
+        assert!(!facts.physical_active);
+        assert_eq!(
+            Plan::default().step(session_wants, &facts, t0),
+            Step::Enable
+        );
+
+        // 虚拟屏已启用或无会话时，不误改 physical_active
+        let mut enabled_facts = super::super::plan::Facts {
+            enabled: true,
+            physical_active: true,
+            ..Default::default()
+        };
+        assert!(!reconcile_physical_active(session_wants, &mut enabled_facts, true));
+        assert!(enabled_facts.physical_active);
+
+        let mut nobody_facts = super::super::plan::Facts {
+            enabled: false,
+            physical_active: true,
+            ..Default::default()
+        };
+        assert!(!reconcile_physical_active(Wants::default(), &mut nobody_facts, true));
+        assert!(nobody_facts.physical_active);
     }
 }

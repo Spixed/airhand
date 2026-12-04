@@ -68,6 +68,7 @@ use windows::Win32::Security::{
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
 };
@@ -89,7 +90,7 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ResetEvent,
     SetEvent, WaitForSingleObject,
 };
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, s, w};
 
 /// 系统服务的名称
 pub const SERVICE_NAME: &str = "Airhand";
@@ -114,6 +115,8 @@ const HOST_FILE_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)(A;;FR;;;IU
 const DELETE: u32 = 0x0001_0000;
 /// 跨进程（service ↔ agent）共享的“存在活跃远控会话”内核事件（第 4 层看门狗熔断用）
 pub(crate) const ACTIVE_SESSION_EVENT: &str = r"Global\Airhand.ActiveSession";
+/// 跨进程（agent → service）触发 Session 0 `SendSAS(FALSE)` 的自动重置内核事件
+pub(crate) const SEND_SAS_EVENT: &str = r"Global\Airhand.SendSAS";
 
 /// 对 `host.toml` / `config.toml` 设置显式 NTFS ACL：仅 SYSTEM 与 Administrators 可写，普通用户只读。
 pub fn protect_host_file_acl(path: &Path) -> Result<()> {
@@ -553,6 +556,49 @@ pub(crate) fn ensure_software_sas_policy() {
         Ok(()) => info!("enabled SoftwareSASGeneration policy (1) for service SendSAS"),
         Err(e) => tracing::debug!(error = %e, "unable to write SoftwareSASGeneration policy"),
     }
+}
+
+/// 在当前进程内动态加载 `sas.dll` 并调用 `SendSAS(FALSE)`（通常由 Session 0 系统服务调用）。
+pub(crate) fn invoke_send_sas() {
+    ensure_software_sas_policy();
+    type SendSasFn = unsafe extern "system" fn(BOOL);
+    unsafe {
+        let lib = match LoadLibraryW(w!("sas.dll")) {
+            Ok(lib) => lib,
+            Err(e) => {
+                warn!("sas.dll unavailable; SendSAS cannot be invoked: {e}");
+                return;
+            }
+        };
+        let Some(proc) = GetProcAddress(lib, s!("SendSAS")) else {
+            warn!("SendSAS export missing in sas.dll");
+            return;
+        };
+        let f: SendSasFn = std::mem::transmute(proc);
+        f(BOOL(0));
+        info!("invoked sas.dll!SendSAS(FALSE)");
+    }
+}
+
+/// 请求执行一次 `Ctrl+Alt+Del`（SAS）：`--agent` 服务会话下唤醒 Session 0 服务执行，其余情况回退到当前进程直调。
+pub(crate) fn request_send_sas() {
+    if is_agent() {
+        match unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(SEND_SAS_EVENT)) } {
+            Ok(h) => {
+                let r = unsafe { SetEvent(h) };
+                let _ = unsafe { CloseHandle(h) };
+                match r {
+                    Ok(()) => info!("signaled Session 0 service via {} to invoke SendSAS", SEND_SAS_EVENT),
+                    Err(e) => warn!("failed to signal {}: {e}", SEND_SAS_EVENT),
+                }
+            }
+            Err(e) => {
+                warn!("failed to open {} for SendSAS request: {e}", SEND_SAS_EVENT);
+            }
+        }
+        return;
+    }
+    invoke_send_sas();
 }
 
 // ───────────────────────────── 安装 / 卸载 ─────────────────────────────

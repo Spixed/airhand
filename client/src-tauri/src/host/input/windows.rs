@@ -10,12 +10,13 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, HANDLE, HWND, LPARAM, POINT, RECT, SetLastError, WIN32_ERROR,
+};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
@@ -34,10 +35,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE, GetAncestor, GetClassNameW,
     GetCursorPos, GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindow,
     GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_MESSAGE,
-    IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SetWindowLongW, WS_EX_TRANSPARENT, WindowFromPoint,
+    IsIconic, IsWindow, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    WindowFromPoint,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use super::keymap::{self, Key};
 
@@ -381,6 +384,7 @@ enum SelfWindowKind {
     None,
     MainControlsHotzone,
     MainBody,
+    Popup,
     OtherSelf,
 }
 
@@ -390,12 +394,12 @@ fn classify_self_window(hwnd: HWND, point: Option<(i32, i32)>) -> SelfWindowKind
     }
     let popup_hwnd = crate::host::popup::current_hwnd();
     if popup_hwnd == Some(hwnd.0 as isize) {
-        return SelfWindowKind::OtherSelf;
+        return SelfWindowKind::Popup;
     }
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
     let target = if !root.0.is_null() { root } else { hwnd };
     if popup_hwnd == Some(target.0 as isize) {
-        return SelfWindowKind::OtherSelf;
+        return SelfWindowKind::Popup;
     }
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(target, Some(&mut pid)) };
@@ -404,7 +408,7 @@ fn classify_self_window(hwnd: HWND, point: Option<(i32, i32)>) -> SelfWindowKind
     }
     let title = window_title(target);
     if title == crate::host::popup::POPUP_TITLE {
-        return SelfWindowKind::OtherSelf;
+        return SelfWindowKind::Popup;
     }
     let is_main = crate::main_window_hwnd() == Some(target.0 as isize)
         || title == "Airhand 控制台"
@@ -608,25 +612,122 @@ fn probe_window(hwnd: HWND, point: Option<(i32, i32)>) -> TargetProbe {
     }
 }
 
-/// 通过动态加载系统 `sas.dll` 发送安全注意序列（SYSTEM 服务模式下传入 `AsUser = FALSE`）。
+/// 请求发送安全注意序列（服务模式下通知 Session 0 系统服务调用 `sas.dll!SendSAS(FALSE)`）。
 fn send_sas() {
-    static SAS_POLICY_ONCE: std::sync::Once = std::sync::Once::new();
-    SAS_POLICY_ONCE.call_once(crate::winsvc::ensure_software_sas_policy);
+    crate::winsvc::request_send_sas();
+}
 
-    type SendSasFn = unsafe extern "system" fn(BOOL);
-    static SEND_SAS_FN: LazyLock<Option<SendSasFn>> = LazyLock::new(|| unsafe {
-        let Ok(lib) = LoadLibraryW(w!("sas.dll")) else {
-            tracing::debug!("sas.dll unavailable; SendSAS cannot be invoked");
+const POPUP_PASSTHROUGH_TTL: Duration = Duration::from_millis(350);
+const POPUP_PASSTHROUGH_FLAGS: i32 = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as i32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PopupPassthroughState {
+    hwnd: isize,
+    original_ex_style: i32,
+    expires_at: Instant,
+}
+
+trait PopupPassthroughOps {
+    fn popup_at(&self, x: i32, y: i32) -> Option<isize>;
+    fn contains_point(&self, hwnd: isize, x: i32, y: i32) -> bool;
+    fn enable(&self, hwnd: isize) -> Option<i32>;
+    fn restore(&self, hwnd: isize, original_ex_style: i32);
+}
+
+unsafe fn refresh_window_frame(hwnd: HWND) {
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+    };
+}
+
+struct WinPopupOps;
+
+impl PopupPassthroughOps for WinPopupOps {
+    fn popup_at(&self, x: i32, y: i32) -> Option<isize> {
+        let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+        host_popup_root(hwnd).map(|h| h.0 as isize)
+    }
+
+    fn contains_point(&self, hwnd: isize, x: i32, y: i32) -> bool {
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        if !unsafe { IsWindow(Some(h)).as_bool() } {
+            return false;
+        }
+        window_rect(h).is_some_and(|(l, t, r, b)| x >= l && x < r && y >= t && y < b)
+    }
+
+    fn enable(&self, hwnd: isize) -> Option<i32> {
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        let original_ex_style = unsafe { GetWindowLongW(h, GWL_EXSTYLE) };
+        let desired = original_ex_style | POPUP_PASSTHROUGH_FLAGS;
+        if desired != original_ex_style {
+            unsafe {
+                SetLastError(WIN32_ERROR(0));
+                let prev = SetWindowLongW(h, GWL_EXSTYLE, desired);
+                let err = GetLastError();
+                if prev == 0 && err != WIN32_ERROR(0) {
+                    tracing::warn!(
+                        ?err,
+                        "SetWindowLongW failed while enabling host-popup passthrough"
+                    );
+                    return None;
+                }
+                refresh_window_frame(h);
+            }
+        }
+        let verified = unsafe { GetWindowLongW(h, GWL_EXSTYLE) };
+        if (verified & POPUP_PASSTHROUGH_FLAGS) != POPUP_PASSTHROUGH_FLAGS {
+            if desired != original_ex_style {
+                unsafe {
+                    let _ = SetWindowLongW(h, GWL_EXSTYLE, original_ex_style);
+                    refresh_window_frame(h);
+                }
+            }
+            tracing::warn!("host-popup passthrough style check failed; blocking input");
             return None;
-        };
-        let Some(proc) = GetProcAddress(lib, s!("SendSAS")) else {
-            tracing::debug!("SendSAS export missing in sas.dll");
-            return None;
-        };
-        Some(std::mem::transmute::<_, SendSasFn>(proc))
-    });
-    if let Some(f) = *SEND_SAS_FN {
-        unsafe { f(BOOL(0)) };
+        }
+        Some(original_ex_style)
+    }
+
+    fn restore(&self, hwnd: isize, original_ex_style: i32) {
+        let h = HWND(hwnd as *mut core::ffi::c_void);
+        if !unsafe { IsWindow(Some(h)).as_bool() } {
+            return;
+        }
+        unsafe {
+            let _ = SetWindowLongW(h, GWL_EXSTYLE, original_ex_style);
+            refresh_window_frame(h);
+        }
+    }
+}
+
+fn expire_popup_passthrough(
+    passthrough: &mut Option<PopupPassthroughState>,
+    ops: &impl PopupPassthroughOps,
+    now: Instant,
+) {
+    if let Some(s) = *passthrough
+        && now >= s.expires_at
+    {
+        ops.restore(s.hwnd, s.original_ex_style);
+        *passthrough = None;
+    }
+}
+
+fn force_restore_popup_passthrough(
+    passthrough: &mut Option<PopupPassthroughState>,
+    ops: &impl PopupPassthroughOps,
+) {
+    if let Some(s) = passthrough.take() {
+        ops.restore(s.hwnd, s.original_ex_style);
     }
 }
 
@@ -637,7 +738,7 @@ struct MouseBatchFlags {
     has_wheel: bool,
 }
 
-/// 拆分鼠标事件：任意鼠标事件（触发浮窗瞬时穿透）、按钮按下类（触发托盘扫描）与滚轮类。
+/// 拆分鼠标事件：任意鼠标事件（触发浮窗防抖穿透）、按钮按下类（触发托盘扫描）与滚轮类。
 fn classify_mouse_events(events: &[INPUT]) -> MouseBatchFlags {
     let mut out = MouseBatchFlags::default();
     for e in events {
@@ -683,42 +784,6 @@ fn host_popup_root(hwnd: HWND) -> Option<HWND> {
     None
 }
 
-struct PopupTransparentGuard {
-    hwnd: HWND,
-    original_ex_style: i32,
-    changed: bool,
-}
-
-impl PopupTransparentGuard {
-    fn attach(hwnd: HWND) -> Self {
-        let original_ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
-        let transparent = WS_EX_TRANSPARENT.0 as i32;
-        let changed = if (original_ex_style & transparent) == 0 {
-            unsafe {
-                SetWindowLongW(hwnd, GWL_EXSTYLE, original_ex_style | transparent);
-            }
-            true
-        } else {
-            false
-        };
-        Self {
-            hwnd,
-            original_ex_style,
-            changed,
-        }
-    }
-}
-
-impl Drop for PopupTransparentGuard {
-    fn drop(&mut self) {
-        if self.changed {
-            unsafe {
-                SetWindowLongW(self.hwnd, GWL_EXSTYLE, self.original_ex_style);
-            }
-        }
-    }
-}
-
 fn top_level_under_popup(popup_root: HWND, x: i32, y: i32) -> HWND {
     let mut cur = unsafe { GetWindow(popup_root, GW_HWNDNEXT) };
     while let Ok(hwnd) = cur {
@@ -740,11 +805,15 @@ fn top_level_under_popup(popup_root: HWND, x: i32, y: i32) -> HWND {
     HWND::default()
 }
 
-fn probe_point_on_screen(x: i32, y: i32) -> TargetProbe {
+fn probe_point_on_screen(x: i32, y: i32, passthrough_active: bool) -> TargetProbe {
     let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
-    let target = match host_popup_root(hwnd) {
-        Some(popup_root) => top_level_under_popup(popup_root, x, y),
-        None => hwnd,
+    let target = if passthrough_active {
+        match host_popup_root(hwnd) {
+            Some(popup_root) => top_level_under_popup(popup_root, x, y),
+            None => hwnd,
+        }
+    } else {
+        hwnd
     };
     probe_window(target, Some((x, y)))
 }
@@ -855,13 +924,16 @@ fn should_block_batch_with(
     false
 }
 
-fn process_batch_with<G>(
+#[allow(clippy::too_many_arguments)]
+fn process_batch_with(
     batch: &InputBatch,
+    now: Instant,
+    passthrough: &mut Option<PopupPassthroughState>,
+    popup_ops: &impl PopupPassthroughOps,
     cursor_pos: impl FnOnce() -> Option<(i32, i32)>,
     tray_rects: impl FnOnce() -> Vec<(i32, i32, i32, i32)>,
     desktop_rid: impl FnOnce() -> u32,
-    attach_popup_transparent: impl FnOnce(i32, i32) -> Option<G>,
-    probe_point: impl FnOnce(i32, i32) -> TargetProbe,
+    probe_point: impl FnOnce(i32, i32, bool) -> TargetProbe,
     probe_foreground: impl FnOnce() -> TargetProbe,
     on_allow_before_send: impl FnOnce(MouseBatchFlags, bool),
     send_input: impl FnOnce(&[INPUT]),
@@ -872,14 +944,70 @@ fn process_batch_with<G>(
     } else {
         None
     };
-    let _popup_guard = point.and_then(|(x, y)| attach_popup_transparent(x, y));
+
+    let mut passthrough_active = false;
+    let mut passthrough_failed = false;
+    if let Some((x, y)) = point {
+        let mut moved_outside = false;
+        if let Some(mut s) = *passthrough {
+            if popup_ops.contains_point(s.hwnd, x, y) {
+                if popup_ops.enable(s.hwnd).is_some() {
+                    s.expires_at = now + POPUP_PASSTHROUGH_TTL;
+                    *passthrough = Some(s);
+                    passthrough_active = true;
+                } else {
+                    force_restore_popup_passthrough(passthrough, popup_ops);
+                    passthrough_failed = true;
+                }
+            } else {
+                force_restore_popup_passthrough(passthrough, popup_ops);
+                moved_outside = true;
+            }
+        } else if let Some(hwnd) = popup_ops.popup_at(x, y) {
+            if let Some(original_ex_style) = popup_ops.enable(hwnd) {
+                *passthrough = Some(PopupPassthroughState {
+                    hwnd,
+                    original_ex_style,
+                    expires_at: now + POPUP_PASSTHROUGH_TTL,
+                });
+                passthrough_active = true;
+            } else {
+                passthrough_failed = true;
+            }
+        }
+        if moved_outside
+            && let Some(hwnd) = popup_ops.popup_at(x, y)
+        {
+            if let Some(original_ex_style) = popup_ops.enable(hwnd) {
+                *passthrough = Some(PopupPassthroughState {
+                    hwnd,
+                    original_ex_style,
+                    expires_at: now + POPUP_PASSTHROUGH_TTL,
+                });
+                passthrough_active = true;
+            } else {
+                passthrough_failed = true;
+            }
+        }
+    } else {
+        expire_popup_passthrough(passthrough, popup_ops, now);
+    }
 
     if should_block_batch_with(
         batch,
         || point,
         tray_rects,
         desktop_rid,
-        probe_point,
+        |x, y| {
+            if passthrough_failed {
+                TargetProbe {
+                    self_kind: SelfWindowKind::Popup,
+                    integrity_rid: None,
+                }
+            } else {
+                probe_point(x, y, passthrough_active)
+            }
+        },
         probe_foreground,
     ) {
         return false;
@@ -897,7 +1025,31 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
     std::thread::Builder::new()
         .name("airhand-input".into())
         .spawn(move || {
-            while let Ok(batch) = rx.recv() {
+            let popup_ops = WinPopupOps;
+            let mut passthrough: Option<PopupPassthroughState> = None;
+            loop {
+                let batch = match passthrough {
+                    Some(s) => {
+                        let wait = s.expires_at.saturating_duration_since(Instant::now());
+                        if wait.is_zero() {
+                            force_restore_popup_passthrough(&mut passthrough, &popup_ops);
+                            continue;
+                        }
+                        match rx.recv_timeout(wait) {
+                            Ok(b) => b,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                force_restore_popup_passthrough(&mut passthrough, &popup_ops);
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    None => match rx.recv() {
+                        Ok(b) => b,
+                        Err(_) => break,
+                    },
+                };
+                let now = Instant::now();
                 if batch.sas_requested {
                     if batch.admin_uac {
                         send_sas();
@@ -907,21 +1059,22 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
                         );
                     }
                     if batch.events.is_empty() {
+                        expire_popup_passthrough(&mut passthrough, &popup_ops, now);
                         continue;
                     }
                 }
                 if !batch.release_only && !crate::host::desktop::follow_for_uac(batch.admin_uac) {
+                    expire_popup_passthrough(&mut passthrough, &popup_ops, now);
                     continue;
                 }
                 process_batch_with(
                     &batch,
+                    now,
+                    &mut passthrough,
+                    &popup_ops,
                     || absolute_move_point(&batch.events).or_else(current_cursor_point),
                     cached_tray_rects,
                     desktop_integrity_rid,
-                    |x, y| {
-                        let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
-                        host_popup_root(hwnd).map(PopupTransparentGuard::attach)
-                    },
                     probe_point_on_screen,
                     || probe_window(unsafe { GetForegroundWindow() }, None),
                     |mouse_flags, has_keyboard| {
@@ -936,6 +1089,7 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
                     },
                 );
             }
+            force_restore_popup_passthrough(&mut passthrough, &popup_ops);
         })
         .expect("spawn input thread");
     tx
@@ -1182,44 +1336,99 @@ mod tests {
     fn host_popup_passes_through_to_normal_window_and_keeps_self_and_uac_guards() {
         use std::cell::Cell;
 
-        struct MockGuard<'a>(&'a Cell<bool>);
-        impl Drop for MockGuard<'_> {
-            fn drop(&mut self) {
-                self.0.set(false);
+        struct MockPopupOps {
+            popup_hwnd: isize,
+            popup_rect: (i32, i32, i32, i32),
+            original_style: i32,
+            current_style: Cell<i32>,
+            allow_enable: Cell<bool>,
+            refresh_calls: Cell<usize>,
+        }
+
+        impl MockPopupOps {
+            fn in_rect(&self, x: i32, y: i32) -> bool {
+                let (l, t, r, b) = self.popup_rect;
+                x >= l && x < r && y >= t && y < b
+            }
+
+            fn is_passthrough_active(&self) -> bool {
+                (self.current_style.get() & POPUP_PASSTHROUGH_FLAGS) == POPUP_PASSTHROUGH_FLAGS
             }
         }
 
+        impl PopupPassthroughOps for MockPopupOps {
+            fn popup_at(&self, x: i32, y: i32) -> Option<isize> {
+                (!self.is_passthrough_active() && self.in_rect(x, y)).then_some(self.popup_hwnd)
+            }
+
+            fn contains_point(&self, hwnd: isize, x: i32, y: i32) -> bool {
+                hwnd == self.popup_hwnd && self.in_rect(x, y)
+            }
+
+            fn enable(&self, hwnd: isize) -> Option<i32> {
+                if hwnd != self.popup_hwnd || !self.allow_enable.get() {
+                    return None;
+                }
+                let prev = self.current_style.get();
+                let desired = prev | POPUP_PASSTHROUGH_FLAGS;
+                if desired != prev {
+                    self.current_style.set(desired);
+                    self.refresh_calls.set(self.refresh_calls.get() + 1);
+                }
+                Some(prev)
+            }
+
+            fn restore(&self, hwnd: isize, original_ex_style: i32) {
+                if hwnd == self.popup_hwnd {
+                    self.current_style.set(original_ex_style);
+                    self.refresh_calls.set(self.refresh_calls.get() + 1);
+                }
+            }
+        }
+
+        let ops = MockPopupOps {
+            popup_hwnd: 0x1234,
+            popup_rect: (1500, 800, 1850, 1020),
+            original_style: 0x0008_0008,
+            current_style: Cell::new(0x0008_0008),
+            allow_enable: Cell::new(true),
+            refresh_calls: Cell::new(0),
+        };
+        let t0 = Instant::now();
+        let mut passthrough = None;
+
+        // 1) 穿透设置成功：放行普通窗口鼠标操作，并在防抖期内保持 WS_EX_LAYERED | WS_EX_TRANSPARENT
         let cases = [
-            mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 32768, 32768, 0),
+            mouse(
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                32768,
+                32768,
+                0,
+            ),
             mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
             mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0),
             mouse(MOUSEEVENTF_WHEEL, 0, 0, 120),
         ];
-
-        // 浮窗下为普通应用窗口：穿透探查、在透明期间执行 SendInput，并立即恢复浮窗样式
-        for ev in cases {
+        for (i, ev) in cases.into_iter().enumerate() {
             let batch = InputBatch {
                 events: vec![ev],
                 admin_uac: false,
                 release_only: false,
                 sas_requested: false,
             };
-            let transparent = Cell::new(false);
-            let probed_transparent = Cell::new(false);
-            let sent_transparent = Cell::new(false);
+            let now = t0 + Duration::from_millis(i as u64 * 20);
             let sent = Cell::new(false);
-
             let allowed = process_batch_with(
                 &batch,
+                now,
+                &mut passthrough,
+                &ops,
                 || Some((1600, 900)),
                 || vec![],
                 || 0x2000,
-                |_, _| {
-                    transparent.set(true);
-                    Some(MockGuard(&transparent))
-                },
-                |_, _| {
-                    probed_transparent.set(transparent.get());
+                |_, _, active| {
+                    assert!(active);
+                    assert!(ops.is_passthrough_active());
                     TargetProbe {
                         self_kind: SelfWindowKind::None,
                         integrity_rid: Some(0x2000),
@@ -1228,42 +1437,40 @@ mod tests {
                 || TargetProbe::default(),
                 |_, _| {},
                 |_| {
-                    sent_transparent.set(transparent.get());
+                    assert!(ops.is_passthrough_active());
                     sent.set(true);
                 },
             );
             assert!(allowed);
             assert!(sent.get());
-            assert!(sent_transparent.get());
-            if batch.events.iter().any(|e| {
-                let f = unsafe { e.Anonymous.mi.dwFlags.0 };
-                (f & (MOUSEEVENTF_LEFTDOWN.0 | MOUSEEVENTF_WHEEL.0)) != 0
-            }) {
-                assert!(probed_transparent.get());
-            }
-            assert!(!transparent.get());
+            // SendInput 返回后不立即恢复，防抖期内保持透传样式
+            assert!(ops.is_passthrough_active());
+            assert!(passthrough.is_some());
         }
 
-        // 浮窗下为 Airhand 主窗口正文：仍拦截，且退出时恢复浮窗样式
+        // 2) 防抖到期后自动恢复原始 GWL_EXSTYLE 并刷新帧
+        expire_popup_passthrough(&mut passthrough, &ops, t0 + Duration::from_millis(500));
+        assert!(passthrough.is_none());
+        assert_eq!(ops.current_style.get(), ops.original_style);
+
+        // 3) 下方为 Airhand 主窗口正文或高权限窗口时仍拦截；移出浮窗区域后立即恢复原始样式
         let click_batch = InputBatch {
             events: vec![mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)],
             admin_uac: false,
             release_only: false,
             sas_requested: false,
         };
-        let transparent = Cell::new(false);
         let sent = Cell::new(false);
         let allowed_main = process_batch_with(
             &click_batch,
+            t0 + Duration::from_millis(600),
+            &mut passthrough,
+            &ops,
             || Some((1600, 900)),
             || vec![],
             || 0x2000,
-            |_, _| {
-                transparent.set(true);
-                Some(MockGuard(&transparent))
-            },
-            |_, _| {
-                assert!(transparent.get());
+            |_, _, active| {
+                assert!(active);
                 TargetProbe {
                     self_kind: SelfWindowKind::MainBody,
                     integrity_rid: Some(0x2000),
@@ -1275,20 +1482,17 @@ mod tests {
         );
         assert!(!allowed_main);
         assert!(!sent.get());
-        assert!(!transparent.get());
 
-        // 浮窗下为高权限窗口且 admin_uac=false：仍拦截，且退出时恢复浮窗样式
         let allowed_uac = process_batch_with(
             &click_batch,
+            t0 + Duration::from_millis(620),
+            &mut passthrough,
+            &ops,
             || Some((1600, 900)),
             || vec![],
             || 0x2000,
-            |_, _| {
-                transparent.set(true);
-                Some(MockGuard(&transparent))
-            },
-            |_, _| {
-                assert!(transparent.get());
+            |_, _, active| {
+                assert!(active);
                 TargetProbe {
                     self_kind: SelfWindowKind::None,
                     integrity_rid: Some(0x3000),
@@ -1300,6 +1504,60 @@ mod tests {
         );
         assert!(!allowed_uac);
         assert!(!sent.get());
-        assert!(!transparent.get());
+        assert!(ops.is_passthrough_active());
+
+        // 鼠标移出浮窗区域后，立即恢复原始样式
+        let move_out = InputBatch {
+            events: vec![mouse(MOUSEEVENTF_MOVE, 10, 10, 0)],
+            admin_uac: false,
+            release_only: false,
+            sas_requested: false,
+        };
+        assert!(process_batch_with(
+            &move_out,
+            t0 + Duration::from_millis(640),
+            &mut passthrough,
+            &ops,
+            || Some((500, 500)),
+            || vec![],
+            || 0x2000,
+            |_, _, active| {
+                assert!(!active);
+                TargetProbe::default()
+            },
+            || TargetProbe::default(),
+            |_, _| {},
+            |_| {},
+        ));
+        assert!(passthrough.is_none());
+        assert_eq!(ops.current_style.get(), ops.original_style);
+
+        // 4) 穿透设置失败时：绝不绕过浮窗，直接按 SelfWindowKind::Popup 拦截点击且不调用 SendInput
+        ops.allow_enable.set(false);
+        let sent_fail = Cell::new(false);
+        let allowed_fail = process_batch_with(
+            &click_batch,
+            t0 + Duration::from_millis(700),
+            &mut passthrough,
+            &ops,
+            || Some((1600, 900)),
+            || vec![],
+            || 0x2000,
+            |_, _, active| {
+                assert!(!active);
+                TargetProbe {
+                    self_kind: SelfWindowKind::None,
+                    integrity_rid: Some(0x2000),
+                }
+            },
+            || TargetProbe::default(),
+            |_, _| {},
+            |_| sent_fail.set(true),
+        );
+        assert!(!allowed_fail);
+        assert!(!sent_fail.get());
+        assert!(passthrough.is_none());
+        assert_eq!(ops.current_style.get(), ops.original_style);
+        assert!(ops.refresh_calls.get() >= 2);
     }
 }

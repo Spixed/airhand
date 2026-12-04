@@ -33,7 +33,7 @@ use windows::Win32::System::Services::{
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW,
-    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, OpenProcessToken,
+    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, INFINITE, OpenProcessToken,
     PROCESS_INFORMATION, ResetEvent, STARTUPINFOW, SetEvent, TerminateProcess,
     WaitForMultipleObjects, WaitForSingleObject,
 };
@@ -167,6 +167,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     }
     report(SERVICE_RUNNING, Duration::ZERO);
     info!("service started (version {})", crate::config::VERSION);
+    super::ensure_software_sas_policy();
 
     // 按 config.toml 同步开机自动启动（手动改过配置文件的话以文件为准）
     if let Err(e) = super::apply_autostart(crate::config::settings().autostart) {
@@ -174,7 +175,51 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     }
 
     let g = GLOBALS.get().expect("set above");
+    let sas_thread = match unsafe {
+        CreateEventW(
+            None,
+            false,
+            false,
+            &HSTRING::from(super::SEND_SAS_EVENT),
+        )
+    } {
+        Ok(ev) => {
+            let sas_event = Owned(ev);
+            let stop_raw = g.stop.0.0 as usize;
+            std::thread::Builder::new()
+                .name("airhand-sas-listener".into())
+                .spawn(move || {
+                    let sas_event = sas_event;
+                    let stop_h = HANDLE(stop_raw as *mut core::ffi::c_void);
+                    let handles = [stop_h, sas_event.0];
+                    loop {
+                        let r = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                        if r == WAIT_OBJECT_0 {
+                            break;
+                        }
+                        if r.0 == WAIT_OBJECT_0.0 + 1 {
+                            super::invoke_send_sas();
+                        } else {
+                            warn!(
+                                code = r.0,
+                                "SAS listener WaitForMultipleObjects ended unexpectedly"
+                            );
+                            break;
+                        }
+                    }
+                })
+                .ok()
+        }
+        Err(e) => {
+            warn!("can't create {} event: {e}", super::SEND_SAS_EVENT);
+            None
+        }
+    };
+
     supervise(&g.stop, &g.session);
+    if let Some(t) = sas_thread {
+        let _ = t.join();
+    }
     info!("service stopped");
     report(SERVICE_STOPPED, Duration::ZERO);
 }
