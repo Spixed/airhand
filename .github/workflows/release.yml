@@ -10,7 +10,7 @@
 # 改进点（相对上游原版）：
 # - 单个平台（如 macOS / iOS）失败或超时不再阻塞其他平台发布到 GitHub Releases，Release Notes 自动只列出成功产物；
 # - 全平台接入 Swatinem/rust-cache@v2 缓存，大幅缩短二次编译与 LTO 耗时；
-# - macOS / iOS 缩短超时至 40 分钟，避免挂起白烧额度；安全探测 Xcode 版本，避免镜像小版本升级后路径失效；
+# - iOS 与 macOS (arm64 / x64) 合并到单台 xcode-27 Runner 顺序构建，避免多台 macOS 并发排队触发 15 分钟超时；安全探测 Xcode 版本；
 # - macOS 启用 tauri build --verbose，避免链接/打包阶段长时间无日志输出像卡死。
 #
 # Docker 镜像（linux/amd64 + linux/arm64）推送到这个仓库的 GitHub Container Registry，显示在仓库首页右侧的 Packages 里：
@@ -303,21 +303,12 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  macos:
-    name: macOS ${{ matrix.arch }}
+  apple:
+    name: Apple (iOS + macOS)
     needs: prepare
-    if: needs.prepare.outputs.run_macos == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
-    runs-on: macos-15
-    # 缩短超时，防止 hdiutil 或链接阶段异常挂起白烧 macOS Runner 额度
-    timeout-minutes: 40
+    if: needs.prepare.outputs.run_ios == 'true' || needs.prepare.outputs.run_macos == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 75
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -341,32 +332,65 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client/src-tauri -> target
-          key: macos-${{ matrix.arch }}
+          workspaces: |
+            ios/native -> target
+            client/src-tauri -> target
+          key: apple-all
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
-      # 启用 --verbose 避免 LTO/DMG 阶段长时间无日志输出像卡死
-      - name: Build
-        working-directory: client
+      # ── 1) iOS ──
+      - name: Install XcodeGen
+        if: needs.prepare.outputs.run_ios == 'true'
         run: |
-          npm ci --no-audit --no-fund
-          npx tauri build --target ${{ matrix.target }} --verbose
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
 
-      - name: Collect
+      - name: Build iOS
+        if: needs.prepare.outputs.run_ios == 'true'
+        continue-on-error: true
         run: |
+          ios/scripts/build-ipa.sh
           mkdir -p dist
-          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-${{ matrix.arch }}.dmg"
-          ls -l dist
+          cp ios/build/Airhand.ipa "dist/Airhand_${VERSION}_ios-unsigned.ipa"
+          rm -rf ios/build
+
+      # ── 2) macOS (arm64 + x64) ──
+      - name: Install frontend dependencies
+        if: needs.prepare.outputs.run_macos == 'true'
+        working-directory: client
+        run: npm ci --no-audit --no-fund
+
+      - name: Build macOS arm64
+        if: needs.prepare.outputs.run_macos == 'true'
+        continue-on-error: true
+        run: |
+          (cd client && npx tauri build --target aarch64-apple-darwin --verbose)
+          mkdir -p dist
+          cp client/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-arm64.dmg"
+          rm -rf client/src-tauri/target/aarch64-apple-darwin/release/bundle
+
+      - name: Build macOS x64
+        if: needs.prepare.outputs.run_macos == 'true'
+        continue-on-error: true
+        run: |
+          (cd client && npx tauri build --target x86_64-apple-darwin --verbose)
+          mkdir -p dist
+          cp client/src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-x64.dmg"
+          rm -rf client/src-tauri/target/x86_64-apple-darwin/release/bundle
+
+      - name: List collected artifacts
+        run: ls -lh dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: macos-${{ matrix.arch }}
+          name: apple
           path: dist/*
           if-no-files-found: error
 
@@ -442,62 +466,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: android
-          path: dist/*
-          if-no-files-found: error
-
-  ios:
-    name: iOS
-    needs: prepare
-    if: needs.prepare.outputs.run_ios == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 40
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Select Xcode
-        run: |
-          if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
-            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
-          else
-            echo "::warning::/Applications/Xcode_${XCODE_VERSION}.app not found; using runner default Xcode"
-            ls -d /Applications/Xcode*.app || true
-          fi
-          xcodebuild -version
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ios/native -> target
-          key: ios-arm64
-
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          fi
-
-      - name: Set version
-        run: node .github/scripts/set-version.mjs "$VERSION"
-
-      # 注：ios/scripts/build-ipa.sh 原版会用 grep 过滤 xcodebuild 输出，
-      # 建议同步把 build-ipa.sh 第 54 行在 CI=true 时放开日志以便观察实时进度
-      - name: Build
-        run: ios/scripts/build-ipa.sh
-
-      - name: Collect
-        run: |
-          mkdir -p dist
-          cp ios/build/Airhand.ipa "dist/Airhand_${VERSION}_ios-unsigned.ipa"
-          ls -l dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ios
           path: dist/*
           if-no-files-found: error
 
@@ -680,7 +648,7 @@ jobs:
 
   release:
     name: Publish
-    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows, docker]
+    needs: [prepare, windows, linux, apple, android, server-linux, server-windows, docker]
     # 只要是 tag 触发、prepare 成功且未手动取消，即使某个平台失败/超时也照常发布其余成功产物
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
@@ -696,6 +664,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
       # 要发布的文件。不放进 Release 的：Docker 镜像的摘要（docker-digest-*）和 Docker 的构建记录（*.dockerbuild，
       # 上面已经关掉了上传，这里再兜一层）。开头的 ! 是取反：不匹配花括号里任何一个的才下载
       - uses: actions/download-artifact@v8
@@ -784,59 +756,118 @@ jobs:
           DOCKER_WEB: ${{ steps.docker_tag.outputs.web }}
         run: |
           v="$VERSION"
+          base="${v%%-*}"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
+
+          # 1. 优先从 CHANGELOG.md（及可选 CHANGELOG.zh-CN.md）提取对应版本更新日志；
+          #    若未命中，则自动回退到自上一个 tag 以来的精简提交记录。
+          extract_changelog() {
+            local file="$1"
+            [ -f "$file" ] || return 0
+            node -e '
+              const fs = require("fs");
+              const md = fs.readFileSync(process.argv[1], "utf8");
+              const candidates = [process.argv[2], "v" + process.argv[2], process.argv[3], "v" + process.argv[3]];
+              const lines = md.split(/\r?\n/);
+              let capturing = false;
+              const out = [];
+              for (const line of lines) {
+                const m = /^##\s+\[?([^\]\s]+)\]?/.exec(line);
+                if (m) {
+                  if (capturing) break;
+                  if (candidates.includes(m[1])) { capturing = true; continue; }
+                } else if (capturing) {
+                  out.push(line);
+                }
+              }
+              process.stdout.write(out.join("\n").trim());
+            ' "$file" "$v" "$base" || true
+          }
+
+          changelog_zh="$(extract_changelog CHANGELOG.zh-CN.md)"
+          changelog_en="$(extract_changelog CHANGELOG.md)"
+          changelog_body=""
+          if [ -n "$changelog_zh" ] && [ -n "$changelog_en" ]; then
+            changelog_body="${changelog_zh}"$'\n\n'"<details>"$'\n'"<summary>English Changelog</summary>"$'\n\n'"${changelog_en}"$'\n\n'"</details>"
+          elif [ -n "$changelog_en" ]; then
+            changelog_body="$changelog_en"
+          elif [ -n "$changelog_zh" ]; then
+            changelog_body="$changelog_zh"
+          else
+            prev_tag="$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -n 1 || true)"
+            if [ -n "$prev_tag" ]; then
+              changelog_body="$(git log "${prev_tag}..HEAD" --no-merges --pretty=format:"- %s (\`%h\`)" -n 25 || true)"
+            else
+              changelog_body="$(git log -n 15 --no-merges --pretty=format:"- %s (\`%h\`)" || true)"
+            fi
+          fi
+
           row() {
             local label="$1"
             local file="$2"
+            local note="$3"
             if [ -f "dist/$file" ]; then
-              echo "| $label | [$file]($url/$file) |"
+              echo "| $label | [$file]($url/$file) | $note |"
             else
-              echo "| $label | *(build failed or skipped)* |"
+              echo "| $label | *(构建失败或跳过 / failed or skipped)* | $note |"
             fi
           }
+
           {
-            echo "## Downloads"
+            echo "## ✨ 更新日志 / Changelog"
             echo ""
-            echo "| Platform | File |"
-            echo "|---|---|"
-            row "Windows 10 / 11 (x64)" "Airhand_${v}_windows-x64-setup.exe"
-            row "macOS 13+ (Apple silicon)" "Airhand_${v}_macos-arm64.dmg"
-            row "macOS 13+ (Intel)" "Airhand_${v}_macos-x64.dmg"
-            row "Linux x64 (Debian 12+ / Ubuntu 24.04+)" "Airhand_${v}_linux-x64.deb"
-            row "Linux arm64 (Debian 12+ / Ubuntu 24.04+)" "Airhand_${v}_linux-arm64.deb"
-            row "Android 7+ (phones, tablets, Android TV / Google TV)" "Airhand_${v}_android.apk"
-            row "iOS / iPadOS 17+ (unsigned)" "Airhand_${v}_ios-unsigned.ipa"
-            row "Relay server, Linux x64" "airhand-server_${v}_linux-x64.tar.gz"
-            row "Relay server, Linux arm64" "airhand-server_${v}_linux-arm64.tar.gz"
-            row "Relay server, Windows x64" "airhand-server_${v}_windows-x64.zip"
-            echo ""
-            echo "- **macOS**: ad-hoc signed, not notarized. After dragging Airhand into Applications, run once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`"
-            echo "- **Android TV / Google TV**: same APK; sideload via \`adb install\`"
-            echo "- **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\`"
-            echo "- **iOS**: unsigned IPA; re-sign with Sideloadly, AltStore, or your own certificate before installing"
-            echo "- **Relay server**: keeps its certificate and database in \`data/\` next to the binary; Linux builds need glibc 2.31+"
-            echo "- Checksums: [SHA256SUMS.txt]($url/SHA256SUMS.txt)"
-            if [ "$DOCKER_SERVER" = "true" ] || [ "$DOCKER_WEB" = "true" ]; then
-              echo ""
-              echo "## Docker images"
-              echo ""
-              echo "linux/amd64 and linux/arm64. Stable releases also update the \`latest\` tag."
-              echo ""
-              echo "| | Image |"
-              echo "|---|---|"
-              if [ "$DOCKER_SERVER" = "true" ]; then
-                echo "| Relay server | \`$REGISTRY/airhand-server:$v\` |"
-              else
-                echo "| Relay server | *(build failed or skipped)* |"
-              fi
-              if [ "$DOCKER_WEB" = "true" ]; then
-                echo "| Web console | \`$REGISTRY/airhand-web:$v\` |"
-              else
-                echo "| Web console | *(build failed or skipped)* |"
-              fi
-              echo ""
-              echo "The repository's \`docker-compose.yml\` and \`web/docker-compose.yml\` use these images: upgrade with \`docker compose pull && docker compose up -d\` (back up the relay's \`data/\` first). See [Deployment → Images and upgrades](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#images-and-upgrades)."
+            if [ -n "$changelog_body" ]; then
+              echo "$changelog_body"
+            else
+              echo "- 常规维护与构建更新 / Routine maintenance and build updates"
             fi
+            echo ""
+            echo "## 📦 客户端下载 / Downloads"
+            echo ""
+            echo "| 平台 / Platform | 安装包 / File | 说明 / Notes |"
+            echo "|---|---|---|"
+            row "Windows (x64)" "Airhand_${v}_windows-x64-setup.exe" "Windows 10 / 11"
+            row "macOS (Apple Silicon)" "Airhand_${v}_macos-arm64.dmg" "macOS 13+（需解除隔离 / clear quarantine）"
+            row "macOS (Intel)" "Airhand_${v}_macos-x64.dmg" "macOS 13+（需解除隔离 / clear quarantine）"
+            row "Linux (x64)" "Airhand_${v}_linux-x64.deb" "Debian 12+ / Ubuntu 24.04+"
+            row "Linux (arm64)" "Airhand_${v}_linux-arm64.deb" "Debian 12+ / Ubuntu 24.04+"
+            row "Android" "Airhand_${v}_android.apk" "Android 7+（手机 / 平板 / TV）"
+            row "iOS / iPadOS" "Airhand_${v}_ios-unsigned.ipa" "iOS 17+（未签名 / unsigned IPA）"
+            echo ""
+            echo "## 🖥️ 自建中转与网页控制台 / Relay & Web Console"
+            echo ""
+            echo "| 组件 / Component | 文件或镜像 / File or Image | 平台 / Platform |"
+            echo "|---|---|---|"
+            row "中转服务器 / Relay" "airhand-server_${v}_linux-x64.tar.gz" "Linux x64 (glibc 2.31+)"
+            row "中转服务器 / Relay" "airhand-server_${v}_linux-arm64.tar.gz" "Linux arm64 (glibc 2.31+)"
+            row "中转服务器 / Relay" "airhand-server_${v}_windows-x64.zip" "Windows x64"
+            if [ "$DOCKER_SERVER" = "true" ]; then
+              echo "| Docker 中转 / Relay | \`$REGISTRY/airhand-server:$v\` | \`linux/amd64\` & \`linux/arm64\` |"
+            fi
+            if [ "$DOCKER_WEB" = "true" ]; then
+              echo "| Docker 网页端 / Web | \`$REGISTRY/airhand-web:$v\` | \`linux/amd64\` & \`linux/arm64\` |"
+            fi
+            echo ""
+            echo "<details>"
+            echo "<summary>💡 安装说明与校验 / Install Guide & Checksums</summary>"
+            echo ""
+            echo "**中文说明**"
+            echo "- **macOS**：采用 ad-hoc 签名（未公证）。拖入「应用程序」后在终端运行一次：\`xattr -dr com.apple.quarantine /Applications/Airhand.app\`"
+            echo "- **Linux**：\`sudo apt install ./Airhand_${v}_linux-x64.deb\`"
+            echo "- **Android TV / Google TV**：与手机共用同一 APK，支持 \`adb install\` 侧载"
+            echo "- **iOS**：未签名 IPA，需通过 Sideloadly、AltStore 或自有证书重签安装"
+            echo "- **自建中转**：证书与数据库位于 \`data/\`；Docker 升级前请先备份 \`data/\`，详见 [部署文档](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#images-and-upgrades)"
+            echo ""
+            echo "**English**"
+            echo "- **macOS**: Ad-hoc signed (not notarized). After dragging to Applications, run once: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`"
+            echo "- **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\`"
+            echo "- **Android TV / Google TV**: Same APK; sideload via \`adb install\`"
+            echo "- **iOS**: Unsigned IPA; re-sign with Sideloadly, AltStore, or your own certificate"
+            echo "- **Relay server**: Stores cert & DB in \`data/\`; back up \`data/\` before upgrading Docker images ([Deploy Guide](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#images-and-upgrades))"
+            echo ""
+            echo "- **SHA-256 校验 / Checksums**: [SHA256SUMS.txt]($url/SHA256SUMS.txt)"
+            echo ""
+            echo "</details>"
           } > notes.md
           cat notes.md
 
@@ -860,8 +891,8 @@ jobs:
             pre=()
             [ "$PRERELEASE" = true ] && pre=(--prerelease)
             gh release create "$TAG" --draft --verify-tag --title "Airhand $TAG" \
-              --notes-file notes.md --generate-notes "${pre[@]}"
+              --notes-file notes.md "${pre[@]}"
           fi
           gh release upload "$TAG" dist/* --clobber
           if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi
-          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"
+          gh release edit "$TAG" --notes-file notes.md --draft=false --prerelease="$PRERELEASE" --latest="$latest"
