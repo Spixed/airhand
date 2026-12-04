@@ -307,7 +307,7 @@ jobs:
     name: Apple (iOS + macOS)
     needs: prepare
     if: needs.prepare.outputs.run_ios == 'true' || needs.prepare.outputs.run_macos == 'true'
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 75
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
