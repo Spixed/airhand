@@ -521,28 +521,43 @@ FunctionEnd
     SetErrorLevel 740 ; ERROR_ELEVATION_REQUIRED
     Quit
   ${EndIf}
-  DetailPrint "Removing Airhand…"
-  nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall'
-  Pop $0
-  ${If} $0 != 0
-    ; airhand.exe 运行失败（例如已经损坏）：直接删除它注册的东西
-    ${If} $MultiUser.InstallMode == "AllUsers"
-      nsExec::ExecToLog '"$SYSDIR\sc.exe" stop Airhand'
-      Pop $0
-      Sleep 3000
-      nsExec::ExecToLog '"$SYSDIR\sc.exe" delete Airhand'
-      Pop $0
-      DeleteRegValue HKLM "${AIRHAND_RUNKEY}" "Airhand"
-    ${Else}
-      DeleteRegValue HKCU "${AIRHAND_RUNKEY}" "Airhand"
-      DeleteRegValue HKCU "${AIRHAND_USERKEY}" "UserInstall"
-    ${EndIf}
+  ; 判断是否为升级（/UPDATE，或由新版安装包通过 AIRHAND_UPGRADE=1 拉起且版本号不同）：
+  ; 升级时只停掉服务与托盘释放文件锁，不删系统服务，完整保留 Services\Airhand 下的自定义注册表项；
+  ; 真正卸载时才执行 --uninstall 清理服务、启动项与可选的虚拟显示器驱动。
+  ReadEnvStr $0 AIRHAND_UPGRADE
+  ReadEnvStr $1 AIRHAND_INSTALLER_VERSION
+  ${If} $1 == "${VERSION}"
+    StrCpy $0 ""
   ${EndIf}
-  ; 勾选了一起删除虚拟显示器驱动（un.AirhandVddPage）：服务已经停了、虚拟显示器停用了，要在删文件之前运行
-  ${If} $AirhandRemoveVdd == ${BST_CHECKED}
-    DetailPrint "Removing the virtual display driver…"
-    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-vdd'
+  ${If} $UpdateMode == 1
+  ${OrIf} $0 == "1"
+    DetailPrint "Stopping Airhand for upgrade…"
+    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --stop'
     Pop $0
+  ${Else}
+    DetailPrint "Removing Airhand…"
+    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall'
+    Pop $0
+    ${If} $0 != 0
+      ; airhand.exe 运行失败（例如已经损坏）：直接删除它注册的东西
+      ${If} $MultiUser.InstallMode == "AllUsers"
+        nsExec::ExecToLog '"$SYSDIR\sc.exe" stop Airhand'
+        Pop $0
+        Sleep 3000
+        nsExec::ExecToLog '"$SYSDIR\sc.exe" delete Airhand'
+        Pop $0
+        DeleteRegValue HKLM "${AIRHAND_RUNKEY}" "Airhand"
+      ${Else}
+        DeleteRegValue HKCU "${AIRHAND_RUNKEY}" "Airhand"
+        DeleteRegValue HKCU "${AIRHAND_USERKEY}" "UserInstall"
+      ${EndIf}
+    ${EndIf}
+    ; 勾选了一起删除虚拟显示器驱动（un.AirhandVddPage）：服务已经停了、虚拟显示器停用了，要在删文件之前运行
+    ${If} $AirhandRemoveVdd == ${BST_CHECKED}
+      DetailPrint "Removing the virtual display driver…"
+      nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-vdd'
+      Pop $0
+    ${EndIf}
   ${EndIf}
 !macroend
 
