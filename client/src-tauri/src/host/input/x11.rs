@@ -239,7 +239,7 @@ fn point_in_top_right_controls(x: i32, y: i32, rect: (i32, i32, i32, i32)) -> bo
         return false;
     }
     let hot_left = (right - 138).max(left);
-    let hot_bottom = (top + 34).min(bottom);
+    let hot_bottom = (top + 40).min(bottom);
     x >= hot_left && x < right && y >= top && y < hot_bottom
 }
 
@@ -644,6 +644,7 @@ mod tests {
     fn x11_top_right_controls_hotzone() {
         let rect = (100, 100, 1140, 780);
         assert!(point_in_top_right_controls(1010, 115, rect));
+        assert!(point_in_top_right_controls(1100, 139, rect));
         assert!(!point_in_top_right_controls(1000, 115, rect));
         assert!(!point_in_top_right_controls(1100, 140, rect));
     }

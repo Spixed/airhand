@@ -689,8 +689,8 @@ private fun StatsHud(session: RemoteSession) {
         Modifier
             .widthIn(max = 680.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color.Black.copy(alpha = 0.65f))
-            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+            .background(Color.Black.copy(alpha = 0.35f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         FlowRow(

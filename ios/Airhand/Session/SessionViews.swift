@@ -181,9 +181,10 @@ struct KeyboardBottomPanel: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.bottom, 6)
+                    .allowsHitTesting(false)
             }
 
             VStack(spacing: 0) {

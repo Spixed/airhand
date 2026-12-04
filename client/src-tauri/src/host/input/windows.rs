@@ -31,10 +31,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HWND_MESSAGE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    EnumWindows, FindWindowExW, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE, GetAncestor, GetClassNameW,
+    GetCursorPos, GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindow,
+    GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_MESSAGE,
+    IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SetWindowLongW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
 
@@ -46,7 +47,7 @@ pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
 
 const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
 const MAIN_CONTROLS_LOGICAL_W: f64 = 138.0;
-const MAIN_CONTROLS_LOGICAL_H: f64 = 34.0;
+const MAIN_CONTROLS_LOGICAL_H: f64 = 40.0;
 
 static SELF_EXE: LazyLock<Option<PathBuf>> = LazyLock::new(|| std::env::current_exe().ok());
 
@@ -609,6 +610,9 @@ fn probe_window(hwnd: HWND, point: Option<(i32, i32)>) -> TargetProbe {
 
 /// 通过动态加载系统 `sas.dll` 发送安全注意序列（SYSTEM 服务模式下传入 `AsUser = FALSE`）。
 fn send_sas() {
+    static SAS_POLICY_ONCE: std::sync::Once = std::sync::Once::new();
+    SAS_POLICY_ONCE.call_once(crate::winsvc::ensure_software_sas_policy);
+
     type SendSasFn = unsafe extern "system" fn(BOOL);
     static SEND_SAS_FN: LazyLock<Option<SendSasFn>> = LazyLock::new(|| unsafe {
         let Ok(lib) = LoadLibraryW(w!("sas.dll")) else {
@@ -626,14 +630,21 @@ fn send_sas() {
     }
 }
 
-/// 拆分鼠标事件：按钮按下类（会触发托盘图标扫描）与滚轮类（仅做轻量窗口/权限检查）。
-fn classify_mouse_events(events: &[INPUT]) -> (bool, bool) {
-    let mut has_button_down = false;
-    let mut has_wheel = false;
+#[derive(Debug, Clone, Copy, Default)]
+struct MouseBatchFlags {
+    has_any_mouse: bool,
+    has_button_down: bool,
+    has_wheel: bool,
+}
+
+/// 拆分鼠标事件：任意鼠标事件（触发浮窗瞬时穿透）、按钮按下类（触发托盘扫描）与滚轮类。
+fn classify_mouse_events(events: &[INPUT]) -> MouseBatchFlags {
+    let mut out = MouseBatchFlags::default();
     for e in events {
         if e.r#type != INPUT_MOUSE {
             continue;
         }
+        out.has_any_mouse = true;
         let flags = unsafe { e.Anonymous.mi.dwFlags.0 };
         if (flags
             & (MOUSEEVENTF_LEFTDOWN.0
@@ -642,13 +653,131 @@ fn classify_mouse_events(events: &[INPUT]) -> (bool, bool) {
                 | MOUSEEVENTF_XDOWN.0))
             != 0
         {
-            has_button_down = true;
+            out.has_button_down = true;
         }
         if (flags & (MOUSEEVENTF_WHEEL.0 | MOUSEEVENTF_HWHEEL.0)) != 0 {
-            has_wheel = true;
+            out.has_wheel = true;
         }
     }
-    (has_button_down, has_wheel)
+    out
+}
+
+fn host_popup_root(hwnd: HWND) -> Option<HWND> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let popup_hwnd = crate::host::popup::current_hwnd();
+    if popup_hwnd == Some(hwnd.0 as isize) {
+        return Some(hwnd);
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let target = if !root.0.is_null() { root } else { hwnd };
+    if popup_hwnd == Some(target.0 as isize) {
+        return Some(target);
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(target, Some(&mut pid)) };
+    if is_self_process(pid) && window_title(target) == crate::host::popup::POPUP_TITLE {
+        return Some(target);
+    }
+    None
+}
+
+struct PopupTransparentGuard {
+    hwnd: HWND,
+    original_ex_style: i32,
+    changed: bool,
+}
+
+impl PopupTransparentGuard {
+    fn attach(hwnd: HWND) -> Self {
+        let original_ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+        let transparent = WS_EX_TRANSPARENT.0 as i32;
+        let changed = if (original_ex_style & transparent) == 0 {
+            unsafe {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, original_ex_style | transparent);
+            }
+            true
+        } else {
+            false
+        };
+        Self {
+            hwnd,
+            original_ex_style,
+            changed,
+        }
+    }
+}
+
+impl Drop for PopupTransparentGuard {
+    fn drop(&mut self) {
+        if self.changed {
+            unsafe {
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, self.original_ex_style);
+            }
+        }
+    }
+}
+
+fn top_level_under_popup(popup_root: HWND, x: i32, y: i32) -> HWND {
+    let mut cur = unsafe { GetWindow(popup_root, GW_HWNDNEXT) };
+    while let Ok(hwnd) = cur {
+        if hwnd.0.is_null() {
+            break;
+        }
+        if unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+            && host_popup_root(hwnd).is_none()
+            && let Some((l, t, r, b)) = window_rect(hwnd)
+            && x >= l
+            && x < r
+            && y >= t
+            && y < b
+        {
+            return hwnd;
+        }
+        cur = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
+    }
+    HWND::default()
+}
+
+fn probe_point_on_screen(x: i32, y: i32) -> TargetProbe {
+    let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+    let target = match host_popup_root(hwnd) {
+        Some(popup_root) => top_level_under_popup(popup_root, x, y),
+        None => hwnd,
+    };
+    probe_window(target, Some((x, y)))
+}
+
+fn absolute_move_point(events: &[INPUT]) -> Option<(i32, i32)> {
+    let mut target = None;
+    for e in events {
+        if e.r#type != INPUT_MOUSE {
+            continue;
+        }
+        let mi = unsafe { &e.Anonymous.mi };
+        let req = (MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK).0;
+        if (mi.dwFlags.0 & req) == req {
+            target = Some((mi.dx, mi.dy));
+        }
+    }
+    let (nx, ny) = target?;
+    let (vx, vy, vw, vh) = crate::host::dpi_aware(|| unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+        )
+    });
+    let px = vx + (nx as f64 * (vw - 1) as f64 / 65535.0).round() as i32;
+    let py = vy + (ny as f64 * (vh - 1) as f64 / 65535.0).round() as i32;
+    Some((px, py))
+}
+
+fn current_cursor_point() -> Option<(i32, i32)> {
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.is_ok().then_some((pt.x, pt.y))
 }
 
 fn should_block_batch_with(
@@ -662,7 +791,11 @@ fn should_block_batch_with(
     if batch.release_only {
         return false;
     }
-    let (has_button_down, has_wheel) = classify_mouse_events(&batch.events);
+    let MouseBatchFlags {
+        has_button_down,
+        has_wheel,
+        ..
+    } = classify_mouse_events(&batch.events);
     let has_keyboard = batch.events.iter().any(|e| e.r#type == INPUT_KEYBOARD);
     let mut desktop_rid_fn = Some(desktop_rid);
     let mut cached_desktop_rid = None;
@@ -722,18 +855,40 @@ fn should_block_batch_with(
     false
 }
 
-fn should_block_batch(batch: &InputBatch) -> bool {
-    should_block_batch_with(
+fn process_batch_with<G>(
+    batch: &InputBatch,
+    cursor_pos: impl FnOnce() -> Option<(i32, i32)>,
+    tray_rects: impl FnOnce() -> Vec<(i32, i32, i32, i32)>,
+    desktop_rid: impl FnOnce() -> u32,
+    attach_popup_transparent: impl FnOnce(i32, i32) -> Option<G>,
+    probe_point: impl FnOnce(i32, i32) -> TargetProbe,
+    probe_foreground: impl FnOnce() -> TargetProbe,
+    on_allow_before_send: impl FnOnce(MouseBatchFlags, bool),
+    send_input: impl FnOnce(&[INPUT]),
+) -> bool {
+    let mouse_flags = classify_mouse_events(&batch.events);
+    let point = if mouse_flags.has_any_mouse {
+        cursor_pos()
+    } else {
+        None
+    };
+    let _popup_guard = point.and_then(|(x, y)| attach_popup_transparent(x, y));
+
+    if should_block_batch_with(
         batch,
-        || {
-            let mut pt = POINT::default();
-            unsafe { GetCursorPos(&mut pt) }.is_ok().then_some((pt.x, pt.y))
-        },
-        cached_tray_rects,
-        desktop_integrity_rid,
-        |x, y| probe_window(unsafe { WindowFromPoint(POINT { x, y }) }, Some((x, y))),
-        || probe_window(unsafe { GetForegroundWindow() }, None),
-    )
+        || point,
+        tray_rects,
+        desktop_rid,
+        probe_point,
+        probe_foreground,
+    ) {
+        return false;
+    }
+
+    let has_keyboard = batch.events.iter().any(|e| e.r#type == INPUT_KEYBOARD);
+    on_allow_before_send(mouse_flags, has_keyboard);
+    send_input(&batch.events);
+    true
 }
 
 /// 注入线程（第一次使用时启动，随进程退出）
@@ -758,17 +913,28 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
                 if !batch.release_only && !crate::host::desktop::follow_for_uac(batch.admin_uac) {
                     continue;
                 }
-                if should_block_batch(&batch) {
-                    continue;
-                }
-                let (has_button_down, has_wheel) = classify_mouse_events(&batch.events);
-                let has_keyboard = batch.events.iter().any(|e| e.r#type == INPUT_KEYBOARD);
-                if has_button_down || has_wheel || has_keyboard {
-                    crate::host::input_guard::note_injected_input();
-                }
-                crate::host::dpi_aware(|| unsafe {
-                    SendInput(&batch.events, std::mem::size_of::<INPUT>() as i32);
-                });
+                process_batch_with(
+                    &batch,
+                    || absolute_move_point(&batch.events).or_else(current_cursor_point),
+                    cached_tray_rects,
+                    desktop_integrity_rid,
+                    |x, y| {
+                        let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+                        host_popup_root(hwnd).map(PopupTransparentGuard::attach)
+                    },
+                    probe_point_on_screen,
+                    || probe_window(unsafe { GetForegroundWindow() }, None),
+                    |mouse_flags, has_keyboard| {
+                        if mouse_flags.has_button_down || mouse_flags.has_wheel || has_keyboard {
+                            crate::host::input_guard::note_injected_input();
+                        }
+                    },
+                    |events| {
+                        crate::host::dpi_aware(|| unsafe {
+                            SendInput(events, std::mem::size_of::<INPUT>() as i32);
+                        });
+                    },
+                );
             }
         })
         .expect("spawn input thread");
@@ -791,13 +957,15 @@ mod tests {
         assert!(!is_elevated_above_desktop(0x3000, 0x3000));
         assert!(is_elevated_above_desktop(0x4000, 0x3000));
 
-        // main 窗口右上角 138x34 控制按钮热区（100% 与 150% DPI）
+        // main 窗口右上角 138x40 控制按钮热区（100% 与 150% DPI）
         let rect = (100, 100, 1140, 780);
-        assert!(point_in_top_right_controls(1010, 115, rect, 96, 138.0, 34.0));
-        assert!(!point_in_top_right_controls(1000, 115, rect, 96, 138.0, 34.0));
-        assert!(!point_in_top_right_controls(1100, 140, rect, 96, 138.0, 34.0));
-        assert!(point_in_top_right_controls(940, 145, rect, 144, 138.0, 34.0));
-        assert!(!point_in_top_right_controls(930, 145, rect, 144, 138.0, 34.0));
+        assert!(point_in_top_right_controls(1010, 115, rect, 96, 138.0, 40.0));
+        assert!(point_in_top_right_controls(1100, 139, rect, 96, 138.0, 40.0));
+        assert!(!point_in_top_right_controls(1000, 115, rect, 96, 138.0, 40.0));
+        assert!(!point_in_top_right_controls(1100, 140, rect, 96, 138.0, 40.0));
+        assert!(point_in_top_right_controls(940, 158, rect, 144, 138.0, 40.0));
+        assert!(!point_in_top_right_controls(940, 160, rect, 144, 138.0, 40.0));
+        assert!(!point_in_top_right_controls(930, 145, rect, 144, 138.0, 40.0));
 
         let rects = [(1700, 1000, 1740, 1040)];
         assert!(point_in_rects(1720, 1020, &rects));
@@ -1008,5 +1176,130 @@ mod tests {
         assert!(!is_overflow_tray_class("Shell_TrayWnd"));
         assert!(!is_overflow_tray_class("TrayNotifyWnd"));
         assert!(!is_overflow_tray_class(""));
+    }
+
+    #[test]
+    fn host_popup_passes_through_to_normal_window_and_keeps_self_and_uac_guards() {
+        use std::cell::Cell;
+
+        struct MockGuard<'a>(&'a Cell<bool>);
+        impl Drop for MockGuard<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+
+        let cases = [
+            mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 32768, 32768, 0),
+            mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
+            mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0),
+            mouse(MOUSEEVENTF_WHEEL, 0, 0, 120),
+        ];
+
+        // 浮窗下为普通应用窗口：穿透探查、在透明期间执行 SendInput，并立即恢复浮窗样式
+        for ev in cases {
+            let batch = InputBatch {
+                events: vec![ev],
+                admin_uac: false,
+                release_only: false,
+                sas_requested: false,
+            };
+            let transparent = Cell::new(false);
+            let probed_transparent = Cell::new(false);
+            let sent_transparent = Cell::new(false);
+            let sent = Cell::new(false);
+
+            let allowed = process_batch_with(
+                &batch,
+                || Some((1600, 900)),
+                || vec![],
+                || 0x2000,
+                |_, _| {
+                    transparent.set(true);
+                    Some(MockGuard(&transparent))
+                },
+                |_, _| {
+                    probed_transparent.set(transparent.get());
+                    TargetProbe {
+                        self_kind: SelfWindowKind::None,
+                        integrity_rid: Some(0x2000),
+                    }
+                },
+                || TargetProbe::default(),
+                |_, _| {},
+                |_| {
+                    sent_transparent.set(transparent.get());
+                    sent.set(true);
+                },
+            );
+            assert!(allowed);
+            assert!(sent.get());
+            assert!(sent_transparent.get());
+            if batch.events.iter().any(|e| {
+                let f = unsafe { e.Anonymous.mi.dwFlags.0 };
+                (f & (MOUSEEVENTF_LEFTDOWN.0 | MOUSEEVENTF_WHEEL.0)) != 0
+            }) {
+                assert!(probed_transparent.get());
+            }
+            assert!(!transparent.get());
+        }
+
+        // 浮窗下为 Airhand 主窗口正文：仍拦截，且退出时恢复浮窗样式
+        let click_batch = InputBatch {
+            events: vec![mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)],
+            admin_uac: false,
+            release_only: false,
+            sas_requested: false,
+        };
+        let transparent = Cell::new(false);
+        let sent = Cell::new(false);
+        let allowed_main = process_batch_with(
+            &click_batch,
+            || Some((1600, 900)),
+            || vec![],
+            || 0x2000,
+            |_, _| {
+                transparent.set(true);
+                Some(MockGuard(&transparent))
+            },
+            |_, _| {
+                assert!(transparent.get());
+                TargetProbe {
+                    self_kind: SelfWindowKind::MainBody,
+                    integrity_rid: Some(0x2000),
+                }
+            },
+            || TargetProbe::default(),
+            |_, _| {},
+            |_| sent.set(true),
+        );
+        assert!(!allowed_main);
+        assert!(!sent.get());
+        assert!(!transparent.get());
+
+        // 浮窗下为高权限窗口且 admin_uac=false：仍拦截，且退出时恢复浮窗样式
+        let allowed_uac = process_batch_with(
+            &click_batch,
+            || Some((1600, 900)),
+            || vec![],
+            || 0x2000,
+            |_, _| {
+                transparent.set(true);
+                Some(MockGuard(&transparent))
+            },
+            |_, _| {
+                assert!(transparent.get());
+                TargetProbe {
+                    self_kind: SelfWindowKind::None,
+                    integrity_rid: Some(0x3000),
+                }
+            },
+            || TargetProbe::default(),
+            |_, _| {},
+            |_| sent.set(true),
+        );
+        assert!(!allowed_uac);
+        assert!(!sent.get());
+        assert!(!transparent.get());
     }
 }

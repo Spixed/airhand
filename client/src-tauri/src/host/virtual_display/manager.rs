@@ -53,6 +53,7 @@ fn run() {
     let mut mode = Mode::default();
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
+    let mut was_active = false;
     loop {
         let now = Instant::now();
         let (wants, stopping) = {
@@ -65,6 +66,11 @@ fn run() {
         };
         // 要退出了：什么都不要了，恢复原样
         let wants = if stopping { Wants::default() } else { wants };
+        let active = wants.privacy || wants.sessions;
+        if active && !was_active {
+            look_failures = 0;
+        }
+        was_active = active;
         if wants.privacy && blocker.is_none() {
             blocker = Some(Blocker::start());
         } else if !wants.privacy {
@@ -87,15 +93,18 @@ fn run() {
                     break;
                 }
                 // 插拔显示器的那一下常常查不到（实测拔掉 HDMI 时 `ERROR_GEN_FAILURE`），马上就好：很快再看，
-                // 不然补屏要晚好几秒。一直查不到就慢下来
-                wait(if look_failures < LOOK_TRIES {
-                    BUSY
-                } else {
-                    Duration::from_secs(5)
-                });
+                // 不然补屏要晚好几秒。一直查不到就慢下来；被新会话/开关主动 poke 唤醒时立即清零退避计数
+                let delay = error_backoff_period(look_failures);
+                if wait(delay) {
+                    look_failures = 0;
+                }
                 continue;
             }
         };
+        if !facts.enabled {
+            enabled_at = None;
+            mode_set = false;
+        }
         if facts.physical_active
             && !plan.isolated
             && let Some(m) = topology::primary_mode()
@@ -152,6 +161,7 @@ fn run() {
                 match device::set_enabled(false) {
                     Ok(()) => {
                         enabled_at = None;
+                        mode_set = false;
                         bump();
                     }
                     Err(e) => {
@@ -229,14 +239,10 @@ fn run() {
                 break;
             }
         }
-        let period = if busy {
-            BUSY
-        } else if wants.privacy || wants.sessions || facts.enabled {
-            WATCH
-        } else {
-            IDLE
-        };
-        wait(period);
+        let period = loop_period(busy, wants, facts.enabled);
+        if wait(period) {
+            look_failures = 0;
+        }
     }
     drop(blocker);
     let mut w = HUB.wants.lock().unwrap();
@@ -248,23 +254,44 @@ fn run() {
     info!("virtual display manager stopped");
 }
 
-/// 等 `period`，有人叫醒（会话加入、离开，开关防窥，要退出了）就提前回来
-fn wait(period: Duration) {
+fn error_backoff_period(look_failures: u32) -> Duration {
+    if look_failures < LOOK_TRIES {
+        BUSY
+    } else {
+        Duration::from_secs(5)
+    }
+}
+
+fn loop_period(busy: bool, wants: Wants, enabled: bool) -> Duration {
+    if busy {
+        BUSY
+    } else if wants.privacy || wants.sessions || enabled {
+        WATCH
+    } else {
+        IDLE
+    }
+}
+
+/// 等 `period`，有人叫醒（会话加入、离开，开关防窥，要退出了）就提前回来；返回是否被主动叫醒（`poke`）
+fn wait(period: Duration) -> bool {
     let mut w = HUB.wants.lock().unwrap();
     if w.stopping {
         // 要退出了：只差恢复原样那几步，不等太久（出了错也不空转）
         drop(w);
         std::thread::sleep(Duration::from_millis(200));
-        return;
+        return false;
     }
+    let mut woken = w.poked;
     if !w.poked {
         w = HUB
             .wake
             .wait_timeout_while(w, period, |w| !w.poked && !w.stopping)
             .unwrap()
             .0;
+        woken = w.poked;
     }
     w.poked = false;
+    woken
 }
 
 /// 进程启动时、卸载时：上次没恢复的恢复掉（停用虚拟显示器；撤下过本机的显示器的话按 Windows 记着的设置恢复）
@@ -286,5 +313,31 @@ pub(super) fn recover() {
             warn!("{e:#}");
         }
         device::set_isolated(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poke_wakes_wait_and_error_backoff_resets() {
+        assert_eq!(error_backoff_period(1), BUSY);
+        assert_eq!(error_backoff_period(LOOK_TRIES - 1), BUSY);
+        assert_eq!(error_backoff_period(LOOK_TRIES), Duration::from_secs(5));
+        assert_eq!(
+            loop_period(false, Wants { privacy: false, sessions: true }, false),
+            WATCH
+        );
+        assert_eq!(loop_period(false, Wants::default(), false), IDLE);
+        assert_eq!(loop_period(true, Wants::default(), false), BUSY);
+
+        // 被 poke 预先置位或线程间 poke 叫醒后，wait 返回 true 且清掉 poked 标志
+        {
+            let mut w = HUB.wants.lock().unwrap();
+            w.poked = true;
+        }
+        assert!(wait(Duration::from_millis(50)));
+        assert!(!HUB.wants.lock().unwrap().poked);
     }
 }

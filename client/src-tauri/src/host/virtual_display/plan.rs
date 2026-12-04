@@ -181,6 +181,12 @@ impl Plan {
             };
         }
         if !f.enabled {
+            if !wants.sessions {
+                self.headless = None;
+                self.probing = None;
+                self.pruned_at = None;
+                return Step::Idle;
+            }
             if let Some(until) = self.probing {
                 if now < until && !f.physical_active {
                     return Step::Idle;
@@ -196,6 +202,9 @@ impl Plan {
         }
         // 启用着（补屏，或者进程启动之前就启用着）
         if !wants.sessions {
+            self.probing = None;
+            self.plugged_since = None;
+            self.probe_seen = None;
             return self.disable(now);
         }
         if f.physical_active {
@@ -497,6 +506,52 @@ mod tests {
         p.isolated = false;
         assert_eq!(
             p.step(SESSION, &facts(false, false, false), t0),
+            Step::Enable
+        );
+    }
+
+    /// 合盖息屏场景：补屏因探测/会话结束进入 Step::Disable 停用并进入空闲后，物理屏保持关闭（无活动显示器），
+    /// 新会话加入时必须立即重置冷却/残留状态并重新 Step::Enable（包括接着未激活面板的情况）。
+    #[test]
+    fn reconnect_after_idle_disable_re_enables_while_physical_off() {
+        let mut p = Plan::default();
+        let t0 = Instant::now();
+
+        // 第 1 次会话启用补屏，随后因检测到新显示器触发 probing 停用
+        assert_eq!(
+            p.step(SESSION, &facts(false, false, false), t0),
+            Step::Enable
+        );
+        let plugged = Facts {
+            physical_connected: vec![MONITOR],
+            ..facts(true, true, false)
+        };
+        assert_eq!(p.step(SESSION, &plugged, t0), Step::Idle);
+        let t1 = t0 + SETTLE;
+        assert_eq!(p.step(SESSION, &plugged, t1), Step::Disable);
+
+        // 在 probing 冷却期内空闲超时（wants.sessions=false）：停用完成后进入 Idle，冷却标志被清空
+        let off_with_panel = Facts {
+            physical_connected: vec![MONITOR],
+            ..facts(false, false, false)
+        };
+        assert_eq!(p.step(NOBODY, &off_with_panel, t1), Step::Idle);
+
+        // 新会话在物理屏仍未激活时立刻连接（未等待 PROBE 到期）：仍必须立即重新 Enable
+        let t2 = t1 + Duration::from_secs(1);
+        assert_eq!(p.step(SESSION, &off_with_panel, t2), Step::Enable);
+
+        // 验证常规 30 秒空闲停用后，无显示器场景下新会话加入同样重新 Enable
+        assert_eq!(
+            p.step(NOBODY, &facts(true, true, false), t2),
+            Step::Disable
+        );
+        assert_eq!(
+            p.step(NOBODY, &facts(false, false, false), t2),
+            Step::Idle
+        );
+        assert_eq!(
+            p.step(SESSION, &facts(false, false, false), t2 + Duration::from_secs(30)),
             Step::Enable
         );
     }

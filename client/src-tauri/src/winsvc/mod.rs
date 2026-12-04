@@ -526,6 +526,35 @@ fn set_run_key(on: bool) -> Result<()> {
     Ok(())
 }
 
+const SOFTWARE_SAS_POLICY_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+const SOFTWARE_SAS_POLICY_VALUE: &str = "SoftwareSASGeneration";
+
+pub(crate) fn should_write_software_sas_policy(current: Option<u32>) -> bool {
+    matches!(current, None | Some(0))
+}
+
+/// 确保允许系统服务调用 `sas.dll!SendSAS(FALSE)`（`SoftwareSASGeneration` 缺失或为 `0` 时写入 `1`）。
+pub(crate) fn ensure_software_sas_policy() {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE as HKLM, KEY_READ, KEY_WRITE};
+
+    let hklm = RegKey::predef(HKLM);
+    let current = hklm
+        .open_subkey_with_flags(SOFTWARE_SAS_POLICY_KEY, KEY_READ)
+        .and_then(|k| k.get_value::<u32, _>(SOFTWARE_SAS_POLICY_VALUE))
+        .ok();
+    if !should_write_software_sas_policy(current) {
+        return;
+    }
+    match hklm
+        .create_subkey_with_flags(SOFTWARE_SAS_POLICY_KEY, KEY_WRITE)
+        .and_then(|(k, _)| k.set_value(SOFTWARE_SAS_POLICY_VALUE, &1u32))
+    {
+        Ok(()) => info!("enabled SoftwareSASGeneration policy (1) for service SendSAS"),
+        Err(e) => tracing::debug!(error = %e, "unable to write SoftwareSASGeneration policy"),
+    }
+}
+
 // ───────────────────────────── 安装 / 卸载 ─────────────────────────────
 
 /// `--install`：注册（或更新）服务，按 config.toml 设置开机自动启动，然后启动服务。安装包在复制完文件后调用
@@ -644,6 +673,7 @@ fn install() -> Result<()> {
     }
 
     set_run_key(autostart)?;
+    ensure_software_sas_policy();
     match unsafe { StartServiceW(svc.0, None) } {
         Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {}
         r => r.context("StartService")?,
@@ -885,5 +915,13 @@ mod tests {
         super::protect_host_file_acl(&file).unwrap();
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn software_sas_policy_decision() {
+        assert!(super::should_write_software_sas_policy(None));
+        assert!(super::should_write_software_sas_policy(Some(0)));
+        assert!(!super::should_write_software_sas_policy(Some(1)));
+        assert!(!super::should_write_software_sas_policy(Some(3)));
     }
 }
