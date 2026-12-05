@@ -739,6 +739,7 @@ pub struct GeneralSettingsSnapshot {
     pub privacy_mode: bool,
     pub lock_on_circuit_break: bool,
     pub encoder_gpu: config::EncoderGpuPreference,
+    pub virtual_display_gpu: config::EncoderGpuPreference,
     pub language: Option<Lang>,
 }
 
@@ -752,6 +753,7 @@ pub struct GeneralSettingsPatch {
     pub clipboard_sync: Option<bool>,
     pub lock_on_circuit_break: Option<bool>,
     pub encoder_gpu: Option<config::EncoderGpuPreference>,
+    pub virtual_display_gpu: Option<config::EncoderGpuPreference>,
     pub language: Option<Lang>,
 }
 
@@ -1253,6 +1255,7 @@ fn general_settings_get(state: tauri::State<'_, AppState>) -> GeneralSettingsSna
         privacy_mode: cfg.privacy_mode,
         lock_on_circuit_break: cfg.lock_on_circuit_break,
         encoder_gpu: config::encoder_gpu(),
+        virtual_display_gpu: config::virtual_display_gpu(),
         language: cfg.language,
     }
 }
@@ -1306,6 +1309,21 @@ fn general_settings_update(
         #[cfg(not(windows))]
         {
             let _ = config::save_encoder_gpu(pref);
+        }
+    }
+    if let Some(pref) = patch.virtual_display_gpu {
+        config::set_runtime_virtual_display_gpu(pref);
+        #[cfg(windows)]
+        if state.service_mode {
+            if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                link.send(winsvc::ipc::ToAgent::SetVirtualDisplayGpu { pref });
+            }
+        } else {
+            let _ = config::save_virtual_display_gpu(pref);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_virtual_display_gpu(pref);
         }
     }
     if let Some(on) = patch.start_minimized {

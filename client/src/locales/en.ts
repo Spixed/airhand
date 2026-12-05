@@ -592,6 +592,11 @@ const en: Record<MsgKey, Msg> = {
   "settings.encoderGpu.auto": "Auto (Default)",
   "settings.encoderGpu.integrated": "Integrated zero-copy",
   "settings.encoderGpu.discrete": "Discrete GPU",
+  "settings.virtualDisplayGpu": "Virtual display GPU preference",
+  "settings.virtualDisplayGpuDesc": "Applies next time the virtual display is enabled; discrete GPU offers lower latency and higher FPS, while integrated GPU saves battery",
+  "settings.virtualDisplayGpu.auto": "Auto (Default)",
+  "settings.virtualDisplayGpu.integrated": "Integrated (Power saving)",
+  "settings.virtualDisplayGpu.discrete": "Discrete GPU",
   "settings.desktopOnlyNotice": "Desktop host settings are only available in the desktop app.",
 
   "session.watchOnlyBadge": "Watch only",

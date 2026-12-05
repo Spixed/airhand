@@ -327,6 +327,7 @@ export interface GeneralSettingsSnapshot {
   privacyMode: boolean;
   lockOnCircuitBreak: boolean;
   encoderGpu: EncoderGpuPreference;
+  virtualDisplayGpu: EncoderGpuPreference;
   language: Lang | null;
 }
 
@@ -338,6 +339,7 @@ export interface GeneralSettingsPatch {
   clipboardSync?: boolean;
   lockOnCircuitBreak?: boolean;
   encoderGpu?: EncoderGpuPreference;
+  virtualDisplayGpu?: EncoderGpuPreference;
   language?: Lang;
 }
 

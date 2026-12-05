@@ -188,6 +188,8 @@ pub struct Settings {
     pub start_minimized: bool,
     /// 被控端编码器 GPU 偏好（默认 auto；仅 Windows 硬件编码选择生效）
     pub encoder_gpu: EncoderGpuPreference,
+    /// 虚拟显示器（MttVDD）显卡偏好（默认 auto；仅 Windows 宿主机生效）
+    pub virtual_display_gpu: EncoderGpuPreference,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -212,6 +214,7 @@ impl Default for Settings {
             lock_on_circuit_break: true,
             start_minimized: true,
             encoder_gpu: EncoderGpuPreference::Auto,
+            virtual_display_gpu: EncoderGpuPreference::Auto,
             saved_code: None,
         }
     }
@@ -353,6 +356,12 @@ fn parse(text: &str) -> Result<Settings> {
         match EncoderGpuPreference::from_code(v) {
             Some(pref) => s.encoder_gpu = pref,
             None => warn!("config.toml: unknown encoder_gpu {v:?}, using auto"),
+        }
+    }
+    if let Some(v) = doc.get("virtual_display_gpu").and_then(|v| v.as_str()) {
+        match EncoderGpuPreference::from_code(v) {
+            Some(pref) => s.virtual_display_gpu = pref,
+            None => warn!("config.toml: unknown virtual_display_gpu {v:?}, using auto"),
         }
     }
     if let Some(t) = doc.get("host").and_then(|v| v.as_table_like()) {
@@ -861,6 +870,13 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
         .and_then(EncoderGpuPreference::from_code)
     {
         put_encoder_gpu(&mut doc, pref);
+    }
+    if let Some(pref) = old
+        .get("virtual_display_gpu")
+        .and_then(Item::as_str)
+        .and_then(EncoderGpuPreference::from_code)
+    {
+        put_virtual_display_gpu(&mut doc, pref);
     }
     if let (Some(from), Some(to)) = (
         old.get("code").and_then(Item::as_table_like),
@@ -1778,6 +1794,48 @@ fn encoder_gpu_note() -> String {
     tr!(
         "# 被控端硬件编码器 GPU 偏好：auto（自动，默认）/ integrated（核显零拷贝）/ discrete（独显硬件编码）\n",
         "# Host hardware encoder GPU preference: auto (default) / integrated / discrete\n"
+    )
+}
+
+static VIRTUAL_DISPLAY_GPU_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicU8> =
+    std::sync::OnceLock::new();
+
+fn virtual_display_gpu_cell() -> &'static std::sync::atomic::AtomicU8 {
+    VIRTUAL_DISPLAY_GPU_RUNTIME
+        .get_or_init(|| std::sync::atomic::AtomicU8::new(settings().virtual_display_gpu.to_u8()))
+}
+
+/// 当前生效的虚拟显示器显卡偏好（仅 Windows；下次启用虚拟显示器时生效）。
+pub fn virtual_display_gpu() -> EncoderGpuPreference {
+    EncoderGpuPreference::from_u8(virtual_display_gpu_cell().load(AtomicOrdering::Acquire))
+}
+
+pub fn set_runtime_virtual_display_gpu(pref: EncoderGpuPreference) {
+    virtual_display_gpu_cell().store(pref.to_u8(), AtomicOrdering::Release);
+}
+
+/// 保存虚拟显示器显卡偏好到 `config.toml`。
+pub fn save_virtual_display_gpu(pref: EncoderGpuPreference) -> Result<()> {
+    set_runtime_virtual_display_gpu(pref);
+    edit(|doc| {
+        put_virtual_display_gpu(doc, pref);
+        Ok(())
+    })
+}
+
+fn put_virtual_display_gpu(doc: &mut DocumentMut, pref: EncoderGpuPreference) {
+    put_setting(
+        doc,
+        "virtual_display_gpu",
+        toml_edit::value(pref.as_code()),
+        virtual_display_gpu_note,
+    );
+}
+
+fn virtual_display_gpu_note() -> String {
+    tr!(
+        "# Windows 虚拟显示器显卡偏好：auto（自动，默认）/ integrated（核显省电）/ discrete（独显优先）\n",
+        "# Windows virtual display GPU preference: auto (default) / integrated / discrete\n"
     )
 }
 
@@ -2810,6 +2868,29 @@ mod tests {
         assert_eq!(
             parse(&again).unwrap().encoder_gpu,
             EncoderGpuPreference::Discrete
+        );
+    }
+
+    #[test]
+    fn virtual_display_gpu_is_saved() {
+        let tpl = template();
+        assert_eq!(
+            parse(&tpl).unwrap().virtual_display_gpu,
+            EncoderGpuPreference::Auto
+        );
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_virtual_display_gpu(&mut doc, EncoderGpuPreference::Integrated);
+        let text = doc.to_string();
+        assert_eq!(
+            parse(&text).unwrap().virtual_display_gpu,
+            EncoderGpuPreference::Integrated
+        );
+
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        assert_eq!(
+            parse(&again).unwrap().virtual_display_gpu,
+            EncoderGpuPreference::Integrated
         );
     }
 

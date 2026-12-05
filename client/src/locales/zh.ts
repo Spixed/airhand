@@ -610,6 +610,11 @@ export default {
   "settings.encoderGpu.auto": "自动（默认）",
   "settings.encoderGpu.integrated": "核显零拷贝",
   "settings.encoderGpu.discrete": "独显硬件编码",
+  "settings.virtualDisplayGpu": "虚拟显示器显卡偏好",
+  "settings.virtualDisplayGpuDesc": "下次启用虚拟显示器时生效；独显编码延迟更低、帧率更高，核显在电池模式下更省电",
+  "settings.virtualDisplayGpu.auto": "自动（默认）",
+  "settings.virtualDisplayGpu.integrated": "核显省电",
+  "settings.virtualDisplayGpu.discrete": "独显优先",
   "settings.desktopOnlyNotice": "本设置项仅在桌面端应用中可用，网页控制台通过中转服务运行。",
 
   // 工具栏全屏停靠位置（Issue #93）

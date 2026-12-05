@@ -24,6 +24,9 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, ERROR_DEVINST_ALREADY_EXISTS, ERROR_NO_MORE_ITEMS, HANDLE,
     HLOCAL, LocalFree,
 };
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -235,9 +238,81 @@ const COMMON: [(u32, u32); 10] = [
     (3440, 1440),
 ];
 
+const DISCRETE_VRAM_THRESHOLD: usize = 1024 * 1024 * 1024;
+
+fn is_discrete_adapter(vendor_id: u32, dedicated_video_memory: usize) -> bool {
+    vendor_id == 0x10DE || dedicated_video_memory >= DISCRETE_VRAM_THRESHOLD
+}
+
+/// 枚举本机非软件硬件显卡及是否为独立显卡 `(友好名称, is_discrete)`。
+fn enumerate_hardware_gpus() -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return out;
+        };
+        let mut i = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(i) {
+            i += 1;
+            let Ok(desc) = adapter.GetDesc1() else {
+                continue;
+            };
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 || desc.VendorId == 0x1414 {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&desc.Description)
+                .trim_end_matches('\0')
+                .to_string();
+            if name.is_empty() || name.eq_ignore_ascii_case("Microsoft Basic Render Driver") {
+                continue;
+            }
+            out.push((
+                name,
+                is_discrete_adapter(desc.VendorId, desc.DedicatedVideoMemory),
+            ));
+        }
+    }
+    out
+}
+
+/// 根据虚拟显示器显卡偏好从枚举到的显卡列表中挑选写入 `vdd_settings.xml` 的友好名；无匹配回退 `"default"`。
+pub(super) fn pick_vdd_gpu_friendly_name(
+    pref: crate::config::EncoderGpuPreference,
+    adapters: &[(String, bool)],
+) -> String {
+    match pref {
+        crate::config::EncoderGpuPreference::Auto => "default".to_string(),
+        crate::config::EncoderGpuPreference::Discrete => adapters
+            .iter()
+            .find(|(name, discrete)| *discrete && !name.is_empty())
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| "default".to_string()),
+        crate::config::EncoderGpuPreference::Integrated => adapters
+            .iter()
+            .find(|(name, discrete)| !*discrete && !name.is_empty())
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| "default".to_string()),
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// 设置文件的内容：一个显示器，`mode` 排第一（首选），再加上几个常见的分辨率（都是 60 Hz）。
 /// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
-pub(super) fn settings_xml(mode: Mode) -> String {
+pub(super) fn settings_xml(mode: Mode, gpu_name: &str) -> String {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     let mut rates = vec![mode.hz.clamp(24, 240)];
     if rates[0] > 120 && !rates.contains(&120) {
@@ -252,11 +327,12 @@ pub(super) fn settings_xml(mode: Mode) -> String {
             list.push((w, h, vec![60]));
         }
     }
-    let mut out = String::from(
+    let escaped_gpu = xml_escape(if gpu_name.is_empty() { "default" } else { gpu_name });
+    let mut out = format!(
         "<?xml version='1.0' encoding='utf-8'?>\n\
          <!-- Written by Airhand before it enables its virtual display: edits are overwritten. -->\n\
          <vdd_settings>\n    <monitors>\n        <count>1</count>\n    </monitors>\n\
-         \x20   <gpu>\n        <friendlyname>default</friendlyname>\n    </gpu>\n    <resolutions>\n",
+         \x20   <gpu>\n        <friendlyname>{escaped_gpu}</friendlyname>\n    </gpu>\n    <resolutions>\n",
     );
     for (w, h, rates) in list {
         out.push_str(&format!(
@@ -315,7 +391,17 @@ fn make_settings_dir() -> Result<PathBuf> {
 pub(super) fn write_settings(mode: Mode) -> Result<()> {
     let dir = make_settings_dir()?;
     let path = dir.join("vdd_settings.xml");
-    std::fs::write(&path, settings_xml(mode)).with_context(|| format!("writing {}", path.display()))
+    let pref = crate::config::virtual_display_gpu();
+    let adapters = enumerate_hardware_gpus();
+    let gpu_name = pick_vdd_gpu_friendly_name(pref, &adapters);
+    tracing::debug!(
+        ?pref,
+        ?adapters,
+        friendlyname = %gpu_name,
+        "resolved virtual display GPU preference"
+    );
+    std::fs::write(&path, settings_xml(mode, &gpu_name))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 // ───────────────────────────── 安装 / 卸载 ─────────────────────────────
@@ -579,11 +665,14 @@ mod tests {
     /// 想要的分辨率排第一（驱动把第一个当作首选），常见的分辨率不重复，没有全局的刷新率
     #[test]
     fn settings_put_the_wanted_mode_first() {
-        let xml = settings_xml(Mode {
-            width: 2560,
-            height: 1440,
-            hz: 144,
-        });
+        let xml = settings_xml(
+            Mode {
+                width: 2560,
+                height: 1440,
+                hz: 144,
+            },
+            "default",
+        );
         let first = xml.find("<width>").unwrap();
         assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>144</refresh_rate>\n            <refresh_rate>120</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
         assert_eq!(
@@ -591,11 +680,15 @@ mod tests {
                 .count(),
             1
         );
-        let xml_240 = settings_xml(Mode {
-            width: 2560,
-            height: 1600,
-            hz: 240,
-        });
+        let xml_240 = settings_xml(
+            Mode {
+                width: 2560,
+                height: 1600,
+                hz: 240,
+            },
+            "NVIDIA GeForce RTX 4060",
+        );
+        assert!(xml_240.contains("<friendlyname>NVIDIA GeForce RTX 4060</friendlyname>"));
         let first_240 = xml_240.find("<width>").unwrap();
         assert!(xml_240[first_240..].starts_with("<width>2560</width>\n            <height>1600</height>\n            <refresh_rate>240</refresh_rate>\n            <refresh_rate>120</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
         assert_eq!(xml.matches("<width>").count(), COMMON.len());
@@ -603,10 +696,47 @@ mod tests {
         assert!(xml.contains("<count>1</count>"));
         // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
-        let plain = settings_xml(Mode::default());
+        let plain = settings_xml(Mode::default(), "default");
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
             COMMON.len()
         );
+    }
+
+    #[test]
+    fn vdd_gpu_preference_selection_and_xml_escape() {
+        use crate::config::EncoderGpuPreference;
+
+        let dual = [
+            ("Intel(R) UHD Graphics".to_string(), false),
+            ("NVIDIA GeForce RTX 4070 Laptop GPU".to_string(), true),
+        ];
+        assert_eq!(
+            pick_vdd_gpu_friendly_name(EncoderGpuPreference::Auto, &dual),
+            "default"
+        );
+        assert_eq!(
+            pick_vdd_gpu_friendly_name(EncoderGpuPreference::Integrated, &dual),
+            "Intel(R) UHD Graphics"
+        );
+        assert_eq!(
+            pick_vdd_gpu_friendly_name(EncoderGpuPreference::Discrete, &dual),
+            "NVIDIA GeForce RTX 4070 Laptop GPU"
+        );
+
+        let igpu_only = [("AMD Radeon(TM) Graphics".to_string(), false)];
+        assert_eq!(
+            pick_vdd_gpu_friendly_name(EncoderGpuPreference::Discrete, &igpu_only),
+            "default"
+        );
+
+        let dgpu_only = [("NVIDIA GeForce RTX 4090".to_string(), true)];
+        assert_eq!(
+            pick_vdd_gpu_friendly_name(EncoderGpuPreference::Integrated, &dgpu_only),
+            "default"
+        );
+
+        let escaped = settings_xml(Mode::default(), r#"AMD & <Radeon> "Pro" 'X'"#);
+        assert!(escaped.contains("<friendlyname>AMD &amp; &lt;Radeon&gt; &quot;Pro&quot; &apos;X&apos;</friendlyname>"));
     }
 }

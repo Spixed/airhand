@@ -14,6 +14,7 @@ import {
 import { CODEC_PRIORITY } from "../lib/codec";
 import { type MsgKey, setLang, useLang, useT, type Lang } from "../lib/i18n";
 import { errorText } from "../lib/messages";
+import { OS } from "../lib/platform";
 import {
   CODEC_LABEL,
   FPS_OPTIONS,
@@ -540,6 +541,7 @@ function NetworkSection() {
   const gs = useStore((s) => s.generalSettings);
   const preset = matchPreset(q);
   const [gpuErr, setGpuErr] = useState<string | null>(null);
+  const [vddGpuErr, setVddGpuErr] = useState<string | null>(null);
 
   const patchQuality = (patch: Partial<DefaultQualitySettings>) => {
     store.setDefaultQuality({ ...q, ...patch });
@@ -551,6 +553,15 @@ function NetworkSection() {
       await updateGeneralSettings({ encoderGpu });
     } catch (e) {
       setGpuErr(errorText(e));
+    }
+  };
+
+  const setVirtualDisplayGpu = async (virtualDisplayGpu: EncoderGpuPreference) => {
+    setVddGpuErr(null);
+    try {
+      await updateGeneralSettings({ virtualDisplayGpu });
+    } catch (e) {
+      setVddGpuErr(errorText(e));
     }
   };
 
@@ -706,6 +717,36 @@ function NetworkSection() {
                 onClick={() => void setEncoderGpu(pref)}
               >
                 {t(`settings.encoderGpu.${pref}`)}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+      {api.kind === "desktop" && OS === "win" && (
+        <section className="uu-card">
+          <div className="uu-card-head">
+            <div>
+              <div className="uu-card-title">
+                <h3>{t("settings.virtualDisplayGpu")}</h3>
+              </div>
+              <p className="page-subtitle">{t("settings.virtualDisplayGpuDesc")}</p>
+            </div>
+          </div>
+          {vddGpuErr && (
+            <div className="error-box left" role="alert">
+              <IconWarn size={15} />
+              <span>{vddGpuErr}</span>
+            </div>
+          )}
+          <div className="segmented" role="group" aria-label={t("settings.virtualDisplayGpu")}>
+            {(["auto", "integrated", "discrete"] as const).map((pref) => (
+              <button
+                key={pref}
+                className={(gs?.virtualDisplayGpu ?? "auto") === pref ? "active" : ""}
+                disabled={!gs}
+                onClick={() => void setVirtualDisplayGpu(pref)}
+              >
+                {t(`settings.virtualDisplayGpu.${pref}`)}
               </button>
             ))}
           </div>
