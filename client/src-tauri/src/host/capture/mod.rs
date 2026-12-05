@@ -634,7 +634,7 @@ fn capture_loop(shared: Arc<CaptureShared>) {
             }
             Err(e) => {
                 // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置
-                info!(screen = index, "capture interrupted, reopening: {e:#}");
+                tracing::debug!(screen = index, "capture interrupted, reopening: {e:#}");
                 cap = None;
                 // 池里的纹理属于旧的设备，重新打开之后用不上了（会话还拿着的帧不受影响）
                 pool = FramePool::default();

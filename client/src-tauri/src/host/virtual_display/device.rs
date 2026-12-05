@@ -185,6 +185,42 @@ pub(super) fn set_isolated(on: bool) {
     }
 }
 
+/// 读取上一次记录的物理主显示器模式（用于合盖/无屏启动时延续原分辨率与刷新率）
+pub(super) fn load_last_mode() -> Option<Mode> {
+    let key = match RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(RECORD, KEY_READ) {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::debug!("can't open {RECORD} to read last display mode: {e}");
+            return None;
+        }
+    };
+    let width = key.get_value::<u32, _>("LastWidth").ok()?;
+    let height = key.get_value::<u32, _>("LastHeight").ok()?;
+    let hz = key.get_value::<u32, _>("LastHz").ok()?;
+    if width < 640 || height < 480 || !(24..=480).contains(&hz) {
+        tracing::debug!(width, height, hz, "ignoring out-of-range saved display mode");
+        return None;
+    }
+    Some(Mode { width, height, hz })
+}
+
+/// 保存当前物理主显示器模式到注册表（失败仅打 debug，不阻断流程）
+pub(super) fn save_last_mode(mode: Mode) {
+    if mode.width < 640 || mode.height < 480 || !(24..=480).contains(&mode.hz) {
+        return;
+    }
+    let r = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(RECORD, KEY_WRITE)
+        .and_then(|k| {
+            k.set_value("LastWidth", &mode.width)?;
+            k.set_value("LastHeight", &mode.height)?;
+            k.set_value("LastHz", &mode.hz)
+        });
+    if let Err(e) = r {
+        tracing::debug!(?mode, "can't save last display mode: {e}");
+    }
+}
+
 /// 常见的分辨率：想要的那个之外也给 Windows 几个可选的（控制端在显示设置里换分辨率）
 const COMMON: [(u32, u32); 10] = [
     (1920, 1080),
@@ -204,7 +240,10 @@ const COMMON: [(u32, u32); 10] = [
 pub(super) fn settings_xml(mode: Mode) -> String {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     let mut rates = vec![mode.hz.clamp(24, 240)];
-    if rates[0] != 60 {
+    if rates[0] > 120 && !rates.contains(&120) {
+        rates.push(120);
+    }
+    if !rates.contains(&60) {
         rates.push(60);
     }
     list.push((mode.width, mode.height, rates));
@@ -546,12 +585,19 @@ mod tests {
             hz: 144,
         });
         let first = xml.find("<width>").unwrap();
-        assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>144</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
+        assert!(xml[first..].starts_with("<width>2560</width>\n            <height>1440</height>\n            <refresh_rate>144</refresh_rate>\n            <refresh_rate>120</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
         assert_eq!(
             xml.matches("<width>2560</width>\n            <height>1440</height>")
                 .count(),
             1
         );
+        let xml_240 = settings_xml(Mode {
+            width: 2560,
+            height: 1600,
+            hz: 240,
+        });
+        let first_240 = xml_240.find("<width>").unwrap();
+        assert!(xml_240[first_240..].starts_with("<width>2560</width>\n            <height>1600</height>\n            <refresh_rate>240</refresh_rate>\n            <refresh_rate>120</refresh_rate>\n            <refresh_rate>60</refresh_rate>"));
         assert_eq!(xml.matches("<width>").count(), COMMON.len());
         assert!(!xml.contains("g_refresh_rate"));
         assert!(xml.contains("<count>1</count>"));

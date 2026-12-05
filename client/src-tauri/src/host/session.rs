@@ -29,7 +29,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Interval, MissedTickBehavior};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::audio::{self, AudioSubscription};
 use super::capture;
@@ -152,6 +152,13 @@ fn ticker(period: Duration) -> Interval {
     let mut t = tokio::time::interval(period);
     t.set_missed_tick_behavior(MissedTickBehavior::Skip);
     t
+}
+
+fn display_summary(displays: &[DisplayInfo]) -> Vec<String> {
+    displays
+        .iter()
+        .map(|d| format!("{}:{}x{}@({},{})", d.name, d.width, d.height, d.x, d.y))
+        .collect()
 }
 
 /// 等显示器出来（虚拟显示器补上、睡着的显示器亮起来），最多 `wait`：列出的显示器，等不到就是空的
@@ -655,6 +662,13 @@ impl Platform for Desktop {
         })
         .await
         .unwrap_or_default();
+        debug!(
+            session_id = self.session_id,
+            initial_displays = displays.len(),
+            displays = ?display_summary(&displays),
+            can_fill_in = self.screens.can_fill_in(),
+            "desktop session display check"
+        );
         if displays.is_empty() && self.screens.can_fill_in() {
             // 本机的显示器关了电源（或者没接）：先显式唤醒虚拟显示器调度循环再等它补屏，不先告诉控制端"没有显示器"
             self.screens.wake();
@@ -663,6 +677,12 @@ impl Platform for Desktop {
                 "no displays, waiting for the virtual display"
             );
             displays = wait_for_displays(virtual_display::APPEAR_WAIT, !dark).await;
+            debug!(
+                session_id = self.session_id,
+                waited_displays = displays.len(),
+                displays = ?display_summary(&displays),
+                "desktop session finished waiting for displays"
+            );
         } else if displays.is_empty() && cfg!(any(windows, target_os = "macos")) {
             // 睡着的显示器可能列不出来（合盖/锁屏之后常见），上面刚叫醒它：等它亮起来，同样不先说"没有显示器"
             info!(
@@ -670,6 +690,12 @@ impl Platform for Desktop {
                 "no displays, waiting for the display to wake up"
             );
             displays = wait_for_displays(WAKE_WAIT, !dark).await;
+            debug!(
+                session_id = self.session_id,
+                waited_displays = displays.len(),
+                displays = ?display_summary(&displays),
+                "desktop session finished waiting for displays"
+            );
         }
         self.displays = displays;
         let view = resolve_view(&start.view, self.displays.len(), MAX_STREAMS);
@@ -932,7 +958,14 @@ impl Platform for Desktop {
                     if recovered {
                         self.requested_view = next.clone();
                     }
-                    info!(session_id, ?now, view = ?next, recovered, "displays changed");
+                    debug!(
+                        session_id,
+                        old_view = ?self.view,
+                        new_view = ?next,
+                        displays = ?display_summary(&now),
+                        recovered,
+                        "displays changed"
+                    );
                     self.displays = now;
                     if !self.pending_approval && self.permissions.watch {
                         // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）

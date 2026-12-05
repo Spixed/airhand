@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_NO_SUCH_DEVNODE, CR_SUCCESS,
 };
@@ -40,6 +40,12 @@ fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Config> {
         unsafe { GetDisplayConfigBufferSizes(flags, &mut np, &mut nm) }
             .ok()
             .context("GetDisplayConfigBufferSizes")?;
+        if np == 0 {
+            return Ok(Config {
+                paths: Vec::new(),
+                modes: Vec::new(),
+            });
+        }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
         let r = unsafe {
@@ -445,34 +451,64 @@ pub(super) fn virtual_name() -> Option<String> {
 /// 返回有没有虚拟显示器在桌面上（没有就是还不用改）
 pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
     let Some((name, w, h)) = virtual_source() else {
+        tracing::debug!(?mode, "apply_mode skipped: virtual display not active yet");
         return Ok(false);
     };
     if (w, h) == (mode.width, mode.height) {
         return Ok(true);
     }
-    let mut dm = DEVMODEW {
-        dmSize: size_of::<DEVMODEW>() as u16,
-        dmPelsWidth: mode.width,
-        dmPelsHeight: mode.height,
-        dmDisplayFrequency: mode.hz,
-        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY,
-        ..Default::default()
-    };
-    let name = HSTRING::from(name);
-    let mut r = unsafe { ChangeDisplaySettingsExW(&name, Some(&dm), None, CDS_TYPE(0), None) };
-    if r != DISP_CHANGE_SUCCESSFUL {
-        // 驱动没有这个刷新率：只改大小
-        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-        r = unsafe { ChangeDisplaySettingsExW(&name, Some(&dm), None, CDS_TYPE(0), None) };
+    let mut attempts: Vec<Option<u32>> = vec![Some(mode.hz)];
+    if mode.hz > 120 {
+        attempts.push(Some(120));
     }
-    ensure!(
-        r == DISP_CHANGE_SUCCESSFUL,
-        "can't set the virtual display to {}x{} ({})",
+    if mode.hz != 60 {
+        attempts.push(Some(60));
+    }
+    attempts.push(None);
+
+    let wide_name = HSTRING::from(name.as_str());
+    let mut last_code = DISP_CHANGE_SUCCESSFUL;
+    for hz_opt in attempts {
+        let mut dm = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            dmPelsWidth: mode.width,
+            dmPelsHeight: mode.height,
+            dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
+            ..Default::default()
+        };
+        if let Some(hz) = hz_opt {
+            dm.dmDisplayFrequency = hz;
+            dm.dmFields |= DM_DISPLAYFREQUENCY;
+        }
+        let r = unsafe { ChangeDisplaySettingsExW(&wide_name, Some(&dm), None, CDS_TYPE(0), None) };
+        tracing::debug!(
+            %name,
+            current_w = w,
+            current_h = h,
+            ?mode,
+            attempt_hz = ?hz_opt,
+            code = r.0,
+            "ChangeDisplaySettingsExW attempt"
+        );
+        if r == DISP_CHANGE_SUCCESSFUL {
+            tracing::info!(
+                %name,
+                width = mode.width,
+                height = mode.height,
+                hz = ?hz_opt,
+                "virtual display mode applied"
+            );
+            return Ok(true);
+        }
+        last_code = r;
+    }
+    bail!(
+        "can't set the virtual display {} to {}x{} (code {})",
+        name,
         mode.width,
         mode.height,
-        r.0
-    );
-    Ok(true)
+        last_code.0
+    )
 }
 
 #[cfg(test)]

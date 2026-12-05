@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, HANDLE, NO_ERROR, WAIT_OBJECT_0,
 };
@@ -136,6 +136,7 @@ unsafe extern "system" fn handler(
             NO_ERROR.0
         }
         SERVICE_CONTROL_SESSIONCHANGE => {
+            debug!("received SERVICE_CONTROL_SESSIONCHANGE");
             unsafe {
                 let _ = SetEvent(g.session.0);
             }
@@ -192,6 +193,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
                     let sas_event = sas_event;
                     let stop_h = HANDLE(stop_raw as *mut core::ffi::c_void);
                     let handles = [stop_h, sas_event.0];
+                    debug!("SAS listener thread started");
                     loop {
                         let r = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
                         if r == WAIT_OBJECT_0 {
@@ -207,6 +209,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
                             break;
                         }
                     }
+                    debug!("SAS listener thread exiting");
                 })
                 .ok()
         }

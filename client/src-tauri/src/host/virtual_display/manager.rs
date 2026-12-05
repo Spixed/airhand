@@ -6,11 +6,11 @@
 
 use std::time::{Duration, Instant};
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
-use super::{HUB, Mode, device, fail, topology};
+use super::{HUB, device, fail, topology};
 use crate::host::desktop;
 
 /// 有事的时候多久看一次（启用之后等它出来、改完设置之后看结果）
@@ -25,6 +25,14 @@ const APPEAR: Duration = Duration::from_secs(15);
 const LOOK_TRIES: u32 = 10;
 /// 连着这么多轮都要"只留虚拟显示器"（改不成，或者改完了又被放回去），防窥就算失败
 const MAX_FAILURES: u32 = 4;
+
+/// 计算一次虚拟显示器 `apply_mode` 失败后的重试状态：最多重试 3 次，达到上限才标记放弃。
+const MAX_MODE_RETRIES: u32 = 3;
+
+fn next_mode_retry(retries: u32) -> (u32, bool) {
+    let next = retries.saturating_add(1);
+    (next, next >= MAX_MODE_RETRIES)
+}
 
 pub(super) fn spawn() {
     if let Err(e) = std::thread::Builder::new()
@@ -42,19 +50,24 @@ fn bump() {
 }
 
 fn run() {
-    info!("virtual display manager started");
+    // 最近看到的本机主显示器的分辨率：启动时加载上次持久化模式（合盖启动时保留原分辨率）
+    let mut mode = device::load_last_mode().unwrap_or_default();
+    info!(?mode, "virtual display manager started");
     let mut plan = Plan::new(device::was_isolated());
     let mut blocker: Option<Blocker> = None;
     let mut enabled_at: Option<Instant> = None;
     let mut failures = 0u32;
     // 连着几次查不到显示设置了
     let mut look_failures = 0u32;
-    // 最近看到的本机主显示器的分辨率：虚拟显示器用一样的
-    let mut mode = Mode::default();
-    // 这次启用之后已经把虚拟显示器换成了 `mode`
+    // 这次启用之后已经把虚拟显示器换成了 `mode`（及失败重试计数）
     let mut mode_set = false;
+    let mut mode_retries = 0u32;
     let mut was_active = false;
+    let mut woken = false;
+    let mut last_snapshot: Option<(Wants, super::plan::Facts, Step)> = None;
+    let mut last_dxgi_count: Option<usize> = None;
     loop {
+        let round_woken = std::mem::take(&mut woken);
         let now = Instant::now();
         let (wants, stopping) = {
             let w = HUB.wants.lock().unwrap();
@@ -77,8 +90,27 @@ fn run() {
             blocker = None;
         }
         desktop::follow();
-        let facts = device::enabled().and_then(topology::facts);
-        let mut facts = match facts {
+        let facts_res: anyhow::Result<super::plan::Facts> = match device::enabled() {
+            Ok(enabled) => match topology::facts(enabled) {
+                Ok(f) => Ok(f),
+                Err(e) => {
+                    let dxgi_empty = (wants.sessions || wants.privacy)
+                        && !enabled
+                        && crate::host::capture::displays().is_empty();
+                    if let Some(f) = fallback_headless_facts(wants, enabled, dxgi_empty) {
+                        info!(
+                            error = %e,
+                            "QueryDisplayConfig failed while headless (DXGI empty); falling back to empty facts to enable virtual display"
+                        );
+                        Ok(f)
+                    } else {
+                        Err(e)
+                    }
+                }
+            },
+            Err(e) => Err(e),
+        };
+        let mut facts = match facts_res {
             Ok(f) => {
                 look_failures = 0;
                 f
@@ -97,6 +129,9 @@ fn run() {
                 let delay = error_backoff_period(look_failures);
                 if wait(delay) {
                     look_failures = 0;
+                    woken = true;
+                } else {
+                    woken = round_woken;
                 }
                 continue;
             }
@@ -104,22 +139,51 @@ fn run() {
         if !facts.enabled {
             enabled_at = None;
             mode_set = false;
+            mode_retries = 0;
         }
-        if wants.sessions && !facts.enabled && facts.physical_active {
-            let dxgi_empty = crate::host::capture::displays().is_empty();
-            if reconcile_physical_active(wants, &mut facts, dxgi_empty) {
+        let dxgi_count = if wants.sessions && !facts.enabled && facts.physical_active {
+            let count = crate::host::capture::displays().len();
+            if reconcile_physical_active(wants, &mut facts, count == 0) {
                 info!(
+                    dxgi_count = count,
                     "QueryDisplayConfig reported physical_active but DXGI has no captureable displays; forcing virtual display fill-in"
                 );
             }
-        }
+            Some(count)
+        } else {
+            None
+        };
         if facts.physical_active
             && !plan.isolated
             && let Some(m) = topology::primary_mode()
+            && m != mode
         {
             mode = m;
+            device::save_last_mode(m);
         }
         let step = plan.step(wants, &facts, now);
+        let changed = last_snapshot.as_ref() != Some(&(wants, facts.clone(), step))
+            || last_dxgi_count != dxgi_count;
+        if round_woken || changed {
+            if let Some(dxgi_count) = dxgi_count {
+                debug!(
+                    dxgi_count,
+                    dxgi_empty = dxgi_count == 0,
+                    woken = round_woken,
+                    "virtual_display dxgi display check"
+                );
+            }
+            debug!(
+                ?wants,
+                ?facts,
+                ?step,
+                woken = round_woken,
+                look_failures,
+                "virtual_display tick"
+            );
+            last_snapshot = Some((wants, facts.clone(), step));
+            last_dxgi_count = dxgi_count;
+        }
         let mut busy = true;
         match step {
             Step::Idle => {
@@ -127,11 +191,29 @@ fn run() {
                 failures = 0;
                 if facts.virtual_active && !mode_set {
                     match topology::apply_mode(mode) {
-                        Ok(true) => mode_set = true,
+                        Ok(true) => {
+                            mode_set = true;
+                            mode_retries = 0;
+                        }
                         Ok(false) => {}
                         Err(e) => {
-                            info!("{e:#}");
-                            mode_set = true;
+                            let (next, give_up) = next_mode_retry(mode_retries);
+                            mode_retries = next;
+                            if give_up {
+                                warn!(
+                                    ?mode,
+                                    retries = mode_retries,
+                                    "giving up applying virtual display mode: {e:#}"
+                                );
+                                mode_set = true;
+                            } else {
+                                debug!(
+                                    ?mode,
+                                    retry = mode_retries,
+                                    max = MAX_MODE_RETRIES,
+                                    "virtual display apply_mode failed, will retry: {e:#}"
+                                );
+                            }
                         }
                     }
                 }
@@ -154,6 +236,7 @@ fn run() {
                     Ok(()) => {
                         enabled_at = Some(now);
                         mode_set = false;
+                        mode_retries = 0;
                         bump();
                     }
                     Err(e) => {
@@ -170,6 +253,7 @@ fn run() {
                     Ok(()) => {
                         enabled_at = None;
                         mode_set = false;
+                        mode_retries = 0;
                         bump();
                     }
                     Err(e) => {
@@ -250,6 +334,7 @@ fn run() {
         let period = loop_period(busy, wants, facts.enabled);
         if wait(period) {
             look_failures = 0;
+            woken = true;
         }
     }
     drop(blocker);
@@ -260,6 +345,19 @@ fn run() {
     super::publish(&w);
     HUB.wake.notify_all();
     info!("virtual display manager stopped");
+}
+
+/// 当设备已停用且有会话/防窥需求，但 `topology::facts` 因系统无活动显示器报错时，
+/// 只要 DXGI（`capture::displays()`）也确实为空，就回退为空 `Facts` 让状态机立刻执行 `Step::Enable`。
+fn fallback_headless_facts(
+    wants: Wants,
+    enabled: bool,
+    dxgi_empty: bool,
+) -> Option<super::plan::Facts> {
+    ((wants.sessions || wants.privacy) && !enabled && dxgi_empty).then(|| super::plan::Facts {
+        enabled: false,
+        ..Default::default()
+    })
 }
 
 /// 对齐 `QueryDisplayConfig` 与 DXGI 实际可采集显示器口径：
@@ -406,5 +504,45 @@ mod tests {
         };
         assert!(!reconcile_physical_active(Wants::default(), &mut nobody_facts, true));
         assert!(nobody_facts.physical_active);
+    }
+
+    #[test]
+    fn headless_facts_fallback_enables_virtual_display() {
+        let t0 = Instant::now();
+        let session_wants = Wants {
+            privacy: false,
+            sessions: true,
+        };
+        let privacy_wants = Wants {
+            privacy: true,
+            sessions: true,
+        };
+
+        let fallback = fallback_headless_facts(session_wants, false, true)
+            .expect("should return empty facts when session active, disabled, and DXGI empty");
+        assert!(!fallback.enabled);
+        assert!(!fallback.physical_active);
+        assert_eq!(
+            Plan::default().step(session_wants, &fallback, t0),
+            Step::Enable
+        );
+
+        let privacy_fallback = fallback_headless_facts(privacy_wants, false, true)
+            .expect("should also allow privacy mode to enable virtual display");
+        assert_eq!(
+            Plan::default().step(privacy_wants, &privacy_fallback, t0),
+            Step::Enable
+        );
+
+        assert_eq!(fallback_headless_facts(session_wants, true, true), None);
+        assert_eq!(fallback_headless_facts(session_wants, false, false), None);
+        assert_eq!(fallback_headless_facts(Wants::default(), false, true), None);
+    }
+
+    #[test]
+    fn mode_retry_gives_up_after_three_failures() {
+        assert_eq!(next_mode_retry(0), (1, false));
+        assert_eq!(next_mode_retry(1), (2, false));
+        assert_eq!(next_mode_retry(2), (3, true));
     }
 }

@@ -251,6 +251,13 @@ pub fn join(session_id: u64) -> Lease {
         mac::spawn();
     }
     publish(&w);
+    tracing::debug!(
+        session_id,
+        usable,
+        running = w.running,
+        sessions = w.sessions.len(),
+        "virtual_display::join"
+    );
     w.poke();
     Lease { session_id }
 }
@@ -300,6 +307,7 @@ impl Lease {
 
     /// 主动唤醒虚拟显示器调度循环（用于无屏等待前的补屏同步，不改变防窥开关状态）
     pub fn wake(&self) {
+        tracing::debug!(session_id = self.session_id, "virtual_display::wake");
         HUB.wants.lock().unwrap().poke();
     }
 }
@@ -317,6 +325,11 @@ impl Drop for Lease {
             w.idle_since = Some(now);
         }
         publish(&w);
+        tracing::debug!(
+            session_id = self.session_id,
+            remaining = w.sessions.len(),
+            "virtual_display::leave"
+        );
         w.poke();
     }
 }

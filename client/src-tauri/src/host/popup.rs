@@ -19,7 +19,7 @@ use crate::status::StatusHub;
 pub const HOST_POPUP_LABEL: &str = "host-popup";
 pub const POPUP_TITLE: &str = "Airhand Security Control";
 
-const POPUP_WIDTH: i32 = 356;
+const POPUP_WIDTH: i32 = 344;
 const POPUP_MARGIN: i32 = 16;
 
 static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -233,6 +233,7 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     .position(lx, ly)
     .decorations(false)
     .transparent(true)
+    .shadow(false)
     .always_on_top(true)
     .minimizable(false)
     .maximizable(false)

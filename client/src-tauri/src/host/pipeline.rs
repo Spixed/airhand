@@ -480,6 +480,17 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             .as_ref()
             .is_some_and(|e| e.compatible(&frame, &settings))
         {
+            if enc.is_some() {
+                debug!(
+                    stream,
+                    src_w = frame.width,
+                    src_h = frame.height,
+                    codec = ?settings.codec,
+                    fps = settings.fps,
+                    max_short = settings.max_short,
+                    "recreating encoder after frame or settings change"
+                );
+            }
             drop_encoder(&mut enc);
             match Encoder::new(
                 &frame,

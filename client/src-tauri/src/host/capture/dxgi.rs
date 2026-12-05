@@ -314,7 +314,7 @@ pub(crate) fn create_device(
         };
     if let Ok(dxgi_device) = device.cast::<IDXGIDevice>() {
         match unsafe { dxgi_device.SetGPUThreadPriority(7) } {
-            Ok(()) => tracing::info!("D3D11 GPU thread priority raised to 7"),
+            Ok(()) => tracing::debug!("D3D11 GPU thread priority raised to 7"),
             Err(e) => tracing::debug!("SetGPUThreadPriority(7) skipped: {e:#}"),
         }
     }
@@ -478,12 +478,12 @@ impl DxgiCapturer {
             match D3dSource::new(device.clone(), ctx.clone()) {
                 Ok(s) => Some(Arc::new(s)),
                 Err(e) => {
-                    tracing::info!("frames will be read back from the GPU: {e:#}");
+                    tracing::debug!("frames will be read back from the GPU: {e:#}");
                     None
                 }
             }
         } else {
-            tracing::info!("no D3D11 video support, frames will be read back from the GPU");
+            tracing::debug!("no D3D11 video support, frames will be read back from the GPU");
             None
         };
         unsafe {
@@ -512,8 +512,15 @@ impl DxgiCapturer {
             }
             let rotation = Rotation::from_dxgi(desc.Rotation);
             if rotation != Rotation::None {
-                tracing::info!(index, ?rotation, "the display is rotated");
+                tracing::debug!(index, ?rotation, "the display is rotated");
             }
+            tracing::debug!(
+                index,
+                desktop = ?o.desc.DesktopCoordinates,
+                ?rotation,
+                gpu = gpu.is_some(),
+                "DXGI capturer opened"
+            );
             Ok(Self {
                 device,
                 ctx,

@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 use airhand_proto::session::{Codec, EncoderInfo, Notice, QualitySettings};
 use anyhow::{Context, Result, anyhow, bail};
 use fast_image_resize as fir;
-use tracing::info;
+use tracing::{debug, info};
 #[cfg(any(windows, target_os = "macos"))]
 use tracing::warn;
 
@@ -333,6 +333,16 @@ impl Encoder {
         let inner = match inner {
             Some(e) => e,
             None => {
+                if allow_hw {
+                    debug!(
+                        preferred = ?s.codec,
+                        w,
+                        h,
+                        fps = s.fps,
+                        kbps,
+                        "falling back to software OpenH264 encoder"
+                    );
+                }
                 Box::new(software::OpenH264Encoder::new(w, h, s.fps, kbps).context("OpenH264")?)
             }
         };

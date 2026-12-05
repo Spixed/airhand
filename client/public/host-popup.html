@@ -7,10 +7,11 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #ffffff;
-      --surface: #f9fafb;
+      --bg: rgba(255, 255, 255, 0.84);
+      --bg-hover: rgba(255, 255, 255, 0.96);
+      --surface: rgba(249, 250, 251, 0.9);
       --surface-hover: #eef2f6;
-      --border: #e5e7eb;
+      --border: rgba(229, 231, 235, 0.9);
       --border-strong: #d1d5db;
       --text: #111827;
       --muted: #6b7280;
@@ -24,14 +25,14 @@
       --danger-soft: #fef2f2;
       --danger-border: #fca5a5;
       --ok: #16a34a;
-      --shadow: 0 6px 18px rgba(17, 24, 39, 0.14);
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #1e2228;
-        --surface: #262b33;
+        --bg: rgba(30, 34, 40, 0.78);
+        --bg-hover: rgba(30, 34, 40, 0.94);
+        --surface: rgba(38, 43, 51, 0.88);
         --surface-hover: #303640;
-        --border: #2d333b;
+        --border: rgba(45, 51, 59, 0.9);
         --border-strong: #3b434e;
         --text: #f3f4f6;
         --muted: #9ca3af;
@@ -45,7 +46,6 @@
         --danger-soft: rgba(220, 38, 38, 0.18);
         --danger-border: rgba(220, 38, 38, 0.55);
         --ok: #16a34a;
-        --shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
       }
     }
     * { box-sizing: border-box; user-select: none; }
@@ -58,20 +58,28 @@
       overflow: hidden;
     }
     .card {
-      width: 344px;
+      width: 100%;
       margin: 0;
       background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 10px 12px;
-      box-shadow: var(--shadow);
+      box-shadow: none;
+      transition: background 0.14s ease;
+    }
+    .card:hover {
+      background: var(--bg-hover);
     }
     .card.collapsed {
       width: max-content;
       min-width: 196px;
       padding: 6px 10px;
       border-radius: 999px;
+      background: var(--bg);
       box-shadow: none;
+    }
+    .card.collapsed:hover {
+      background: var(--bg-hover);
     }
     .header {
       display: flex;
