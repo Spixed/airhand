@@ -28,10 +28,27 @@ const MAX_FAILURES: u32 = 4;
 
 /// 计算一次虚拟显示器 `apply_mode` 失败后的重试状态：最多重试 3 次，达到上限才标记放弃。
 const MAX_MODE_RETRIES: u32 = 3;
+/// 启用虚拟显示器后的稳定观察窗：此期间即便已切换成功也继续复核，防止 Windows 延迟套用历史显示配置弹回 1080p@60。
+const MODE_SETTLE: Duration = Duration::from_secs(5);
 
 fn next_mode_retry(retries: u32) -> (u32, bool) {
     let next = retries.saturating_add(1);
     (next, next >= MAX_MODE_RETRIES)
+}
+
+fn should_apply_mode(
+    mode_set: bool,
+    mode_retries: u32,
+    enabled_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if mode_retries >= MAX_MODE_RETRIES {
+        return false;
+    }
+    if !mode_set {
+        return true;
+    }
+    enabled_at.is_some_and(|t| now.saturating_duration_since(t) < MODE_SETTLE)
 }
 
 pub(super) fn spawn() {
@@ -189,7 +206,7 @@ fn run() {
             Step::Idle => {
                 busy = false;
                 failures = 0;
-                if facts.virtual_active && !mode_set {
+                if facts.virtual_active && should_apply_mode(mode_set, mode_retries, enabled_at, now) {
                     match topology::apply_mode(mode) {
                         Ok(true) => {
                             mode_set = true;
@@ -544,5 +561,45 @@ mod tests {
         assert_eq!(next_mode_retry(0), (1, false));
         assert_eq!(next_mode_retry(1), (2, false));
         assert_eq!(next_mode_retry(2), (3, true));
+    }
+
+    #[test]
+    fn mode_settle_rechecks_within_window_and_stops_after_limit() {
+        let t0 = Instant::now();
+        // 未设置前必须尝试
+        assert!(should_apply_mode(false, 0, Some(t0), t0));
+        assert!(should_apply_mode(false, 0, None, t0));
+
+        // 已设置但在 5 秒稳定观察窗内：仍复核，防止 Windows 延迟弹回 1080p@60
+        assert!(should_apply_mode(
+            true,
+            0,
+            Some(t0),
+            t0 + Duration::from_secs(2)
+        ));
+        assert!(should_apply_mode(
+            true,
+            0,
+            Some(t0),
+            t0 + Duration::from_millis(4999)
+        ));
+
+        // 超过 5 秒观察窗且已设置：不再重复调用
+        assert!(!should_apply_mode(true, 0, Some(t0), t0 + MODE_SETTLE));
+        assert!(!should_apply_mode(true, 0, None, t0));
+
+        // 达到最大失败次数后停止重试（即便在观察窗内且 !mode_set）
+        assert!(!should_apply_mode(
+            false,
+            MAX_MODE_RETRIES,
+            Some(t0),
+            t0 + Duration::from_secs(1)
+        ));
+        assert!(!should_apply_mode(
+            true,
+            MAX_MODE_RETRIES,
+            Some(t0),
+            t0 + Duration::from_secs(1)
+        ));
     }
 }

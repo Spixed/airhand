@@ -21,7 +21,7 @@ use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LUID, POINTL};
 use windows::Win32::Graphics::Gdi::{
     CDS_TYPE, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
     DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID, DM_DISPLAYFREQUENCY,
-    DM_PELSHEIGHT, DM_PELSWIDTH,
+    DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
 };
 use windows::core::HSTRING;
 
@@ -446,15 +446,43 @@ pub(super) fn virtual_name() -> Option<String> {
     virtual_source().map(|(name, ..)| name.trim_start_matches(r"\\.\").to_string())
 }
 
-/// 桌面上的虚拟显示器换成 `mode`（大小不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
-/// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率。
+fn mode_satisfied(cur_w: u32, cur_h: u32, cur_hz: u32, target: Mode) -> bool {
+    if (cur_w, cur_h) != (target.width, target.height) {
+        return false;
+    }
+    if target.hz > 60 {
+        cur_hz >= 120 || cur_hz == target.hz
+    } else {
+        true
+    }
+}
+
+/// 桌面上的虚拟显示器换成 `mode`（分辨率或高刷新率不达标时切换）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
+/// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率/60Hz。
 /// 返回有没有虚拟显示器在桌面上（没有就是还不用改）
 pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
     let Some((name, w, h)) = virtual_source() else {
         tracing::debug!(?mode, "apply_mode skipped: virtual display not active yet");
         return Ok(false);
     };
-    if (w, h) == (mode.width, mode.height) {
+    let wide_name = HSTRING::from(name.as_str());
+    let mut current_dm = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let (cur_w, cur_h, cur_hz) =
+        if unsafe { EnumDisplaySettingsW(&wide_name, ENUM_CURRENT_SETTINGS, &mut current_dm) }
+            .as_bool()
+        {
+            (
+                current_dm.dmPelsWidth,
+                current_dm.dmPelsHeight,
+                current_dm.dmDisplayFrequency,
+            )
+        } else {
+            (w, h, 0)
+        };
+    if mode_satisfied(cur_w, cur_h, cur_hz, mode) {
         return Ok(true);
     }
     let mut attempts: Vec<Option<u32>> = vec![Some(mode.hz)];
@@ -466,7 +494,6 @@ pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
     }
     attempts.push(None);
 
-    let wide_name = HSTRING::from(name.as_str());
     let mut last_code = DISP_CHANGE_SUCCESSFUL;
     for hz_opt in attempts {
         let mut dm = DEVMODEW {
@@ -483,9 +510,10 @@ pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
         let r = unsafe { ChangeDisplaySettingsExW(&wide_name, Some(&dm), None, CDS_TYPE(0), None) };
         tracing::debug!(
             %name,
-            current_w = w,
-            current_h = h,
-            ?mode,
+            cur_w,
+            cur_h,
+            cur_hz,
+            target = ?mode,
             attempt_hz = ?hz_opt,
             code = r.0,
             "ChangeDisplaySettingsExW attempt"
@@ -558,5 +586,29 @@ mod tests {
         assert_eq!(super::monitor_instance(""), None);
         assert_eq!(super::monitor_instance(r"DISPLAY\XMI27B3\1"), None);
         assert_eq!(super::monitor_instance(r"\\?\#{guid}"), None);
+    }
+
+    #[test]
+    fn mode_satisfied_requires_resolution_and_high_refresh() {
+        let target = Mode {
+            width: 2560,
+            height: 1600,
+            hz: 240,
+        };
+        assert!(!mode_satisfied(1920, 1080, 60, target));
+        assert!(!mode_satisfied(2560, 1600, 60, target));
+        assert!(mode_satisfied(2560, 1600, 120, target));
+        assert!(mode_satisfied(2560, 1600, 240, target));
+        assert!(mode_satisfied(
+            2560,
+            1600,
+            75,
+            Mode {
+                width: 2560,
+                height: 1600,
+                hz: 75,
+            }
+        ));
+        assert!(mode_satisfied(1920, 1080, 60, Mode::default()));
     }
 }
