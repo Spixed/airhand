@@ -4,11 +4,14 @@
 //! 并不是所有浏览器都会在 WebSocket 握手时带上 Basic 凭据，Cookie 则一定会带。
 //! Cookie 的值由密码推导而来，所以服务重启后不用重新登录；改密码后旧的 Cookie 立即失效。
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE, WWW_AUTHENTICATE};
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::header::{
+    AUTHORIZATION, COOKIE, HOST, LOCATION, SET_COOKIE, WWW_AUTHENTICATE,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -69,20 +72,30 @@ impl Auth {
     }
 }
 
-/// 中间件：没有设置密码时直接放行
+/// 中间件：没有设置密码时直接放行；配置了密码时拒绝非回环的明文 HTTP 认证请求
 pub async fn check(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let Some(auth) = &app.auth else {
         return next.run(req).await;
     };
+    let conn_tls = req.extensions().get::<Conn>().is_some_and(|c| c.tls);
+    let is_tls = conn_tls || app.behind_proxy;
+    let is_loopback = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(addr)| addr.ip().is_loopback());
+
+    if !is_tls && !is_loopback {
+        return https_required(&req);
+    }
+
     if auth.cookie_ok(req.headers()) {
         return next.run(req).await;
     }
     match auth.basic(req.headers()) {
         Some(true) => {
-            let secure = req.extensions().get::<Conn>().is_some_and(|c| c.tls);
             let mut res = next.run(req).await;
             res.headers_mut()
-                .append(SET_COOKIE, auth.set_cookie(secure));
+                .append(SET_COOKIE, auth.set_cookie(is_tls));
             res
         }
         Some(false) => {
@@ -92,6 +105,33 @@ pub async fn check(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
         }
         None => unauthorized(),
     }
+}
+
+fn https_required(req: &Request) -> Response {
+    if let Some(host) = req
+        .headers()
+        .get(HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|h| {
+            !h.is_empty()
+                && !h
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace() || c == '/' || c == '\\' || c == '@')
+        })
+    {
+        let path_and_query = req
+            .uri()
+            .path_and_query()
+            .map_or("/", |pq| pq.as_str());
+        let location = format!("https://{host}{path_and_query}");
+        if location.parse::<axum::http::Uri>().is_ok()
+            && let Ok(val) = HeaderValue::from_str(&location)
+        {
+            return (StatusCode::PERMANENT_REDIRECT, [(LOCATION, val)]).into_response();
+        }
+    }
+    (StatusCode::UPGRADE_REQUIRED, "Airhand: HTTPS is required").into_response()
 }
 
 fn unauthorized() -> Response {
@@ -154,5 +194,147 @@ mod tests {
         assert!(!auth.cookie_ok(&HeaderMap::new()));
         // 换了密码，旧 Cookie 失效
         assert!(!Auth::new("other".into()).cookie_ok(&headers(&[(COOKIE, pair)])));
+    }
+
+    fn test_app(behind_proxy: bool) -> Arc<App> {
+        let link = airhand_link::LinkConfig::new(
+            "127.0.0.1:4433",
+            "",
+            "Airhand Test".to_string(),
+            "test".to_string(),
+        )
+        .unwrap();
+        Arc::new(App {
+            link: Arc::new(link),
+            auth: Some(Auth::new("s3cret".into())),
+            behind_proxy,
+            identity: airhand_link::secure::Identity::generate(),
+        })
+    }
+
+    fn test_router(app: Arc<App>, hit: Arc<std::sync::atomic::AtomicBool>) -> axum::Router {
+        axum::Router::new()
+            .route(
+                "/ws",
+                axum::routing::get(move || {
+                    let hit = hit.clone();
+                    async move {
+                        hit.store(true, std::sync::atomic::Ordering::SeqCst);
+                        "ok"
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(app, check))
+    }
+
+    fn basic_header(user_pass: &str) -> String {
+        let enc = base64::engine::general_purpose::STANDARD.encode(user_pass);
+        format!("Basic {enc}")
+    }
+
+    #[tokio::test]
+    async fn non_loopback_plaintext_redirects_without_auth_or_cookie() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tower::ServiceExt;
+
+        let hit = Arc::new(AtomicBool::new(false));
+        let router = test_router(test_app(false), hit.clone());
+        let mut req = Request::builder()
+            .uri("/ws?token=1")
+            .header(HOST, "console.example.com:8080")
+            .header(AUTHORIZATION, basic_header("user:s3cret"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo("203.0.113.10:12345".parse::<SocketAddr>().unwrap()));
+        req.extensions_mut().insert(Conn { tls: false });
+
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(
+            res.headers().get(LOCATION).unwrap(),
+            "https://console.example.com:8080/ws?token=1"
+        );
+        assert!(res.headers().get(SET_COOKIE).is_none());
+        assert!(res.headers().get(WWW_AUTHENTICATE).is_none());
+        assert!(!hit.load(Ordering::SeqCst));
+
+        // 缺少 Host 头时返回 426 Upgrade Required，同样不认证、不下发 Cookie
+        let mut req_no_host = Request::builder()
+            .uri("/ws")
+            .header(AUTHORIZATION, basic_header("user:s3cret"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req_no_host
+            .extensions_mut()
+            .insert(ConnectInfo("203.0.113.10:12345".parse::<SocketAddr>().unwrap()));
+        req_no_host.extensions_mut().insert(Conn { tls: false });
+
+        let res_no_host = router.oneshot(req_no_host).await.unwrap();
+        assert_eq!(res_no_host.status(), StatusCode::UPGRADE_REQUIRED);
+        assert!(res_no_host.headers().get(SET_COOKIE).is_none());
+        assert!(!hit.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn tls_and_behind_proxy_issue_secure_cookie() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tower::ServiceExt;
+
+        for (tls, behind_proxy) in [(true, false), (false, true)] {
+            let hit = Arc::new(AtomicBool::new(false));
+            let router = test_router(test_app(behind_proxy), hit.clone());
+            let mut req = Request::builder()
+                .uri("/ws")
+                .header(AUTHORIZATION, basic_header("user:s3cret"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            req.extensions_mut()
+                .insert(ConnectInfo("203.0.113.10:12345".parse::<SocketAddr>().unwrap()));
+            req.extensions_mut().insert(Conn { tls });
+
+            let res = router.oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            assert!(hit.load(Ordering::SeqCst));
+            let set_cookie = res.headers().get(SET_COOKIE).unwrap().to_str().unwrap();
+            assert!(set_cookie.contains("; Secure"), "{set_cookie}");
+        }
+    }
+
+    #[tokio::test]
+    async fn loopback_http_allows_debugging_without_secure_cookie() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tower::ServiceExt;
+
+        let hit = Arc::new(AtomicBool::new(false));
+        let router = test_router(test_app(false), hit.clone());
+        let mut req = Request::builder()
+            .uri("/ws")
+            .header(AUTHORIZATION, basic_header("user:s3cret"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo("127.0.0.1:54321".parse::<SocketAddr>().unwrap()));
+        req.extensions_mut().insert(Conn { tls: false });
+
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(hit.load(Ordering::SeqCst));
+        let set_cookie = res.headers().get(SET_COOKIE).unwrap().to_str().unwrap();
+        assert!(!set_cookie.contains("; Secure"), "{set_cookie}");
+
+        // 回环带上该 Cookie 后可直接访问
+        let cookie_pair = set_cookie.split(';').next().unwrap();
+        let mut req2 = Request::builder()
+            .uri("/ws")
+            .header(COOKIE, cookie_pair)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req2.extensions_mut()
+            .insert(ConnectInfo("127.0.0.1:54321".parse::<SocketAddr>().unwrap()));
+        req2.extensions_mut().insert(Conn { tls: false });
+
+        let res2 = router.oneshot(req2).await.unwrap();
+        assert_eq!(res2.status(), StatusCode::OK);
     }
 }

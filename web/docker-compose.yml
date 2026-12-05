@@ -18,7 +18,9 @@ services:
     container_name: airhand-web
     restart: unless-stopped
     ports:
-      - "${AIRHAND_WEB_PORT:-8080}:8080" # HTTP 和 HTTPS 共用这一个端口（TCP）
+      # 默认仅绑定宿主机回环地址（127.0.0.1:8080:8080），防止未配置密码时暴露到局域网或公网；
+      # 如需对其它设备开放，请设置 AIRHAND_WEB_BIND=0.0.0.0 并务必配置 AIRHAND_WEB_PASSWORD
+      - "${AIRHAND_WEB_BIND:-127.0.0.1}:${AIRHAND_WEB_PORT:-8080}:8080" # HTTP 和 HTTPS 共用这一个端口（TCP）
     volumes:
       # 网页的自签名 HTTPS 证书（保持不变，浏览器就不会每次都提示）、第一次连上中转服务器时记下的证书指纹、
       # 网页控制台的端到端加密身份（controller-key.txt：配对过的电脑靠它认出这个网页控制台，删掉了就要重新配对）
@@ -31,8 +33,13 @@ services:
       AIRHAND_SERVER_FP: ${AIRHAND_SERVER_FP:-}
       # 被控端托盘里"谁在控制"显示的名称
       AIRHAND_NAME: ${AIRHAND_NAME:-Airhand Web}
-      # 访问密码（浏览器弹出登录框，用户名随意）。留空则任何能访问这个端口的人都能使用控制台
+      # 访问密码（浏览器弹出登录框，用户名随意）。默认监听 0.0.0.0 时必须配置密码，否则拒绝启动；
+      # 若确定仅在受信任网络匿名使用，需显式设置 AIRHAND_WEB_ALLOW_ANONYMOUS=1（不推荐）
       AIRHAND_WEB_PASSWORD: ${AIRHAND_WEB_PASSWORD:-}
+      # 是否允许在非回环地址无密码启动（仅 1 / true 生效，默认关闭）
+      AIRHAND_WEB_ALLOW_ANONYMOUS: ${AIRHAND_WEB_ALLOW_ANONYMOUS:-}
+      # 是否位于终止 TLS 的反向代理之后（1 / true 时信任代理并在 Set-Cookie 中附带 Secure）
+      AIRHAND_WEB_BEHIND_PROXY: ${AIRHAND_WEB_BEHIND_PROXY:-}
       # 自动生成 HTTPS 证书时写入的域名 / IP（逗号分隔）
       AIRHAND_WEB_CERT_NAMES: ${AIRHAND_WEB_CERT_NAMES:-localhost}
       RUST_LOG: info

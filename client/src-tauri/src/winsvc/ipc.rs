@@ -7,13 +7,16 @@
 //! * 被控端 → 托盘：[`AgentStatus`]，连上时发一次，之后有变化就发；
 //! * 托盘 → 被控端：[`ToAgent`]。
 
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
@@ -31,10 +34,13 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_SHARE_NONE, FILE_WRITE_DATA,
     OPEN_EXISTING,
 };
-use windows::Win32::System::Pipes::GetNamedPipeClientSessionId;
+use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeClientSessionId};
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
-use windows::Win32::System::Threading::GetCurrentProcessId;
-use windows::core::HSTRING;
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
+use windows::core::{HSTRING, PWSTR};
 
 use crate::host::HostCmd;
 use crate::host::gate::DesktopGate;
@@ -44,6 +50,8 @@ use crate::status::{HostStatus, ServiceStatus, StatusHub};
 /// 但没有 `FILE_CREATE_PIPE_INSTANCE`（0x12019b = 读 + 写数据，不含 FILE_APPEND_DATA），不能再开一个同名的
 /// 管道实例冒充被控端
 const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)";
+/// 管道单行 JSON 消息最大字节数（64 KiB），防止无换行超长输入耗尽内存
+const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
 
 /// 本进程所在的会话
 pub(super) fn my_session() -> u32 {
@@ -174,6 +182,122 @@ async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Re
     Ok(())
 }
 
+/// 规范化可执行文件路径（去掉 `\\?\` 扩展前缀并统一大小写），仅接受绝对路径
+fn normalize_executable_path(path: &Path) -> Option<(String, Vec<String>)> {
+    let raw = path.to_str()?;
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(format!(r"\\{unc}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    let p = Path::new(stripped.as_ref());
+    if !p.is_absolute() {
+        return None;
+    }
+    let mut prefix = String::new();
+    let mut parts = Vec::new();
+    for comp in p.components() {
+        match comp {
+            Component::Prefix(pre) => {
+                prefix.push_str(&pre.as_os_str().to_string_lossy().to_lowercase());
+            }
+            Component::RootDir => prefix.push('\\'),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::Normal(seg) => {
+                parts.push(seg.to_string_lossy().to_lowercase());
+            }
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some((prefix, parts))
+}
+
+/// 严格比对两个可执行文件路径（忽略大小写，兼容 `\\?\` 扩展路径前缀）
+fn same_executable_path(a: &Path, b: &Path) -> bool {
+    match (normalize_executable_path(a), normalize_executable_path(b)) {
+        (Some(na), Some(nb)) => na == nb,
+        _ => false,
+    }
+}
+
+fn process_exe_path(pid: u32) -> Option<PathBuf> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        let r =
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(h);
+        r.ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buf[..len as usize],
+        )))
+    }
+}
+
+fn is_authorized_client_pid(client_pid: u32, my_exe: Option<&Path>) -> bool {
+    if client_pid == 0 {
+        return false;
+    }
+    let Some(my_exe) = my_exe else {
+        return false;
+    };
+    let Some(client_exe) = process_exe_path(client_pid) else {
+        return false;
+    };
+    same_executable_path(&client_exe, my_exe)
+}
+
+async fn read_bounded_line_into<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<Option<String>> {
+    loop {
+        let remaining = (max_bytes + 1).saturating_sub(buf.len()) as u64;
+        let n = (&mut *reader)
+            .take(remaining)
+            .read_until(b'\n', buf)
+            .await?;
+        if buf.len() > max_bytes {
+            buf.clear();
+            bail!("IPC line exceeds {max_bytes} bytes");
+        }
+        if n == 0 {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if buf.ends_with(b"\n") {
+            break;
+        }
+    }
+    let mut raw = std::mem::take(buf);
+    if raw.last() == Some(&b'\n') {
+        raw.pop();
+    }
+    if raw.last() == Some(&b'\r') {
+        raw.pop();
+    }
+    String::from_utf8(raw).context("invalid UTF-8 in IPC line").map(Some)
+}
+
+async fn read_bounded_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    max_bytes: usize,
+) -> Result<Option<String>> {
+    let mut buf = Vec::new();
+    read_bounded_line_into(reader, &mut buf, max_bytes).await
+}
+
 // ───────────────────────────── 被控端一侧 ─────────────────────────────
 
 /// 管道的安全属性（整个进程期间都要用，不释放）
@@ -232,6 +356,7 @@ pub async fn serve(hub: StatusHub, agent: Agent) {
 
 async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
     let session = my_session();
+    let my_exe = std::env::current_exe().ok();
     let mut server = match create(&name, true) {
         Ok(s) => s,
         Err(e) => {
@@ -267,6 +392,15 @@ async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
             warn!(client_session, "rejected a tray from another session");
             continue;
         }
+        let mut client_pid = 0u32;
+        let pid_ok = unsafe {
+            use std::os::windows::io::AsRawHandle;
+            GetNamedPipeClientProcessId(HANDLE(client.as_raw_handle()), &mut client_pid).is_ok()
+        };
+        if !pid_ok || !is_authorized_client_pid(client_pid, my_exe.as_deref()) {
+            warn!(client_pid, "rejected unauthorized named-pipe client");
+            continue;
+        }
         let (hub, agent) = (hub.clone(), agent.clone());
         tokio::spawn(async move {
             if let Err(e) = serve_tray(client, hub, agent).await {
@@ -278,7 +412,8 @@ async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
 
 async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
-    let mut lines = BufReader::new(r).lines();
+    let mut reader = BufReader::new(r);
+    let mut read_buf = Vec::new();
     let mut hub_rx = hub.subscribe();
     let mut auto_rx = agent.autostart.subscribe();
     let mut link_rx = crate::config::watch_link();
@@ -301,8 +436,15 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             r = hub_rx.changed() => r?,
             r = auto_rx.changed() => r?,
             r = link_rx.changed() => r?,
-            line = lines.next_line() => {
-                let Some(line) = line? else { return Ok(()) };
+            line = read_bounded_line_into(&mut reader, &mut read_buf, MAX_IPC_LINE_BYTES) => {
+                let line = match line {
+                    Ok(Some(line)) => line,
+                    Ok(None) => return Ok(()),
+                    Err(e) => {
+                        warn!("closing tray pipe after read error: {e:#}");
+                        return Err(e);
+                    }
+                };
                 match serde_json::from_str::<ToAgent>(&line) {
                     Ok(msg) => handle(msg, &agent, &hub).await,
                     Err(e) => warn!("invalid message from the tray: {e}"),
@@ -804,5 +946,56 @@ mod tests {
         assert_eq!(changed.fingerprint, "ab".repeat(32));
         assert_eq!(current(), changed);
         crate::config::apply_server(&before);
+    }
+
+    #[test]
+    fn executable_path_matching() {
+        let p1 = Path::new(r"C:\Program Files\Airhand\airhand.exe");
+        let p2 = Path::new(r"C:\Program Files\Airhand\airhand.exe");
+        let p_case = Path::new(r"c:\program files\airhand\AIRHAND.EXE");
+        let p_ext = Path::new(r"\\?\C:\Program Files\Airhand\airhand.exe");
+        let p_ext_case = Path::new(r"\\?\c:\PROGRAM FILES\Airhand\airhand.exe");
+        let p_other = Path::new(r"C:\Users\attacker\evil.exe");
+        let p_same_dir = Path::new(r"C:\Program Files\Airhand\other.exe");
+        let p_rel = Path::new(r"airhand.exe");
+
+        assert!(same_executable_path(p1, p2));
+        assert!(same_executable_path(p1, p_case));
+        assert!(same_executable_path(p1, p_ext));
+        assert!(same_executable_path(p1, p_ext_case));
+        assert!(!same_executable_path(p1, p_other));
+        assert!(!same_executable_path(p1, p_same_dir));
+        assert!(!same_executable_path(p1, p_rel));
+        assert!(!same_executable_path(p_rel, p_rel));
+    }
+
+    #[tokio::test]
+    async fn bounded_line_reader() {
+        let data = b"{\"type\":\"KickAll\"}\n{\"type\":\"NewCode\"}\r\n";
+        let mut reader = BufReader::new(&data[..]);
+        assert_eq!(
+            read_bounded_line(&mut reader, 64).await.unwrap(),
+            Some(r#"{"type":"KickAll"}"#.to_string())
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 64).await.unwrap(),
+            Some(r#"{"type":"NewCode"}"#.to_string())
+        );
+        assert_eq!(read_bounded_line(&mut reader, 64).await.unwrap(), None);
+
+        // 末尾无换行符但在上限内遇到 EOF
+        let eof_line = b"hello";
+        let mut reader = BufReader::new(&eof_line[..]);
+        assert_eq!(
+            read_bounded_line(&mut reader, 5).await.unwrap(),
+            Some("hello".to_string())
+        );
+        assert_eq!(read_bounded_line(&mut reader, 5).await.unwrap(), None);
+
+        // 超长且无换行符触发错误
+        let oversized = vec![b'a'; 128];
+        let mut reader = BufReader::new(&oversized[..]);
+        let err = read_bounded_line(&mut reader, 64).await.unwrap_err();
+        assert!(err.to_string().contains("exceeds 64 bytes"), "{err:#}");
     }
 }

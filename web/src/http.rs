@@ -36,6 +36,8 @@ use crate::console;
 pub struct App {
     pub link: Arc<LinkConfig>,
     pub auth: Option<Auth>,
+    /// 是否位于终止 TLS 的反向代理之后（由 `AIRHAND_WEB_BEHIND_PROXY` 控制）
+    pub behind_proxy: bool,
     /// 网页控制台的身份（端到端加密，见 [`crate::identity`]）：所有标签页共用，配对过的电脑靠它认出这个控制台
     pub identity: airhand_link::secure::Identity,
 }

@@ -14,7 +14,9 @@
 //!   所在的目录（`controller-key.txt`）；都没有设置时只记在内存里，重启后配对过的电脑要重新配对
 //! * `AIRHAND_NAME`            被控端托盘里显示的控制端名称，默认 `Airhand Web`
 //! * `AIRHAND_WEB_LISTEN`      监听地址（TCP），默认 `0.0.0.0:8080`。同一个端口同时支持 HTTP 和 HTTPS
-//! * `AIRHAND_WEB_PASSWORD`    访问密码（浏览器弹出登录框，用户名随意）；不设置则不需要密码
+//! * `AIRHAND_WEB_PASSWORD`    访问密码（浏览器弹出登录框，用户名随意）；监听非回环地址时必须设置，除非显式开启 `AIRHAND_WEB_ALLOW_ANONYMOUS=1`
+//! * `AIRHAND_WEB_ALLOW_ANONYMOUS` 设为 `1` / `true` 时允许在非回环地址无密码启动（不推荐）
+//! * `AIRHAND_WEB_BEHIND_PROXY` 设为 `1` / `true` 时表示处于终止 TLS 的反向代理之后（信任代理连接并下发 `Secure` Cookie）
 //! * `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY`
 //!   HTTPS 证书和私钥（PEM）。文件不存在时生成一张自签名证书写到这里；不设置则每次启动临时生成
 //! * `AIRHAND_WEB_CERT_NAMES`  自动生成证书时写入的域名 / IP，逗号分隔，默认 `localhost`
@@ -43,6 +45,33 @@ fn env(key: &str) -> Option<String> {
 
 fn env_or(key: &str, default: &str) -> String {
     env(key).unwrap_or_else(|| default.to_string())
+}
+
+fn env_flag(key: &str) -> bool {
+    env(key).is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("true")
+    })
+}
+
+fn check_password_policy(
+    listen: SocketAddr,
+    has_password: bool,
+    allow_anonymous: bool,
+) -> Result<()> {
+    if has_password {
+        return Ok(());
+    }
+    if !listen.ip().is_loopback() && !allow_anonymous {
+        bail!(
+            "refusing to start without AIRHAND_WEB_PASSWORD on non-loopback address {listen}: set AIRHAND_WEB_PASSWORD, bind AIRHAND_WEB_LISTEN to 127.0.0.1 (or ::1), or explicitly set AIRHAND_WEB_ALLOW_ANONYMOUS=1"
+        );
+    }
+    warn!(
+        %listen,
+        "AIRHAND_WEB_PASSWORD is not set: anyone who can reach this port can use the console (a control code is still needed for each computer)"
+    );
+    Ok(())
 }
 
 #[tokio::main]
@@ -104,11 +133,9 @@ async fn main() -> Result<()> {
     info!("HTTPS certificate SHA-256 fingerprint: {}", tls.fingerprint);
 
     let password = env("AIRHAND_WEB_PASSWORD");
-    if password.is_none() {
-        info!(
-            "AIRHAND_WEB_PASSWORD is not set: anyone who can reach this port can use the console (a control code is still needed for each computer)"
-        );
-    }
+    let allow_anonymous = env_flag("AIRHAND_WEB_ALLOW_ANONYMOUS");
+    check_password_policy(listen, password.is_some(), allow_anonymous)?;
+    let behind_proxy = env_flag("AIRHAND_WEB_BEHIND_PROXY");
     let identity_file = env("AIRHAND_WEB_IDENTITY").map(PathBuf::from).or_else(|| {
         env("AIRHAND_WEB_CERT")
             .and_then(|c| Some(Path::new(&c).parent()?.join("controller-key.txt")))
@@ -116,6 +143,7 @@ async fn main() -> Result<()> {
     let app = Arc::new(http::App {
         link: Arc::new(link),
         auth: password.map(auth::Auth::new),
+        behind_proxy,
         identity: identity::load(identity_file.as_deref()),
     });
     let router = http::router(app.clone(), &root);
@@ -147,5 +175,38 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_password_policy;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn password_policy_branches() {
+        let non_loopback: SocketAddr = "0.0.0.0:8080".parse().unwrap();
+        let non_loopback_v6: SocketAddr = "[::]:8080".parse().unwrap();
+        let loopback_v4: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let loopback_v6: SocketAddr = "[::1]:8080".parse().unwrap();
+
+        // 设置了密码：任何监听地址都放行
+        assert!(check_password_policy(non_loopback, true, false).is_ok());
+        assert!(check_password_policy(loopback_v4, true, false).is_ok());
+
+        // 未设置密码 + 回环地址：允许（仅告警）
+        assert!(check_password_policy(loopback_v4, false, false).is_ok());
+        assert!(check_password_policy(loopback_v6, false, false).is_ok());
+
+        // 未设置密码 + 非回环地址 + 未显式允许匿名：拒绝启动
+        let err = check_password_policy(non_loopback, false, false).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("AIRHAND_WEB_PASSWORD"), "{msg}");
+        assert!(msg.contains("127.0.0.1"), "{msg}");
+        assert!(msg.contains("AIRHAND_WEB_ALLOW_ANONYMOUS"), "{msg}");
+        assert!(check_password_policy(non_loopback_v6, false, false).is_err());
+
+        // 未设置密码 + 非回环地址 + 显式允许匿名：放行（打告警）
+        assert!(check_password_policy(non_loopback, false, true).is_ok());
     }
 }
