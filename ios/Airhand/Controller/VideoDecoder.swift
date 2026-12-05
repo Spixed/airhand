@@ -570,8 +570,11 @@ enum AV1 {
                 if sx == 1, sy == 1 { csp = r.bits(2) }
             }
             guard !r.overrun else { return nil }
-            var out = Data([0x81, UInt8(profile << 5 | level),
-                            UInt8(tier << 7 | high << 6 | twelve << 5 | mono << 4 | sx << 3 | sy << 2 | csp), 0])
+            let b1 = UInt8((profile << 5) | level)
+            let b2High = (tier << 7) | (high << 6) | (twelve << 5) | (mono << 4)
+            let b2Low = (sx << 3) | (sy << 2) | csp
+            let b2 = UInt8(b2High | b2Low)
+            var out = Data([0x81, b1, b2, 0])
             out.append(obu)
             return out
         }
