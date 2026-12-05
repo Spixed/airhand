@@ -2,6 +2,13 @@
 
 All notable changes to `Spixed/airhand` (evolved from [sqlpxc/airhand](https://github.com/sqlpxc/airhand) under the MIT license) are documented here.
 
+## [0.5.1] - 2026-12-05
+
+### Security Hardening
+
+- **Windows service named-pipe peer verification & line cap**: Verifies the connecting process image path matches `airhand.exe` (preventing same-session processes from reading pairing codes or forging tray approvals) and caps IPC line reads at 64 KiB to prevent memory exhaustion.
+- **Web console default auth policy & HTTPS enforcement**: Refuses to bind non-loopback addresses without `AIRHAND_WEB_PASSWORD` unless `AIRHAND_WEB_ALLOW_ANONYMOUS=1` is explicitly set; rejects non-loopback plaintext HTTP auth (308 redirect to HTTPS) and enforces `Secure` cookies over TLS / `AIRHAND_WEB_BEHIND_PROXY=1`.
+
 ## [0.5.0] - 2026-12-05
 
 > **Upgrade note**: This release upgrades the wire protocol to **v11**. Update the relay server, clients, and web console together; v11 is not compatible with earlier v10 builds.

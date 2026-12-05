@@ -2,6 +2,13 @@
 
 本文件记录 `Spixed/airhand` 各版本的重要变更（基于 [sqlpxc/airhand](https://github.com/sqlpxc/airhand) MIT 许可持续演进）。
 
+## [0.5.1] - 2026-12-05
+
+### 安全加固
+
+- **Windows 服务命名管道身份校验与长度限流**：验证管道对端可执行文件路径必须为本程序 `airhand.exe`（防止同会话第三方进程读取控制码/配对码或伪造托盘审批），并限制单行 IPC 消息上限为 64 KiB 防止内存耗尽。
+- **网页控制台默认访问策略与 HTTPS 强制**：非回环地址未配置 `AIRHAND_WEB_PASSWORD` 时默认拒绝启动（需显式配置 `AIRHAND_WEB_ALLOW_ANONYMOUS=1` 才放行）；配置密码后禁止非回环明文 HTTP 接收 Basic 凭据或下发无 `Secure` 属性 Cookie，自动 308 跳转至 HTTPS（支持 `AIRHAND_WEB_BEHIND_PROXY=1` 反代模式）。
+
 ## [0.5.0] - 2026-12-05
 
 > **升级提示**：本版本协议升级至 **v11**，请同步更新中转服务器、客户端与网页控制台，无法与早期 v10 版本混用。
