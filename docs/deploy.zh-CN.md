@@ -6,7 +6,7 @@
 
 服务器监听 **UDP 4433**。首次启动时会在 `docker-compose.yml` 同目录的 `data/` 下生成自签名证书，**请保留这个目录**：客户端靠证书指纹认出服务器，被控端固定的控制码也记在这里的 SQLite 数据库里（`airhand.db`，服务器运行时旁边还有 `-wal`、`-shm` 两个文件）。保存控制码的被控端（有 `config.toml` 的桌面客户端、Android）不管离线多久，都能从这里取回原来的控制码。
 
-客户端、网页控制台服务和中转服务器均使用信令 v10，请一起升级。视频每帧独占一条 QUIC 流。[帧流与参考帧失效](architecture.zh-CN.md#帧流与参考帧失效)
+客户端、网页控制台服务和中转服务器均使用协议 v11，请一起升级。视频每帧独占一条 QUIC 流。[帧流与参考帧失效](architecture.zh-CN.md#帧流与参考帧失效)
 
 新版本的服务器第一次启动时会把 `airhand.db` 升级到新的格式（加了一张记作废控制码的表），之后旧版本的服务器打不开它，不会启动。升级前请先备份 `data/` 目录，要退回旧版本时换回备份（再用 `AIRHAND_VERSION` 固定旧的版本，见[镜像与升级](#镜像与升级)）。
 
@@ -83,7 +83,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 | `ghcr.io/spixed/airhand-server` | 中转服务器（`docker-compose.yml`） |
 | `ghcr.io/spixed/airhand-web` | 网页控制台（`web/docker-compose.yml`） |
 
-每个版本都有版本号标签（`0.4.2`，预发布版是 `0.4.2-rc.1`）；正式版还会更新 `0.4` 这样的次版本标签和 `latest`。
+每个版本都有版本号标签（`0.5.0`，预发布版是 `0.5.0-rc.1`）；正式版还会更新 `0.5` 这样的次版本标签和 `latest`。
 
 两个 Compose 文件默认用 `latest`，也就是最新的正式版。`docker compose up -d` 时本机还没有这个镜像就拉取，拉不到（例如这个平台没有发布的镜像）才从源码构建；本机已经有了就直接用，不会自己更新。
 
@@ -95,7 +95,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
   ```
 
   中转服务器升级前先备份 `data/`（新版本可能会升级数据库的格式，见[中转服务器](#中转服务器)）。客户端、网页控制台和中转服务器要一起升级
-- **固定版本**：在 Compose 文件所在目录的 `.env` 文件里写 `AIRHAND_VERSION=0.4.2`（中转服务器是仓库根目录的 `.env`，网页控制台是 `web/.env`），之后的 `docker compose` 命令都用这个版本，`docker compose pull` 也不会换成更新的版本。升级时改这个版本号，再执行上面两条命令；退回旧版本时同样改回旧的版本号（中转服务器还要换回升级前备份的 `data/`）
+- **固定版本**：在 Compose 文件所在目录的 `.env` 文件里写 `AIRHAND_VERSION=0.5.0`（中转服务器是仓库根目录的 `.env`，网页控制台是 `web/.env`），之后的 `docker compose` 命令都用这个版本，`docker compose pull` 也不会换成更新的版本。升级时改这个版本号，再执行上面两条命令；退回旧版本时同样改回旧的版本号（中转服务器还要换回升级前备份的 `data/`）
 - **从源码构建**（改了代码，或者要用还没发布的改动）：`docker compose up -d --build`。构建出来的镜像也用上面的名字，之后执行 `docker compose pull` 会把它换回发布的镜像
 - 不用 Compose 也可以直接运行，例如中转服务器（环境变量用 `-e` 传入）：
 

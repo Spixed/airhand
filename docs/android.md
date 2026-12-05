@@ -106,7 +106,7 @@ Settings come in categories, each showing its main settings underneath; tap one 
 
 ## Updates
 
-Like on computers, Airhand checks GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions. The options are in Settings → About & data (on TVs, at the bottom of Settings):
+Like on computers, Airhand checks GitHub Releases ([Spixed/airhand](https://github.com/Spixed/airhand/releases)) for new versions. The options are in Settings → About & data (on TVs, at the bottom of Settings):
 
 - **Update channel**: **Stable** (the default) only updates to released versions; **Pre-release** also updates to versions being tested (`-rc.N`). Updates only go forward; switching back to stable doesn't downgrade
 - **Check automatically** (on by default): when Airhand opens, at most every 6 hours. When there's a new version, the phone's home screen says so once (tap Update to install it), and the TV shows it on the Settings button
@@ -123,3 +123,11 @@ Like on computers, Airhand checks GitHub Releases ([sqlpxc/airhand](https://gith
 ## Where the data is stored
 
 Settings (`settings.json`), saved devices (`devices.json`), this phone's control code with the secret to reclaim it (`host.json`), its pairing code with the paired devices (`pairing.json`), the game key layouts (`game.json`) and the crash log (`crashes/`) are only kept in the app's private directory (`/data/data/app.airhand.android/files/`), which other apps can't read. Backup and device transfer are disabled in the manifest, and **uninstalling the app deletes all of it** (the crash log too: copy it out first if you want to report a problem). Runtime logs only go to logcat.
+
+
+## What's new in v0.5.0
+
+- **Up to 120 fps & foreground keepalive**: Supports high-refresh decoding and foreground service keepalive to prevent premature disconnects when switching apps briefly.
+- **3-tab detached shortcut keyboard**: Open a dedicated floating shortcut keyboard from the session bar to send combos like `Ctrl+Alt+Del`, `Alt+Tab`, and `Win` comfortably on a phone.
+- **Watch Mode & host permissions**: Connect in view-only Watch Mode or configure host share permissions; the accessibility service guards Airhand's own UI while keeping system navigation escape gestures available.
+- **Translucent touch-through HUD**: The on-screen stats overlay uses lower opacity and passes all touches through to the remote desktop.

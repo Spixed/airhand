@@ -6,7 +6,7 @@
 
 The server listens on **UDP 4433**. On first start it generates a self-signed certificate in the `data/` directory next to `docker-compose.yml`. **Keep that directory**: clients recognise the server by the certificate's fingerprint, and it holds the SQLite database with the hosts' fixed control codes (`airhand.db`, plus its `-wal` / `-shm` files while the server runs). Every host that keeps its code (the desktop client with its `config.toml`, Android) gets the same code back from it, however long it has been offline.
 
-Upgrade the clients, web console service and relay together. All use signaling v10 and send video on one QUIC stream per frame. [Frame streams and reference invalidation](architecture.md#frame-streams-and-reference-invalidation)
+Upgrade the clients, web console service and relay together. All use protocol v11 and send video on one QUIC stream per frame. [Frame streams and reference invalidation](architecture.md#frame-streams-and-reference-invalidation)
 
 On its first start a newer server upgrades `airhand.db` to a new format (a table of retired control codes was added); older servers then refuse to open it and won't start. Back up the `data/` directory before upgrading, and restore the backup if you need to go back (and pin the old version with `AIRHAND_VERSION`, see [Images and upgrades](#images-and-upgrades)).
 
@@ -83,7 +83,7 @@ Every release also publishes the Docker images of the relay server and the web c
 | `ghcr.io/spixed/airhand-server` | Relay server (`docker-compose.yml`) |
 | `ghcr.io/spixed/airhand-web` | Web console (`web/docker-compose.yml`) |
 
-Every release is tagged with its version (`0.4.2`; pre-releases `0.4.2-rc.1`); stable releases also move the minor-version tag (such as `0.4`) and `latest`.
+Every release is tagged with its version (`0.5.0`; pre-releases `0.5.0-rc.1`); stable releases also move the minor-version tag (such as `0.5`) and `latest`.
 
 Both Compose files use `latest`, the newest stable release, by default. `docker compose up -d` pulls the image if it isn't on the machine yet, and builds it from source only if the pull fails (for example, when there's no published image for this platform); an image already on the machine is used as is and never updated on its own.
 
@@ -95,7 +95,7 @@ Both Compose files use `latest`, the newest stable release, by default. `docker 
   ```
 
   Back up the relay's `data/` first (a newer server may upgrade the database format, see [Relay server](#relay-server)). Upgrade the clients, web console and relay together
-- **Pin a version**: put `AIRHAND_VERSION=0.4.2` in a `.env` file next to the Compose file (the repository root for the relay, `web/.env` for the web console). All `docker compose` commands then use that version, and `docker compose pull` doesn't move past it. To upgrade, change the version and run the two commands above; to go back, change it back to the old version (and, for the relay, restore the `data/` backup from before the upgrade)
+- **Pin a version**: put `AIRHAND_VERSION=0.5.0` in a `.env` file next to the Compose file (the repository root for the relay, `web/.env` for the web console). All `docker compose` commands then use that version, and `docker compose pull` doesn't move past it. To upgrade, change the version and run the two commands above; to go back, change it back to the old version (and, for the relay, restore the `data/` backup from before the upgrade)
 - **Build from source** (you changed the code, or want changes that aren't released yet): `docker compose up -d --build`. The built image gets the same name as above, so a later `docker compose pull` replaces it with the published one
 - Without Compose, run the image directly, e.g. the relay (pass environment variables with `-e`):
 

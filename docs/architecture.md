@@ -60,7 +60,7 @@ Through the relay every byte is encrypted and decrypted by QUIC twice, retransmi
 
 ### Frame streams and reference invalidation
 
-Video used to be a single ordered QUIC stream: one lost packet in a frame held back every later frame that had already arrived (head-of-line blocking), and through the relay there are two QUIC connections with their own retransmissions, so a loss on either leg stalls it. When the retransmission is lost too, or the path is congested, the whole video stream stops for several round trips. Protocol v10 splits it up ("Frame streams" in `airhand_proto::session`):
+Video used to be a single ordered QUIC stream: one lost packet in a frame held back every later frame that had already arrived (head-of-line blocking), and through the relay there are two QUIC connections with their own retransmissions, so a loss on either leg stalls it. When the retransmission is lost too, or the path is congested, the whole video stream stops for several round trips. Protocol v10+ (currently v11) splits it up ("Frame streams" in `airhand_proto::session`):
 
 - **One stream per frame**: each short stream on a video lane carries exactly one frame and then ends; a lane may open many of them (on the relay and on the direct path). A loss only stalls that one frame, later frames still arrive. The server still just forwards bytes and allows at most 256 open frame streams per end per session (`MAX_FRAME_STREAMS`, enough for every stream when several displays are shown); if one end abandons a stream (reset), the forwarded one is reset too
 - **Each frame says which frame it references** in the video header (TLV extension, type 1, `VideoHeader::reference`): a delta frame depends only on that frame (and whatever that one depends on, back to a keyframe). The controller uses it to hand only **decodable** frames to the decoder (`crates/airhand-link/src/merge.rs`): once the referenced frame has been decoded, the frame can be decoded no matter which frames in between are missing; undecodable frames aren't given to the UI and are acknowledged on its behalf. The UIs don't need to know (the header length skips the extension as before)
@@ -80,7 +80,7 @@ Which encoders use long-term references (Windows Media Foundation hardware encod
 
 `ltr_trusted` (`client/src-tauri/src/host/encoder/mf.rs`) decides which encoders use them; verify a new one with the `ltr_recovery_decodes_without_the_lost_frames` test (needs ffmpeg) before adding it. Abandoned frames make the H.264 `frame_num` skip a few values: the standard lets decoders treat that as lost frames and carry on, which ffmpeg (also the browsers' software H.264 decoder) does in tests; OpenH264's decoder doesn't support long-term references used this way, but controllers never use it to decode. If a decoder really fails, the console still asks for a keyframe.
 
-Frame streams are mandatory in v10. Every 500 ms the controller reports the number of completed and stalled frames per display. Idle displays skip empty reports.
+Frame streams are mandatory in protocol v11. Every 500 ms the controller reports the number of completed and stalled frames per display. Idle displays skip empty reports.
 
 ### Multiple displays
 

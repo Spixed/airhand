@@ -90,7 +90,7 @@ Windows 上用安装程序安装，可以为所有用户安装，也可以仅为
 
 ## 自动更新
 
-发布的 Airhand 从 GitHub Releases（[sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)）检查新版本，找到了就提示，点一下下载安装。托盘菜单（macOS 是菜单栏图标的菜单）里的**更新**子菜单、控制台右上角的设置里都有这些选项（Android、iOS 见 [Android](android.zh-CN.md#更新)、[iOS](ios.zh-CN.md#更新)）：
+发布的 Airhand 从 GitHub Releases（[Spixed/airhand](https://github.com/Spixed/airhand/releases)）检查新版本，找到了就提示，点一下下载安装。托盘菜单（macOS 是菜单栏图标的菜单）里的**更新**子菜单、控制台右上角的设置里都有这些选项（Android、iOS 见 [Android](android.zh-CN.md#更新)、[iOS](ios.zh-CN.md#更新)）：
 
 - **更新通道**：**正式版**（默认）只更新到正式发布的版本；**预发布版**也更新到正在测试的版本（`-rc.N`，GitHub 上标成 Pre-release 的），新功能来得早，可能不稳定。只往新版本升级：从预发布版换回正式版不会降级，等比现在新的正式版出来再升级
 - **自动检查更新**（默认打开）：启动 1 分钟后检查一次，之后每 6 小时一次；也可以随时点**立即检查更新**。用的是 GitHub 的 API，不用登录（每个 IP 每小时 60 次）。连 GitHub 要代理的话设置环境变量 `HTTPS_PROXY`，Windows 上也认系统的代理设置
@@ -349,3 +349,24 @@ rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand"  # 删除当前用户的配�
 控制台和托盘菜单支持**简体中文**和**英文**。默认跟随系统显示语言：系统是中文就用中文，否则用英文。可以在托盘菜单“语言 / Language”或控制台菜单（左上角的图标）里的“中文 / EN”随时切换。选的语言记在 `config.toml` 里（`language`），以后一直用它；删掉这一项就重新跟随系统语言。
 
 对方电脑和服务器发来的提示、错误都是消息类型而不是文字，所以总是按**你自己**的语言显示。日志（客户端和服务端）统一是英文。
+
+
+## v0.5.0 新增功能速查
+
+### 安全控制浮窗与实时权限（Windows）
+- 有控制端连入时，被控端右下角会显示一个半透明安全浮窗（可折叠为胶囊）：可实时查看连接者、切换「键鼠操控 / 剪贴板 / 音频 / 防窥 / UAC 提权」权限或一键断开。
+- 该浮窗在远端画面中**完全不可见**，且远端鼠标经过或点击该区域会自动穿透到底层软件；宿主机本机移动物理鼠标后立即恢复浮窗点击。
+
+### 观看模式、画质预设与 `Ctrl+Alt+Del`
+- 连接设备时可选「控制模式」或「观看模式（仅看画面）」；观看模式及实时降级期间会自动显示远端指针。
+- 控制台内置 6 档画质预设与自定义参数；系统快捷键菜单支持直接发送 `Ctrl+Alt+Del`（Windows 系统服务模式下由 Session 0 服务通过 `SendSAS` 触发）。
+
+### Windows 双显卡偏好（编码器与虚拟显示器）
+- 在控制台「设置」页（仅 Windows 显示）可分别配置：
+  - **本机被控编码器 GPU 偏好**（`encoder_gpu`）：自动 / 核显零拷贝 / 独显硬件编码，对新会话生效；
+  - **虚拟显示器显卡偏好**（`virtual_display_gpu`）：自动 / 核显省电 / 独显优先，下次启用虚拟显示器时生效（独显 NVENC 延迟最低、帧率更高，核显在电池模式下更省电）。
+- 笔记本合盖或显示器断电时，虚拟显示器会自动记忆并恢复原主屏分辨率与高刷新率。
+
+### Windows 升级与排障日志
+- 新版 NSIS 安装包在覆盖升级时会自动跳过「安装前卸载」向导页，并保留原有 `Airhand` 系统服务与自定义注册表项。
+- 排查问题时，可在 `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug,quinn=warn,quinn_proto=warn` 并重启服务，用管理员身份运行 DebugView++（勾选 Capture Global Win32）即可抓取详细日志；平时删掉该键值即恢复零噪音。

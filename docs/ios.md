@@ -65,7 +65,7 @@ Tap **Start sharing the screen** on the Share page and choose “Start Broadcast
 
 ## Updates
 
-Like computers and Android, Airhand checks GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions. The options are under About in Settings: **Update channel** (**Stable** by default; **Pre-release** also announces the `-rc.N` versions being tested, and switching back to stable doesn't downgrade), **Check automatically** (on by default: when you return to Airhand, at most every 6 hours, announcing a new version once) and Check for updates.
+Like computers and Android, Airhand checks GitHub Releases ([Spixed/airhand](https://github.com/Spixed/airhand/releases)) for new versions. The options are under About in Settings: **Update channel** (**Stable** by default; **Pre-release** also announces the `-rc.N` versions being tested, and switching back to stable doesn't downgrade), **Check automatically** (on by default: when you return to Airhand, at most every 6 hours, announcing a new version once) and Check for updates.
 
 iOS doesn't let apps install updates themselves, and the released IPA has no real signature: when there's a new version, Download opens the release page; re-sign the IPA and install it over the old one like the first time (settings and saved devices are kept). Only released IPAs check for updates; your own builds have no update options by default, see [Building → Updates](building.md#updates).
 
@@ -124,3 +124,9 @@ The simulator has no screen broadcast: `-AirhandHostSelfTest 1` runs the same `H
 - Reading this device's clipboard (Menu → Clipboard) shows iOS's paste prompt once
 - Direct LAN connections need the “Local Network” permission; without it everything goes through the relay (or public IPv6)
 - On IPv6-only networks (NAT64), use a host name for the server: iOS doesn't synthesize NAT64 addresses for IPv4 literals
+
+
+## What's new in v0.5.0
+
+- **Watch Mode & permission controls**: Choose view-only Watch Mode when connecting (with remote cursor drawing enabled automatically) and configure host share permission policies.
+- **Translucent touch-through composing bar**: Reduced opacity with hit-testing disabled so it never blocks remote interaction.

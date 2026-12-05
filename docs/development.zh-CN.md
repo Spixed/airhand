@@ -110,7 +110,7 @@ target\release\airhand.exe --stop          # 重新构建之前先停止服务�
 target\release\airhand.exe --uninstall     # 删除服务和开机启动项
 ```
 
-服务和被控端的日志用 `OutputDebugString` 输出：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug`，然后重启服务。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
+服务和被控端的日志用 `OutputDebugString` 输出：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug,quinn=warn,quinn_proto=warn`（或按模块开启，如 `AIRHAND_LOG=info,airhand_lib::host::virtual_display=debug`），然后重启服务；平时默认仅输出 `info` 级别，零噪音。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
 
 ## 网页控制台
 
@@ -180,7 +180,7 @@ ci: build all platforms when a tag is pushed
 - `SIGNAL_VERSION`（10）：客户端和中转交换 `ClientHello` / `ServerHello`，各报一个版本。不同就不处理后续请求。
 - `SESSION_VERSION`（1）：被控端和控制端在端到端握手里校验，中转不看。不匹配就不建立会话。
 
-v10 开发阶段可以调整线上格式，不保留旧客户端分支。测试或部署时，请从同一版源码更新中转、桌面、Android 和网页服务，不要混用早期 v10 构建。编解码约定见[协议的演进](architecture.zh-CN.md#协议的演进)。
+当前使用协议 v11（新增细粒度权限、观看模式与双轨配对）。测试或部署时，请从同一协议版本更新中转、桌面、Android、iOS 和网页服务，不要与早期 v10 构建混用。编解码约定见[协议的演进](architecture.zh-CN.md#协议的演进)。
 
 中转延迟基准（本机回环，真实 QUIC，不包含编解码）：
 

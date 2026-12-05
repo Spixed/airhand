@@ -90,7 +90,7 @@ A bare `airhand.exe` doesn't run without being installed: release builds ask you
 
 ## Updates
 
-Released builds of Airhand check GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions, tell you when there is one, and download and install it with one click. The **Updates** submenu of the tray menu (on macOS, the menu bar icon's menu) and the settings at the console's top right both have these options (for Android and iOS see [Android](android.md#updates) and [iOS](ios.md#updates)):
+Released builds of Airhand check GitHub Releases ([Spixed/airhand](https://github.com/Spixed/airhand/releases)) for new versions, tell you when there is one, and download and install it with one click. The **Updates** submenu of the tray menu (on macOS, the menu bar icon's menu) and the settings at the console's top right both have these options (for Android and iOS see [Android](android.md#updates) and [iOS](ios.md#updates)):
 
 - **Channel**: **Stable** (the default) only updates to released versions; **Pre-release** also updates to versions being tested (`-rc.N`, marked Pre-release on GitHub): new features sooner, possibly unstable. Updates only go forward: switching from pre-release back to stable doesn't downgrade, you get the next stable version that's newer than yours
 - **Check automatically** (on by default): a minute after starting, then every 6 hours; **Check for updates now** works any time. It uses GitHub's API without signing in (60 requests per hour per IP). If GitHub needs a proxy, set `HTTPS_PROXY`; on Windows the system proxy settings work too
@@ -349,3 +349,24 @@ Keeps the people at the remote computer from seeing what you do: all of its moni
 The console and tray menu are available in **English** and **Simplified Chinese**. By default the client follows the system display language: Chinese if it is Chinese, English otherwise. Switch any time from the tray menu (Language / 语言) or the 中文 / EN switch in the console menu (the icon at the top-left). The choice is saved in `config.toml` (`language`) and used from then on; delete that line to follow the system language again.
 
 Notices and errors from the other computer or the server are sent as message types, not text, so they always appear in **your** language. Logs (client and server) are always in English.
+
+
+## New in v0.5.0
+
+### Floating security popup & live permissions (Windows)
+- Whenever a controller connects, a collapsible, semi-transparent security card appears in the bottom-right corner of the host desktop to toggle input, clipboard, audio, privacy, and UAC permissions live or disconnect with one click.
+- The popup is invisible in remote video (`WDA_EXCLUDEFROMCAPTURE`) and click-through to remote mice; moving the physical host mouse restores local clickability immediately.
+
+### Watch Mode, quality presets & `Ctrl+Alt+Del`
+- Connect in full Control Mode or view-only Watch Mode (which automatically enables remote cursor drawing).
+- Choose from 6 quality presets or custom settings, and send `Ctrl+Alt+Del` from the shortcut menu (backed by Session 0 `SendSAS` in Windows service mode).
+
+### Dual-GPU preferences (Windows)
+- Under Settings (Windows only), you can independently configure:
+  - **Host encoder GPU preference** (`encoder_gpu`): Auto / Integrated zero-copy / Discrete GPU;
+  - **Virtual display GPU preference** (`virtual_display_gpu`): Auto / Integrated (power saving) / Discrete GPU (applies next time the virtual display is enabled).
+- When a monitor is powered off or a laptop lid is closed, the virtual display remembers and restores your primary monitor's native resolution and high refresh rate.
+
+### Seamless upgrades & diagnostic logs
+- Windows NSIS upgrades skip the "uninstall before installing" wizard page and preserve the `Airhand` service and custom registry values.
+- For troubleshooting, add a multi-string `Environment` value with `AIRHAND_LOG=debug,quinn=warn,quinn_proto=warn` under `HKLM\SYSTEM\CurrentControlSet\Services\Airhand`, restart the service, and view logs in DebugView++ (run as administrator with Capture Global Win32).

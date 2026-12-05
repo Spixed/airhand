@@ -1,27 +1,35 @@
 # Changelog
 
-All notable changes to `Spixed/airhand` (evolved from [sqlpxc/airhand](https://github.com/sqlpxc/airhand) under the MIT license) are documented in this file.
+All notable changes to `Spixed/airhand` (evolved from [sqlpxc/airhand](https://github.com/sqlpxc/airhand) under the MIT license) are documented here.
 
 ## [0.5.0] - 2026-12-05
 
-### Highlights
+> **Upgrade note**: This release upgrades the wire protocol to **v11**. Update the relay server, clients, and web console together; v11 is not compatible with earlier v10 builds.
 
-- **Protocol v11**: Adds dual-track pairing, granular per-session permissions (watch, input control, clipboard, audio, privacy mode, elevated UAC control), Watch Mode, and live permission updates/downgrades.
-- **Cross-Platform Self-Control Protection & Host Security Popup**:
-  - Windows 5-layer self-protection (window/tray input guard, dynamic desktop-integrity UAC checks, service DACL & config ACL hardening, watchdog circuit breaker, and a `TopMost` + `WDA_EXCLUDEFROMCAPTURE` host control popup);
-  - Collapsible capsule host popup with semi-transparent styling, borderless no-shadow rendering, and seamless remote mouse pass-through (stationary remote cursor never triggers button-hover cursors; local physical mouse movement restores local clicks immediately);
-  - Self-protection parity across macOS (CoreGraphics window/PID guard allowing top-left window controls), Linux X11 (`_NET_WM_PID` with top-right 138×40 control hotzone), and Android (accessibility self-control guard with system navigation escape hatch).
-- **Windows `Ctrl+Alt+Del` & Virtual Display Upgrades**:
-  - Routes `Ctrl+Alt+Del` via a cross-process `Global\Airhand.SendSAS` event to the Session 0 Windows service (`--service`) calling `sas.dll!SendSAS(FALSE)` with automatic `SoftwareSASGeneration` policy setup;
-  - Fixes lid-closed 30-second reconnect `NoDisplays` caused by `QueryDisplayConfig` returning `0x80070057` when headless;
-  - Persists the host's last primary monitor resolution & high refresh rate across restarts and adds a 5-second settle verification window so Windows does not snap the virtual display back to `1920×1080 @ 60Hz`;
-  - Adds Windows-only **Host encoder GPU preference** and **Virtual display GPU preference** (Auto / Integrated power saving / Discrete GPU).
-- **Desktop Console & Mobile Experience**:
-  - Refreshed multi-tab desktop console UI with 6 quality presets + custom settings and `Ctrl+Alt+Del` shortcut support;
-  - Automatically enables remote cursor drawing in Watch Mode and on live control downgrades across Desktop, Web, Android, and iOS;
-  - Android adds up to 120 fps support, foreground keepalive, a 3-tab detached shortcut keyboard, Watch Mode / host permission controls, and a lower-opacity touch-through `StatsHud`;
-  - iOS adds Watch Mode / host permission parity and a translucent touch-through composing bar.
-- **Installer, Logging & Release Pipeline**:
-  - Windows NSIS upgrades preserve the existing `Airhand` service and custom registry values, with a custom NSIS template that skips the "uninstall before installing" wizard page on upgrades;
-  - Unified `info` / `debug` / `warn` logging stratification across host modules (silent by default, toggleable via `AIRHAND_LOG` registry/env filter);
-  - Consolidated Apple (iOS + macOS arm64/x64) CI runner with DMG packaging retries and automated bilingual Release Notes.
+### Permissions & Security
+
+- **Watch Mode & granular per-session permissions**: Connect in full Control Mode or view-only Watch Mode, and toggle input control, clipboard, audio, privacy mode, and Windows elevated (UAC) control independently per session in real time.
+- **Invisible, click-through host security popup (Windows)**: Displays a compact, collapsible, semi-transparent control card on the host desktop that is completely hidden from remote capture (`WDA_EXCLUDEFROMCAPTURE`). Remote mouse movement and clicks pass straight through to underlying apps without triggering hover cursors, while moving the physical host mouse immediately restores local interaction.
+- **Cross-platform self-protection**:
+  - **Windows**: Adds 5-layer self-protection blocking remote input on Airhand's own windows and tray (while keeping the main window's top-right minimize/maximize/close controls usable), dynamic desktop-integrity UAC checks, restricted service DACL / config ACLs, and a watchdog circuit breaker;
+  - **macOS / Linux / Android**: Adds matching self-control guards (top-left traffic lights allowed on macOS, top-right controls on Linux X11, and system navigation escape hatch on Android).
+
+### Video, Virtual Display & Windows Experience
+
+- **Working remote `Ctrl+Alt+Del`**: In Windows service mode, `Ctrl+Alt+Del` is now routed to the Session 0 service, which configures `SoftwareSASGeneration` automatically and invokes `sas.dll!SendSAS(FALSE)`.
+- **Closed-lid reconnect & native high-refresh virtual display**:
+  - Fixes reconnects getting stuck on "No displays available" after closing a laptop lid and waiting past the 30-second linger window (handles `QueryDisplayConfig` `0x80070057` while headless);
+  - Persists your primary monitor's resolution and high refresh rate across restarts and verifies them for 5 seconds after enable so Windows does not snap the virtual display back to `1920×1080 @ 60Hz`.
+- **Encoder & Virtual Display GPU preferences (Windows)**: Independently choose Auto, Integrated (power saving), or Discrete GPU for both hardware encoding and the virtual display driver.
+
+### Console & Mobile
+
+- **Refreshed desktop console**: Streamlined multi-tab UI, 6 quality presets + custom controls, `Ctrl+Alt+Del` in the shortcut menu, and automatic remote cursor rendering in Watch Mode or on live permission downgrades across Desktop, Web, Android, and iOS.
+- **Android upgrades**: Up to 120 fps, foreground keepalive, 3-tab detached shortcut keyboard, Watch Mode & host permission controls, and a more translucent touch-through status overlay.
+- **iOS parity**: Adds Watch Mode, host permission controls, and a translucent touch-through composing bar.
+
+### Installer, Diagnostics & CI
+
+- **Seamless Windows in-place upgrades**: NSIS upgrades now preserve the existing `Airhand` service and custom registry values and skip the "uninstall before installing" wizard page.
+- **Stratified diagnostic logging**: Standardizes `info` / `debug` / `warn` levels across host modules—quiet by default, with full module-level diagnostics available on demand via `AIRHAND_LOG`.
+- **Release pipeline**: Consolidates Apple (iOS + macOS arm64/x64) builds with DMG packaging retries and automated bilingual Release Notes.

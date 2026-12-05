@@ -111,7 +111,7 @@ target\release\airhand.exe --stop          # stop the service and the tray befor
 target\release\airhand.exe --uninstall     # remove the service and the startup entry
 ```
 
-The service and the host log with `OutputDebugString`: run Sysinternals DebugView as administrator and enable Capture → Capture Global Win32. For a different log level, add `AIRHAND_LOG=debug` to the multi-string value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` and restart the service. While the service is installed, a debug build started from elsewhere still runs its own in-process host (with its own `config.toml` and control code).
+The service and the host log with `OutputDebugString`: run Sysinternals DebugView as administrator and enable Capture → Capture Global Win32. For a different log level, add `AIRHAND_LOG=debug,quinn=warn,quinn_proto=warn` (or scope to one module, e.g. `AIRHAND_LOG=info,airhand_lib::host::virtual_display=debug`) to the multi-string value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` and restart the service. By default only `info` logs are emitted with zero hot-path overhead. While the service is installed, a debug build started from elsewhere still runs its own in-process host (with its own `config.toml` and control code).
 
 ## Web console
 
@@ -181,7 +181,7 @@ There are two version numbers (`crates/airhand-proto/src/lib.rs`). Each must mat
 - `SIGNAL_VERSION` (10): the client and relay each report one version in `ClientHello` / `ServerHello`. The relay does not process further requests if it differs.
 - `SESSION_VERSION` (1): the host and controller check it in the authenticated end-to-end handshake. The relay does not see it; a mismatch prevents admission.
 
-During v10 development the wire format can change without keeping paths for older clients. Build the relay, desktop, Android and web service from the same revision rather than mixing earlier v10 builds. See [Protocol evolution](architecture.md#protocol-evolution) for codec conventions.
+Current builds use protocol v11 (adding granular session permissions, Watch Mode, and dual-track pairing). Update the relay, desktop, Android, iOS, and web service together; do not mix with earlier v10 builds. See [Protocol evolution](architecture.md#protocol-evolution) for codec conventions.
 
 Relay latency benchmark (local loopback over real QUIC, excluding media encode and decode):
 
