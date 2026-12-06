@@ -91,6 +91,24 @@ pub(crate) fn autostart_available(service_mode: bool, user_install: bool) -> boo
     }
 }
 
+#[cfg(debug_assertions)]
+pub(crate) fn dev_ui_test_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("AIRHAND_DEV_UI_TEST")
+            .map(|v| {
+                let trimmed = v.trim();
+                trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+            })
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) const fn dev_ui_test_enabled() -> bool {
+    false
+}
+
 pub struct AppState {
     hub: StatusHub,
     services: Mutex<Services>,
@@ -1622,6 +1640,9 @@ pub fn run() {
         std::process::exit(code);
     }
     init_logging();
+    if dev_ui_test_enabled() {
+        warn!("AIRHAND_DEV_UI_TEST=1 active: capture exclusion & physical input guard bypassed for debug UI testing");
+    }
     // Windows：为所有用户安装的 Airhand 由系统服务运行被控端；仅为当前用户安装的（没有系统服务）和调试构建直接运行时
     // 一样，被控端在本进程里运行。发布版没有安装时不能运行，提示运行安装程序
     #[cfg(windows)]

@@ -247,7 +247,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const telemetryMetrics = useMemo<TelemetryMetric[]>(() => {
     if (!live) return [];
     const targetFps = s.settings.fps;
-    const lowFps = st.fps > 0 && st.fps < Math.max(12, Math.floor(targetFps * 0.5));
+    // 静止画面时码率降到很低属于正常节能状态，仅在有实际码流传输时才把低帧率视为异常掉帧
+    const lowFps = st.kbps >= 150 && st.fps > 0 && st.fps < Math.max(12, Math.floor(targetFps * 0.5));
     const list: TelemetryMetric[] = [
       {
         id: "rtt",
@@ -283,7 +284,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         id: "encoder",
         label: CODEC_LABEL[s.encoder.codec],
         value: s.encoder.hardware ? t("session.hwShort") : t("session.swShort"),
-        severity: !s.encoder.hardware ? "warning" : "normal",
+        severity: "normal",
         title: s.encoder.name,
         icon: <Cpu size={11.5} strokeWidth={1.5} aria-hidden />,
       });

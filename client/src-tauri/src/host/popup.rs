@@ -369,7 +369,9 @@ mod win_impl {
         let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
         unsafe {
             // 禁止远程屏幕采集捕获宿主机安全浮窗
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            if !crate::dev_ui_test_enabled() {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
             // 强制 TopMost，防止被远程操控方调起遮挡窗口盖住
             let _ = SetWindowPos(
                 hwnd,
@@ -392,7 +394,9 @@ mod mac_impl {
     pub fn exclude_from_capture(window: &WebviewWindow) {
         if let Ok(ns_ptr) = window.ns_window() {
             let ns_win: &NSWindow = unsafe { &*(ns_ptr as *const NSWindow) };
-            ns_win.setSharingType(NSWindowSharingType::None);
+            if !crate::dev_ui_test_enabled() {
+                ns_win.setSharingType(NSWindowSharingType::None);
+            }
             let num = ns_win.windowNumber();
             if num > 0 {
                 super::POPUP_WINDOW_NUMBER.store(num as u32, super::Ordering::Release);

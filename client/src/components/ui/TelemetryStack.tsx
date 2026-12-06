@@ -56,6 +56,8 @@ function PillItem({
   metric,
   rank,
   total,
+  pillWidth,
+  collapsedPillWidth,
   expandedX,
   collapsedX,
   progress,
@@ -63,11 +65,14 @@ function PillItem({
   metric: TelemetryMetric;
   rank: number;
   total: number;
+  pillWidth: number;
+  collapsedPillWidth: number;
   expandedX: number;
   collapsedX: number;
   progress: MotionValue<number>;
 }) {
   const x = useTransform(progress, [0, 1], [collapsedX, expandedX]);
+  const width = useTransform(progress, [0, 1], [collapsedPillWidth, pillWidth]);
   const collapsedScale = Math.max(0.86, 1 - rank * 0.04);
   const scale = useTransform(progress, [0, 1], [collapsedScale, 1]);
   // 收起态保留不透明实色胶囊叠层感，内部文字随展开进度淡入，彻底避免底层文字透出重叠
@@ -80,14 +85,15 @@ function PillItem({
     <motion.span
       style={{
         x,
+        width,
         scale,
         opacity: pillOpacity,
         zIndex: total - rank,
-        transformOrigin: "left center",
+        transformOrigin: "right center",
       }}
       title={metric.title}
       className={cn(
-        "absolute top-0 left-0 inline-flex h-6 items-center overflow-hidden rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
+        "absolute top-0 right-0 inline-flex h-6 items-center justify-end overflow-hidden rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
         severityClass,
       )}
     >
@@ -163,15 +169,16 @@ export function TelemetryStack({
     });
   }, [progress]);
 
-  // Expanded layout uses canonical order (metrics order) so items never jump slots on hover
+  // 右锚定、向左展开：规范顺序从左到右排列，最末项贴紧 right: 0
   const expandedLayout = useMemo(() => {
     const offsets: Record<string, number> = {};
-    let cursor = 0;
-    for (const m of metrics) {
-      offsets[m.id] = cursor;
-      cursor += (widths[m.id] ?? 68) + EXPANDED_GAP_PX;
+    let rightCursor = 0;
+    for (let i = metrics.length - 1; i >= 0; i--) {
+      const m = metrics[i];
+      offsets[m.id] = -rightCursor;
+      rightCursor += (widths[m.id] ?? 68) + EXPANDED_GAP_PX;
     }
-    const totalExpanded = Math.max(0, cursor - (metrics.length > 0 ? EXPANDED_GAP_PX : 0));
+    const totalExpanded = Math.max(0, rightCursor - (metrics.length > 0 ? EXPANDED_GAP_PX : 0));
     return { offsets, totalExpanded };
   }, [metrics, widths]);
 
@@ -239,9 +246,11 @@ export function TelemetryStack({
           if (settledCollapsed && rank === 0) return null;
           const mWidth = widths[m.id] ?? 68;
           const collapsedScale = Math.max(0.86, 1 - rank * 0.04);
-          // In collapsed deck, align stacked items slightly right of the top pill
-          const peekRightEdge = topWidth + Math.min(MAX_STACK_PEEK_ITEMS, rank) * STACK_PEEK_PX;
-          const collapsedX = rank === 0 ? 0 : Math.max(0, peekRightEdge - mWidth * collapsedScale);
+          const collapsedPillWidth = rank === 0 ? mWidth : topWidth;
+          // 右锚定、向左叠放：底层胶囊右缘不超出 right: 0，左缘依次向左侧露出 5px
+          const peekOffset = Math.min(MAX_STACK_PEEK_ITEMS, rank) * STACK_PEEK_PX;
+          const collapsedX =
+            rank === 0 ? 0 : topWidth * collapsedScale - (topWidth + peekOffset);
           const expandedX = expandedLayout.offsets[m.id] ?? 0;
           return (
             <PillItem
@@ -249,6 +258,8 @@ export function TelemetryStack({
               metric={m}
               rank={rank}
               total={metrics.length}
+              pillWidth={mWidth}
+              collapsedPillWidth={collapsedPillWidth}
               collapsedX={collapsedX}
               expandedX={expandedX}
               progress={progress}
@@ -263,21 +274,21 @@ export function TelemetryStack({
               zIndex: metrics.length,
               transition: reduced
                 ? "none"
-                : "width 0.22s ease-out, background-color 0.22s ease-out, border-color 0.22s ease-out",
+                : "width 0.24s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.24s ease-out, border-color 0.24s ease-out",
             }}
             title={topMetric.title}
             className={cn(
-              "absolute top-0 left-0 inline-flex h-6 items-center overflow-hidden rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
+              "absolute top-0 right-0 inline-flex h-6 items-center overflow-hidden rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
               SEVERITY_CLASS[topMetric.severity ?? "normal"],
             )}
           >
             <AnimatePresence mode="wait" initial={false}>
               <motion.span
                 key={topMetric.id}
-                initial={reduced ? false : { y: 8, opacity: 0 }}
+                initial={reduced ? false : { y: 9, opacity: 0 }}
                 animate={{ y: 0, opacity: 1 }}
-                exit={reduced ? undefined : { y: -8, opacity: 0 }}
-                transition={{ duration: reduced ? 0 : 0.22, ease: "easeOut" }}
+                exit={reduced ? undefined : { y: -9, opacity: 0 }}
+                transition={{ duration: reduced ? 0 : 0.24, ease: [0.22, 1, 0.36, 1] }}
                 className="inline-flex items-center gap-1.5"
               >
                 {topMetric.icon}
