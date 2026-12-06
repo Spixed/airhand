@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { motion, useSpring, useTransform, type MotionValue } from "motion/react";
+import { AnimatePresence, motion, useSpring, useTransform, type MotionValue } from "motion/react";
 import { orderTelemetryMetrics, type TelemetrySeverity } from "../../lib/telemetry";
 import { cn } from "./cn";
 
@@ -38,6 +38,20 @@ const STACK_PEEK_PX = 5;
 const MAX_STACK_PEEK_ITEMS = 3;
 const EXPANDED_GAP_PX = 6;
 
+const SEVERITY_CLASS: Record<TelemetrySeverity, string> = {
+  normal: "border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]",
+  warning: "border-[#f59e0b] bg-[#fef3c7] text-[var(--warn)] dark:border-[#b45309] dark:bg-[#2b2111]",
+  danger: "border-[#ef4444] bg-[#fee2e2] text-[var(--danger)] dark:border-[#b91c1c] dark:bg-[#2c1518]",
+};
+
+function prefersReducedMotion(): boolean {
+  try {
+    return Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+  } catch {
+    return false;
+  }
+}
+
 function PillItem({
   metric,
   rank,
@@ -56,34 +70,32 @@ function PillItem({
   const x = useTransform(progress, [0, 1], [collapsedX, expandedX]);
   const collapsedScale = Math.max(0.86, 1 - rank * 0.04);
   const scale = useTransform(progress, [0, 1], [collapsedScale, 1]);
-  const collapsedOpacity = rank === 0 ? 1 : rank <= MAX_STACK_PEEK_ITEMS ? Math.max(0.38, 0.78 - rank * 0.16) : 0;
-  const opacity = useTransform(progress, [0, 1], [collapsedOpacity, 1]);
+  // 收起态保留不透明实色胶囊叠层感，内部文字随展开进度淡入，彻底避免底层文字透出重叠
+  const pillOpacity = useTransform(progress, [0, 1], [rank <= MAX_STACK_PEEK_ITEMS ? 1 : 0, 1]);
+  const contentOpacity = useTransform(progress, [0, 1], [rank === 0 ? 1 : 0, 1]);
 
-  const severityClass =
-    metric.severity === "danger"
-      ? "border-red-500/45 bg-red-500/12 text-[var(--danger)]"
-      : metric.severity === "warning"
-        ? "border-amber-500/45 bg-amber-500/12 text-[var(--warn)]"
-        : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]";
+  const severityClass = SEVERITY_CLASS[metric.severity ?? "normal"];
 
   return (
     <motion.span
       style={{
         x,
         scale,
-        opacity,
+        opacity: pillOpacity,
         zIndex: total - rank,
         transformOrigin: "left center",
       }}
       title={metric.title}
       className={cn(
-        "absolute top-0 left-0 inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
+        "absolute top-0 left-0 inline-flex h-6 items-center overflow-hidden rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
         severityClass,
       )}
     >
-      {metric.icon}
-      <span className="text-[var(--text-3)]">{metric.label}</span>
-      <span>{metric.value}</span>
+      <motion.span style={{ opacity: contentOpacity }} className="inline-flex items-center gap-1.5">
+        {metric.icon}
+        <span className="text-[var(--text-3)]">{metric.label}</span>
+        <span>{metric.value}</span>
+      </motion.span>
     </motion.span>
   );
 }
@@ -98,9 +110,12 @@ export function TelemetryStack({
   className,
 }: TelemetryStackProps) {
   const [expanded, setExpanded] = useState(false);
+  const [settledCollapsed, setSettledCollapsed] = useState(true);
   const [tick, setTick] = useState(0);
   const measureRefs = useRef(new Map<string, HTMLSpanElement>());
   const [widths, setWidths] = useState<Record<string, number>>({});
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
 
   const anomalyCount = useMemo(
     () => metrics.filter((m) => m.severity === "warning" || m.severity === "danger").length,
@@ -124,13 +139,29 @@ export function TelemetryStack({
       const el = measureRefs.current.get(m.id);
       if (el) next[m.id] = Math.ceil(el.getBoundingClientRect().width);
     }
-    setWidths(next);
+    setWidths((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(next);
+      if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === next[k])) {
+        return prev;
+      }
+      return next;
+    });
   }, [metricsSignature]);
 
   const progress = useSpring(expanded ? 1 : 0, SPRING_CONFIG);
   useEffect(() => {
+    if (expanded) setSettledCollapsed(false);
     progress.set(expanded ? 1 : 0);
   }, [expanded, progress]);
+
+  useEffect(() => {
+    return progress.on("change", (v) => {
+      if (!expandedRef.current && v <= 0.01) {
+        setSettledCollapsed(true);
+      }
+    });
+  }, [progress]);
 
   // Expanded layout uses canonical order (metrics order) so items never jump slots on hover
   const expandedLayout = useMemo(() => {
@@ -162,6 +193,9 @@ export function TelemetryStack({
   };
 
   if (metrics.length === 0) return null;
+
+  const topMetric = ordered[0];
+  const reduced = prefersReducedMotion();
 
   return (
     <button
@@ -202,10 +236,12 @@ export function TelemetryStack({
       <motion.span style={{ width: containerWidth }} className="relative block h-6 shrink-0">
         {metrics.map((m) => {
           const rank = rankById.get(m.id) ?? 0;
+          if (settledCollapsed && rank === 0) return null;
           const mWidth = widths[m.id] ?? 68;
+          const collapsedScale = Math.max(0.86, 1 - rank * 0.04);
           // In collapsed deck, align stacked items slightly right of the top pill
           const peekRightEdge = topWidth + Math.min(MAX_STACK_PEEK_ITEMS, rank) * STACK_PEEK_PX;
-          const collapsedX = rank === 0 ? 0 : Math.max(0, peekRightEdge - mWidth);
+          const collapsedX = rank === 0 ? 0 : Math.max(0, peekRightEdge - mWidth * collapsedScale);
           const expandedX = expandedLayout.offsets[m.id] ?? 0;
           return (
             <PillItem
@@ -219,6 +255,38 @@ export function TelemetryStack({
             />
           );
         })}
+
+        {settledCollapsed && topMetric && (
+          <span
+            style={{
+              width: topWidth,
+              zIndex: metrics.length,
+              transition: reduced
+                ? "none"
+                : "width 0.22s ease-out, background-color 0.22s ease-out, border-color 0.22s ease-out",
+            }}
+            title={topMetric.title}
+            className={cn(
+              "absolute top-0 left-0 inline-flex h-6 items-center overflow-hidden rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
+              SEVERITY_CLASS[topMetric.severity ?? "normal"],
+            )}
+          >
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={topMetric.id}
+                initial={reduced ? false : { y: 8, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                exit={reduced ? undefined : { y: -8, opacity: 0 }}
+                transition={{ duration: reduced ? 0 : 0.22, ease: "easeOut" }}
+                className="inline-flex items-center gap-1.5"
+              >
+                {topMetric.icon}
+                <span className="text-[var(--text-3)]">{topMetric.label}</span>
+                <span>{topMetric.value}</span>
+              </motion.span>
+            </AnimatePresence>
+          </span>
+        )}
       </motion.span>
     </button>
   );

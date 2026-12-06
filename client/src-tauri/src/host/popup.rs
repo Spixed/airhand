@@ -83,6 +83,21 @@ pub fn popup_height_for(controller_count: usize) -> i32 {
     112 + rows * 124
 }
 
+/// 缩放浮窗时严格保持窗口右下角屏幕坐标不变，并做工作区边界 clamp。
+pub fn anchor_bottom_right_on_resize(
+    old_x: i32,
+    old_y: i32,
+    old_w: i32,
+    old_h: i32,
+    new_w: i32,
+    new_h: i32,
+    area: WorkArea,
+) -> (i32, i32) {
+    let target_x = old_x + old_w - new_w;
+    let target_y = old_y + old_h - new_h;
+    clamp_to_work_area(target_x, target_y, new_w, new_h, area)
+}
+
 pub fn resize_popup(app: &AppHandle, width: f64, height: f64) {
     if !width.is_finite() || !height.is_finite() {
         return;
@@ -102,25 +117,15 @@ pub fn resize_popup(app: &AppHandle, width: f64, height: f64) {
             let new_phys_h = (h_logical * scale).round() as i32;
 
             if let (Ok(pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) {
-                let center_x = pos.x + (old_size.width as i32) / 2;
-                let center_y = pos.y + (old_size.height as i32) / 2;
-                let area_center_x = (area.left + area.right) / 2;
-                let area_center_y = (area.top + area.bottom) / 2;
-
-                // 靠右半边时按右边缘对齐缩放，靠左半边时按左边缘对齐缩放
-                let target_x = if center_x >= area_center_x {
-                    pos.x + old_size.width as i32 - new_phys_w
-                } else {
-                    pos.x
-                };
-                // 靠下半边时按底边缘对齐缩放，避免折叠时浮窗往上跳
-                let target_y = if center_y >= area_center_y {
-                    pos.y + old_size.height as i32 - new_phys_h
-                } else {
-                    pos.y
-                };
-
-                let (cx, cy) = clamp_to_work_area(target_x, target_y, new_phys_w, new_phys_h, area);
+                let (cx, cy) = anchor_bottom_right_on_resize(
+                    pos.x,
+                    pos.y,
+                    old_size.width as i32,
+                    old_size.height as i32,
+                    new_phys_w,
+                    new_phys_h,
+                    area,
+                );
                 let _ = window.set_size(LogicalSize::new(w_logical, h_logical));
                 let _ = window.set_position(PhysicalPosition::new(cx, cy));
             } else {
@@ -436,5 +441,9 @@ mod tests {
                 2080 - (236.0_f64 * 1.5).round() as i32 - (POPUP_MARGIN as f64 * 1.5).round() as i32
             )
         );
+
+        // 缩放时保持右下角不动并钳制在工作区内
+        let (rx, ry) = anchor_bottom_right_on_resize(1560, 842, 344, 182, 306, 42, area);
+        assert_eq!((rx + 306, ry + 42), (1560 + 344, 842 + 182));
     }
 }

@@ -38,7 +38,7 @@ export function Switch({
       aria-labelledby={ariaLabelledBy}
       onCheckedChange={(next) => onCheckedChange?.(next)}
       className={cn(
-        "relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full p-[3px]",
+        "relative inline-block h-[22px] w-[38px] shrink-0 cursor-pointer rounded-full p-0 border-0 leading-none align-middle",
         "bg-[var(--border-strong)] transition-colors duration-150 ease-out",
         "data-[checked]:bg-[var(--emerald)]",
         "data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45",
@@ -48,9 +48,9 @@ export function Switch({
     >
       <BaseSwitch.Thumb
         className={cn(
-          "pointer-events-none block h-4 w-4 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.25)]",
+          "pointer-events-none absolute top-[3px] left-[3px] block h-4 w-4 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.25)]",
           "transition-transform duration-150 ease-out",
-          "data-[checked]:translate-x-4 data-[unchecked]:translate-x-0",
+          "data-[checked]:translate-x-[16px] data-[unchecked]:translate-x-0",
         )}
       />
     </BaseSwitch.Root>

@@ -1077,9 +1077,26 @@ pub fn save_code(code: Option<Reclaim>) -> Result<()> {
     })
 }
 
+static AUTOSTART_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicBool> =
+    std::sync::OnceLock::new();
+
+fn autostart_cell() -> &'static std::sync::atomic::AtomicBool {
+    AUTOSTART_RUNTIME.get_or_init(|| std::sync::atomic::AtomicBool::new(settings().autostart))
+}
+
+/// 当前生效的「开机自动启动」开关（运行中修改后立即可见）。
+pub fn autostart() -> bool {
+    autostart_cell().load(AtomicOrdering::Acquire)
+}
+
+pub fn set_runtime_autostart(on: bool) {
+    autostart_cell().store(on, AtomicOrdering::Release);
+}
+
 /// 保存开机自动启动的设置（macOS：登录时自动启动的记录）
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn save_autostart(on: bool) -> Result<()> {
+    set_runtime_autostart(on);
     edit(|doc| {
         put_autostart(doc, on);
         Ok(())

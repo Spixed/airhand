@@ -179,14 +179,21 @@ function BentoRow({
   title,
   desc,
   control,
+  stacked = false,
 }: {
   icon: ReactNode;
   title: string;
   desc: string;
   control: ReactNode;
+  stacked?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 border-b border-[var(--divider)] px-4 py-3 last:border-b-0">
+    <div
+      className={cn(
+        "flex gap-3 border-b border-[var(--divider)] px-4 py-3 last:border-b-0",
+        stacked ? "flex-col items-stretch" : "items-center justify-between",
+      )}
+    >
       <div className="flex items-start gap-2.5 min-w-0">
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]">
           {icon}
@@ -196,7 +203,7 @@ function BentoRow({
           <div className="mt-0.5 text-[12px] leading-snug text-[var(--text-2)]">{desc}</div>
         </div>
       </div>
-      <div className="shrink-0">{control}</div>
+      <div className={cn("shrink-0", stacked && "pl-[38px]")}>{control}</div>
     </div>
   );
 }
@@ -205,7 +212,9 @@ function GeneralSection() {
   const t = useT();
   const lang = useLang();
   const themeMode = useThemeMode();
+  const app = useStore((s) => s.app);
   const gs = useStore((s) => s.generalSettings);
+  const autostartAvailable = Boolean(app?.autostartAvailable);
   const defaultMouseMode = useStore((s) => s.defaultMouseMode);
   const [err, setErr] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -234,7 +243,7 @@ function GeneralSection() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         {/* Card 1: 常规与外观 */}
         <Card title={t("settings.card.general")} padding="none">
           {api.kind === "desktop" && (
@@ -242,12 +251,19 @@ function GeneralSection() {
               <BentoRow
                 icon={<Power size={14} strokeWidth={1.5} aria-hidden />}
                 title={t("settings.autostart")}
-                desc={t("settings.autostartDesc")}
+                desc={
+                  autostartAvailable
+                    ? t("settings.autostartDesc")
+                    : `${t("settings.autostartDesc")} · ${t("settings.autostartInstalledOnly")}`
+                }
                 control={
                   <Switch
-                    checked={gs?.autostart ?? false}
-                    disabled={!gs}
-                    onCheckedChange={(checked) => void patch({ autostart: checked })}
+                    checked={autostartAvailable ? (gs?.autostart ?? false) : false}
+                    disabled={!gs || !autostartAvailable}
+                    onCheckedChange={(checked) => {
+                      if (!autostartAvailable) return;
+                      void patch({ autostart: checked });
+                    }}
                   />
                 }
               />
@@ -344,6 +360,7 @@ function GeneralSection() {
             </>
           )}
           <BentoRow
+            stacked
             icon={<Mouse size={14} strokeWidth={1.5} aria-hidden />}
             title={t("settings.defaultMouse")}
             desc={t("settings.defaultMouseDesc")}
@@ -434,7 +451,7 @@ function SecuritySection() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         <Card title={t("settings.card.hostAccess")} padding="none">
           <BentoRow
             icon={<Shield size={14} strokeWidth={1.5} aria-hidden />}
@@ -476,14 +493,16 @@ function SecuritySection() {
 
         <Card title={t("settings.card.security")} padding="none">
           <BentoRow
+            stacked
             icon={<Shield size={14} strokeWidth={1.5} aria-hidden />}
             title={t("host.authAndCode")}
             desc={t(`host.refresh.${host?.refreshPolicy ?? "afterSession"}` as MsgKey)}
             control={
-              <div className="flex flex-wrap justify-end gap-1.5">
+              <div className="flex flex-wrap items-center justify-start gap-2">
                 <Select<AuthMode>
                   value={host?.authMode ?? "temporaryOnly"}
                   disabled={!host}
+                  align="left"
                   ariaLabel={t("host.authAndCode")}
                   options={[
                     { value: "temporaryOnly", label: t("host.auth.temporaryOnly") },
@@ -495,6 +514,7 @@ function SecuritySection() {
                 <Select<RefreshPolicy>
                   value={host?.refreshPolicy ?? "afterSession"}
                   disabled={!host}
+                  align="left"
                   ariaLabel={t("host.authAndCode")}
                   options={[
                     { value: "afterSession", label: t("host.refresh.afterSession") },
@@ -574,8 +594,8 @@ function NetworkSection() {
   };
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      {/* 默认画质与编码（宽卡） */}
+    <div className="flex flex-col gap-4">
+      {/* 默认画质与编码（全宽） */}
       <Card
         title={
           <span className="inline-flex items-center gap-2">
@@ -584,10 +604,9 @@ function NetworkSection() {
           </span>
         }
         description={t("settings.defaultQualityDesc")}
-        className="lg:col-span-2"
-        padding="md"
+        padding="none"
       >
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-3.5 px-5 py-4">
           <SegmentedControl
             size="sm"
             wrap
@@ -685,89 +704,93 @@ function NetworkSection() {
         </div>
       </Card>
 
-      {/* GPU 偏好卡片 */}
-      {api.kind === "desktop" && (
-        <Card
-          title={
-            <span className="inline-flex items-center gap-2">
-              <Cpu size={15} strokeWidth={1.5} aria-hidden />
-              <span>{t("settings.card.gpu")}</span>
-            </span>
-          }
-          padding="md"
-          className="flex flex-col gap-4"
-        >
-          <div className="flex flex-col gap-2">
-            <div>
-              <div className="text-[13.5px] font-medium text-[var(--text)]">{t("settings.encoderGpu")}</div>
-              <p className="mt-0.5 text-[12px] text-[var(--text-2)]">{t("settings.encoderGpuDesc")}</p>
-            </div>
-            {gpuErr && (
-              <div className="error-box left" role="alert">
-                <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
-                <span>{gpuErr}</span>
+      {(api.kind === "desktop" || api.serverSettings) && (
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+          {/* GPU 偏好卡片 */}
+          {api.kind === "desktop" && (
+            <Card
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <Cpu size={15} strokeWidth={1.5} aria-hidden />
+                  <span>{t("settings.card.gpu")}</span>
+                </span>
+              }
+              padding="md"
+              className="flex flex-col gap-4"
+            >
+              <div className="flex flex-col gap-2">
+                <div>
+                  <div className="text-[13.5px] font-medium text-[var(--text)]">{t("settings.encoderGpu")}</div>
+                  <p className="mt-0.5 text-[12px] text-[var(--text-2)]">{t("settings.encoderGpuDesc")}</p>
+                </div>
+                {gpuErr && (
+                  <div className="error-box left" role="alert">
+                    <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
+                    <span>{gpuErr}</span>
+                  </div>
+                )}
+                <SegmentedControl<EncoderGpuPreference>
+                  size="sm"
+                  fullWidth
+                  ariaLabel={t("settings.encoderGpu")}
+                  value={gs?.encoderGpu ?? "auto"}
+                  options={(["auto", "integrated", "discrete"] as const).map((pref) => ({
+                    value: pref,
+                    label: t(`settings.encoderGpu.${pref}`),
+                    disabled: !gs,
+                  }))}
+                  onChange={(pref) => void setEncoderGpu(pref)}
+                />
               </div>
-            )}
-            <SegmentedControl<EncoderGpuPreference>
-              size="sm"
-              fullWidth
-              ariaLabel={t("settings.encoderGpu")}
-              value={gs?.encoderGpu ?? "auto"}
-              options={(["auto", "integrated", "discrete"] as const).map((pref) => ({
-                value: pref,
-                label: t(`settings.encoderGpu.${pref}`),
-                disabled: !gs,
-              }))}
-              onChange={(pref) => void setEncoderGpu(pref)}
-            />
-          </div>
 
-          {OS === "win" && (
-            <div className="flex flex-col gap-2 border-t border-[var(--divider)] pt-3.5">
-              <div>
-                <div className="text-[13.5px] font-medium text-[var(--text)]">{t("settings.virtualDisplayGpu")}</div>
-                <p className="mt-0.5 text-[12px] text-[var(--text-2)]">{t("settings.virtualDisplayGpuDesc")}</p>
-              </div>
-              {vddGpuErr && (
-                <div className="error-box left" role="alert">
-                  <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
-                  <span>{vddGpuErr}</span>
+              {OS === "win" && (
+                <div className="flex flex-col gap-2 border-t border-[var(--divider)] pt-3.5">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[var(--text)]">{t("settings.virtualDisplayGpu")}</div>
+                    <p className="mt-0.5 text-[12px] text-[var(--text-2)]">{t("settings.virtualDisplayGpuDesc")}</p>
+                  </div>
+                  {vddGpuErr && (
+                    <div className="error-box left" role="alert">
+                      <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
+                      <span>{vddGpuErr}</span>
+                    </div>
+                  )}
+                  <SegmentedControl<EncoderGpuPreference>
+                    size="sm"
+                    fullWidth
+                    ariaLabel={t("settings.virtualDisplayGpu")}
+                    value={gs?.virtualDisplayGpu ?? "auto"}
+                    options={(["auto", "integrated", "discrete"] as const).map((pref) => ({
+                      value: pref,
+                      label: t(`settings.virtualDisplayGpu.${pref}`),
+                      disabled: !gs,
+                    }))}
+                    onChange={(pref) => void setVirtualDisplayGpu(pref)}
+                  />
                 </div>
               )}
-              <SegmentedControl<EncoderGpuPreference>
-                size="sm"
-                fullWidth
-                ariaLabel={t("settings.virtualDisplayGpu")}
-                value={gs?.virtualDisplayGpu ?? "auto"}
-                options={(["auto", "integrated", "discrete"] as const).map((pref) => ({
-                  value: pref,
-                  label: t(`settings.virtualDisplayGpu.${pref}`),
-                  disabled: !gs,
-                }))}
-                onChange={(pref) => void setVirtualDisplayGpu(pref)}
-              />
-            </div>
+            </Card>
           )}
-        </Card>
-      )}
 
-      {/* 中转服务器表单 */}
-      {api.serverSettings && (
-        <Card
-          title={
-            <span className="inline-flex items-center gap-2">
-              <Server size={15} strokeWidth={1.5} aria-hidden />
-              <span>{t("settings.card.server")}</span>
-            </span>
-          }
-          padding="md"
-        >
-          <ServerForm
-            onSaved={(_cfg, changed) => {
-              if (changed) store.serverSwitched();
-            }}
-          />
-        </Card>
+          {/* 中转服务器表单 */}
+          {api.serverSettings && (
+            <Card
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <Server size={15} strokeWidth={1.5} aria-hidden />
+                  <span>{t("settings.card.server")}</span>
+                </span>
+              }
+              padding="md"
+            >
+              <ServerForm
+                onSaved={(_cfg, changed) => {
+                  if (changed) store.serverSwitched();
+                }}
+              />
+            </Card>
+          )}
+        </div>
       )}
     </div>
   );

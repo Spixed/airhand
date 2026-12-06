@@ -21,6 +21,8 @@ export function PairedDevicesView() {
   const t = useT();
   const lang = useLang();
   const hostState = useStore((s) => s.hostState);
+  const app = useStore((s) => s.app);
+  const uacAvailable = Boolean(hostState?.uacAvailable ?? app?.uacAvailable);
   const [list, setList] = useState<PairedDevice[]>(hostState?.pairedDevices ?? []);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [err, setErr] = useState<string | null>(null);
@@ -89,7 +91,9 @@ export function PairedDevicesView() {
         <div className="flex flex-col gap-3.5">
           {list.map((d) => {
             const noteVal = notes[d.key] ?? d.note;
-            const enabledCount = PERM_KEYS.filter((k) => d.permissions[k]).length;
+            const enabledCount = PERM_KEYS.filter((k) =>
+              k === "adminUac" ? uacAvailable && d.permissions[k] : d.permissions[k],
+            ).length;
             return (
               <Card key={d.key} padding="md" className="flex flex-col gap-3.5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -102,7 +106,7 @@ export function PairedDevicesView() {
                         {t("paired.trustedBadge")}
                       </Badge>
                       <Badge>{t("paired.permSummary", { count: enabledCount })}</Badge>
-                      {OS === "win" && d.permissions.adminUac && (
+                      {OS === "win" && uacAvailable && d.permissions.adminUac && (
                         <Badge variant="warning">{t("paired.uacBadge")}</Badge>
                       )}
                       <span className="font-mono text-[11.5px] text-[var(--text-3)] tabular-nums">
@@ -153,24 +157,36 @@ export function PairedDevicesView() {
                 </div>
 
                 <div className="perm-grid">
-                  {PERM_KEYS.map((k) => (
-                    <div key={k} className="perm-item">
-                      <span>{t(`paired.perm.${k}` as MsgKey)}</span>
-                      <Switch
-                        checked={d.permissions[k]}
-                        onCheckedChange={(checked) =>
-                          void run(() =>
-                            api.hostPairedUpdate(d.key, {
-                              permissions: { ...d.permissions, [k]: checked },
-                            }),
-                          )
-                        }
-                      />
-                    </div>
-                  ))}
+                  {PERM_KEYS.map((k) => {
+                    const uacDisabled = k === "adminUac" && !uacAvailable;
+                    return (
+                      <div key={k} className="perm-item">
+                        <div className="flex flex-col min-w-0">
+                          <span>{t(`paired.perm.${k}` as MsgKey)}</span>
+                          {uacDisabled && (
+                            <span className="text-[11px] leading-tight text-[var(--text-3)]">
+                              {t("paired.uacServiceOnly")}
+                            </span>
+                          )}
+                        </div>
+                        <Switch
+                          checked={uacDisabled ? false : d.permissions[k]}
+                          disabled={uacDisabled}
+                          onCheckedChange={(checked) => {
+                            if (uacDisabled) return;
+                            void run(() =>
+                              api.hostPairedUpdate(d.key, {
+                                permissions: { ...d.permissions, [k]: checked },
+                              }),
+                            );
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
 
-                {OS === "win" && d.permissions.adminUac && (
+                {OS === "win" && uacAvailable && d.permissions.adminUac && (
                   <div className="uu-banner-warn">
                     <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
                     <span>{t("paired.uacWarning")}</span>

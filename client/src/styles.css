@@ -2286,7 +2286,7 @@ input[type="range"]::-webkit-slider-thumb {
 .settings-sticky-head {
   position: sticky;
   top: -24px;
-  z-index: 5;
+  z-index: 30;
   background: var(--bg);
   margin: -24px 0 0;
   padding: 20px 0 0;

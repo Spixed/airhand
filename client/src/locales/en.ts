@@ -534,6 +534,7 @@ const en: Record<MsgKey, Msg> = {
   "devices.terminalAction": "Terminal",
   "devices.statusOnline": "Online",
   "devices.statusOffline": "Offline",
+  "devices.statusConnected": "Connected",
 
   "paired.title": "Paired Devices",
   "paired.subtitle": "Manage trusted controller permissions. Sensitive changes require physical input on this device",
@@ -555,6 +556,7 @@ const en: Record<MsgKey, Msg> = {
   "paired.perm.privacy": "Privacy mode",
   "paired.perm.adminUac": "Admin UAC elevation",
   "paired.uacWarning": "Admin UAC elevation enabled: this controller can interact with elevated windows and UAC prompts. Grant only to fully trusted devices.",
+  "paired.uacServiceOnly": "Requires Windows Service mode",
   "paired.trustedBadge": "Trusted",
   "paired.uacBadge": "Admin UAC",
   "paired.permSummary": "{count} permissions enabled",
@@ -566,6 +568,7 @@ const en: Record<MsgKey, Msg> = {
   "settings.tab.about": "About",
   "settings.autostart": "Launch on startup",
   "settings.autostartDesc": "Start Airhand background host service when your computer boots",
+  "settings.autostartInstalledOnly": "Installed builds only",
   "settings.startMinimized": "Start minimized to tray",
   "settings.startMinimizedDesc": "When off, launching the app opens the main console window directly",
   "settings.aboutTitle": "About & Diagnostics",

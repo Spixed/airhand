@@ -2,10 +2,12 @@
   var lastRenderedKey = "";
   var collapsed = false;
   var lastSizeKey = "";
-  var resizeTimer = 0;
+  var collapseTimer = 0;
+  var collapseTransitionHandler = null;
+  var lastUacAvailable = false;
   var IS_WINDOWS = typeof navigator !== "undefined" && /Win/.test(navigator.platform || navigator.userAgent || "");
   var EXPANDED_WIDTH = 344;
-  var HOVER_BUFFER_PX = 76;
+  var HOVER_BUFFER_PX = 96;
 
   // Pending presets keyed by sessionId so users can toggle files/clipboard/UAC before allowing
   var pendingPresets = {};
@@ -30,6 +32,18 @@
     invoke("host_popup_resize", { width: width, height: height }).catch(function () {});
   }
 
+  function cancelCollapseWait() {
+    if (collapseTimer) {
+      clearTimeout(collapseTimer);
+      collapseTimer = 0;
+    }
+    var card = document.getElementById("card");
+    if (card && collapseTransitionHandler) {
+      card.removeEventListener("transitionend", collapseTransitionHandler);
+    }
+    collapseTransitionHandler = null;
+  }
+
   function measureExpandedHeight() {
     var drawerInner = document.getElementById("drawerInner");
     if (!drawerInner) return 120;
@@ -38,37 +52,35 @@
   }
 
   function measureCollapsedSize() {
+    var card = document.getElementById("card");
     var capsule = document.getElementById("capsuleBar");
     var textEl = document.getElementById("capsuleText");
-    var textW = textEl ? textEl.scrollWidth : 120;
-    // Left padding(11) + dot(7) + gap(7) + text + gap(8) + 3 icon buttons(~86) + right pad(7) + hover buffer
-    var baseW = Math.max(220, Math.min(EXPANDED_WIDTH, 11 + 7 + 7 + textW + 8 + 90 + 7 + HOVER_BUFFER_PX));
-    var h = capsule ? Math.max(38, Math.ceil(capsule.getBoundingClientRect().height) + 12) : 42;
-    return { w: baseW, h: h };
+    var actionsEl = document.getElementById("capsuleActions");
+    var textW = textEl ? Math.min(180, textEl.scrollWidth) : 120;
+    var btnCount = actionsEl ? actionsEl.children.length : 3;
+    var actionsW = btnCount * 28 + Math.max(0, btnCount - 1) * 2;
+    // .card.collapsed: pad-l(11) + pad-r(7) + border(2) + dot(7) + gap(7) + gap(8) = 42
+    var collapsedW = Math.max(210, Math.min(EXPANDED_WIDTH, 42 + textW + actionsW));
+    var cardH = card ? Math.ceil(card.getBoundingClientRect().height) : 0;
+    var capH = capsule ? Math.ceil(capsule.getBoundingClientRect().height) + 12 : 38;
+    var h = Math.max(38, cardH || capH);
+    return { w: collapsedW + HOVER_BUFFER_PX, h: h };
   }
 
-  function syncWindowSize(delayCollapse) {
-    if (resizeTimer) {
-      clearTimeout(resizeTimer);
-      resizeTimer = 0;
-    }
+  function syncWindowSize() {
     if (!collapsed) {
       requestAnimationFrame(function () {
+        if (collapsed) return;
         sendResize(EXPANDED_WIDTH, measureExpandedHeight());
       });
       return;
     }
-    var runCollapseResize = function () {
-      resizeTimer = 0;
-      if (!collapsed) return;
+    if (collapseTimer) return;
+    requestAnimationFrame(function () {
+      if (!collapsed || collapseTimer) return;
       var s = measureCollapsedSize();
       sendResize(s.w, s.h);
-    };
-    if (delayCollapse) {
-      resizeTimer = setTimeout(runCollapseResize, 360);
-    } else {
-      requestAnimationFrame(runCollapseResize);
-    }
+    });
   }
 
   function formatError(err) {
@@ -87,17 +99,48 @@
   function showError(msg) {
     var el = document.getElementById("err");
     if (el) el.textContent = formatError(msg);
-    if (!collapsed) syncWindowSize(false);
+    if (!collapsed) syncWindowSize();
   }
 
   function setCollapsed(next) {
-    var changed = collapsed !== !!next;
-    collapsed = !!next;
+    var want = !!next;
+    if (collapsed === want) return;
+    collapsed = want;
+    cancelCollapseWait();
     var card = document.getElementById("card");
-    if (card) card.classList.toggle("collapsed", collapsed);
-    if (changed) {
-      syncWindowSize(collapsed);
+    if (!card) return;
+
+    if (!collapsed) {
+      // 展开：先撑大透明窗口（.card 钉在右下角，胶囊位置 0 位移），下一帧再播放弹性展开动画
+      sendResize(EXPANDED_WIDTH, measureExpandedHeight());
+      requestAnimationFrame(function () {
+        if (collapsed) return;
+        card.classList.remove("collapsed");
+        setTimeout(function () {
+          if (!collapsed) sendResize(EXPANDED_WIDTH, measureExpandedHeight());
+        }, 520);
+      });
+      return;
     }
+
+    // 收起：先播放向下/向右缩回动画，动画完成后再裁小窗口并保留左侧 96px hover 缓冲
+    card.classList.add("collapsed");
+    var finished = false;
+    var finishCollapse = function () {
+      if (finished) return;
+      finished = true;
+      cancelCollapseWait();
+      if (!collapsed) return;
+      var s = measureCollapsedSize();
+      sendResize(s.w, s.h);
+    };
+    collapseTransitionHandler = function (e) {
+      if (e.target === card && (e.propertyName === "width" || e.propertyName === "border-radius")) {
+        finishCollapse();
+      }
+    };
+    card.addEventListener("transitionend", collapseTransitionHandler);
+    collapseTimer = setTimeout(finishCollapse, 380);
   }
 
   function svgEl(pathD, extraAttrs) {
@@ -159,6 +202,7 @@
         var merged = Object.assign({}, preset, {
           watch: true,
           control: decision === "allowControl",
+          adminUac: lastUacAvailable ? !!preset.adminUac : false,
         });
         delete pendingPresets[sid];
         return invoke("host_session_grant_permissions", { sessionId: sid, permissions: merged }).catch(function () {});
@@ -242,7 +286,9 @@
     if (!container) return;
 
     var list = (state && state.controllers) || [];
-    var renderKey = JSON.stringify({ list: list, presets: pendingPresets });
+    var uacAvailable = Boolean(state && state.uacAvailable);
+    lastUacAvailable = uacAvailable;
+    var renderKey = JSON.stringify({ list: list, presets: pendingPresets, uacAvailable: uacAvailable });
     if (renderKey === lastRenderedKey) return;
     lastRenderedKey = renderKey;
 
@@ -251,7 +297,7 @@
       if (headerSafety) headerSafety.textContent = "---";
       if (capsuleText) capsuleText.textContent = "Airhand";
       renderCapsuleActions([], null);
-      syncWindowSize(false);
+      syncWindowSize();
       return;
     }
 
@@ -319,16 +365,22 @@
         if (IS_WINDOWS) presetPairs.push(["adminUac", "UAC"]);
         presetPairs.forEach(function (pair) {
           var key = pair[0];
+          var uacDisabled = key === "adminUac" && !uacAvailable;
           var btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "act-btn" + (preset[key] ? " on" : "");
+          btn.className = "act-btn" + (!uacDisabled && preset[key] ? " on" : "");
           btn.textContent = pair[1];
-          btn.onclick = function () {
-            preset[key] = !preset[key];
-            if (key === "adminUac" && preset.adminUac) preset.control = true;
-            lastRenderedKey = "";
-            render(state);
-          };
+          if (uacDisabled) {
+            btn.disabled = true;
+            btn.title = "仅系统服务模式可用";
+          } else {
+            btn.onclick = function () {
+              preset[key] = !preset[key];
+              if (key === "adminUac" && preset.adminUac) preset.control = true;
+              lastRenderedKey = "";
+              render(state);
+            };
+          }
           presetToggles.appendChild(btn);
         });
         wrap.appendChild(presetToggles);
@@ -376,16 +428,23 @@
         if (IS_WINDOWS) permPairs.push(["adminUac", "UAC"]);
         permPairs.forEach(function (pair) {
           var key = pair[0];
+          var uacDisabled = key === "adminUac" && !uacAvailable;
           var btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "act-btn" + (p[key] ? " on" : "");
+          btn.className = "act-btn" + (!uacDisabled && p[key] ? " on" : "");
           btn.textContent = pair[1];
-          btn.onclick = function () {
-            var next = Object.assign({}, p);
-            next[key] = !p[key];
-            if (key === "adminUac" && next.adminUac) next.control = true;
-            act("host_session_grant_permissions", { sessionId: sid, permissions: next });
-          };
+          if (uacDisabled) {
+            btn.disabled = true;
+            btn.title = "仅系统服务模式可用";
+          } else {
+            btn.onclick = function () {
+              var next = Object.assign({}, p);
+              next[key] = !p[key];
+              if (!uacAvailable) next.adminUac = false;
+              if (key === "adminUac" && next.adminUac) next.control = true;
+              act("host_session_grant_permissions", { sessionId: sid, permissions: next });
+            };
+          }
           toggles.appendChild(btn);
         });
         wrap.appendChild(toggles);
@@ -417,7 +476,7 @@
       container.appendChild(wrap);
     });
 
-    syncWindowSize(false);
+    syncWindowSize();
   }
 
   function act(cmd, args) {
@@ -478,7 +537,7 @@
         dragging = false;
       });
     }
-    syncWindowSize(false);
+    syncWindowSize();
     refresh();
     setInterval(refresh, 1200);
   });

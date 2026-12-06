@@ -550,6 +550,7 @@ export default {
   "devices.terminalAction": "终端",
   "devices.statusOnline": "在线",
   "devices.statusOffline": "离线",
+  "devices.statusConnected": "会话中",
 
   // 已配对设备（信任管理）
   "paired.title": "已配对设备",
@@ -572,6 +573,7 @@ export default {
   "paired.perm.privacy": "防窥模式",
   "paired.perm.adminUac": "高权限 UAC 提权",
   "paired.uacWarning": "已开启高权限 UAC 提权：该设备将能操作本机管理员权限窗口与 UAC 对话框，请仅对绝对可信设备开启。",
+  "paired.uacServiceOnly": "仅系统服务模式可用",
   "paired.trustedBadge": "已信任",
   "paired.uacBadge": "高权限 UAC",
   "paired.permSummary": "已开启 {count} 项权限",
@@ -584,6 +586,7 @@ export default {
   "settings.tab.about": "关于",
   "settings.autostart": "开机自启动",
   "settings.autostartDesc": "随系统启动 Airhand 后台服务，随时等待被控或快速连接",
+  "settings.autostartInstalledOnly": "仅安装版可用",
   "settings.startMinimized": "启动时静默最小化到托盘",
   "settings.startMinimizedDesc": "关闭后启动应用将直接打开主窗口（开机自启仍保持后台静默）",
   "settings.aboutTitle": "关于与诊断",

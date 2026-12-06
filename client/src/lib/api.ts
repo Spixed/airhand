@@ -156,6 +156,8 @@ export interface AppInfo {
   lang: Lang;
   /** 配置文件（也保存着"我的设备"）的路径；网页版没有 */
   configPath?: string | null;
+  uacAvailable?: boolean;
+  autostartAvailable?: boolean;
 }
 
 /** 中转服务器的设置（桌面版，与 Rust 的 config::ServerConfig 对应） */
@@ -316,6 +318,7 @@ export interface HostStateSnapshot {
   serverState: ServerState;
   controllers: ControllerInfo[];
   pairedDevices: PairedDevice[];
+  uacAvailable?: boolean;
 }
 
 export interface GeneralSettingsSnapshot {

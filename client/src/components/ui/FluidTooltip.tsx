@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -226,8 +227,10 @@ export function FluidTooltipGroup({
       ? "none"
       : "transform 0.36s cubic-bezier(0.16, 1, 0.3, 1)";
 
+  const contextValue = useMemo(() => ({ register, show, hide }), [register, show, hide]);
+
   return (
-    <FluidTooltipContext.Provider value={{ register, show, hide }}>
+    <FluidTooltipContext.Provider value={contextValue}>
       <div ref={groupRef} className={cn("relative flex items-center", className)}>
         {children}
 
@@ -314,8 +317,10 @@ export function FluidTooltipAnchor({
   }, [ctx, id, label]);
 
   useEffect(() => {
-    return () => ctx?.register(id, label, null);
-  }, [ctx, id, label]);
+    return () => {
+      ctx?.register(id, "", null);
+    };
+  }, [ctx, id]);
 
   return (
     <div

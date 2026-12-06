@@ -180,21 +180,21 @@ export function DevicesView() {
             <Card
               key={d.code}
               padding="sm"
-              className="flex flex-col justify-between gap-3 transition-colors duration-150 hover:border-[var(--border-strong)]"
+              className="min-w-0 w-full flex flex-col justify-between gap-3 transition-colors duration-150 hover:border-[var(--border-strong)]"
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-start gap-2.5 min-w-0">
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]">
                     <PlatformIcon os={d.os} />
                   </span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 shrink-0 rounded-full",
-                          live ? "bg-[var(--emerald)]" : "bg-[var(--text-3)]",
-                        )}
-                      />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {live && (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--emerald)]"
+                          title={t("devices.statusConnected")}
+                        />
+                      )}
                       <strong className="truncate text-[14px] font-semibold text-[var(--text)]">
                         {deviceTitle(d)}
                       </strong>
@@ -278,12 +278,12 @@ export function DevicesView() {
                 </span>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span
-                      className={cn(
-                        "h-1.5 w-1.5 shrink-0 rounded-full",
-                        live ? "bg-[var(--emerald)]" : "bg-[var(--text-3)]",
-                      )}
-                    />
+                    {live && (
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--emerald)]"
+                        title={t("devices.statusConnected")}
+                      />
+                    )}
                     <span className="truncate text-[13.5px] font-semibold text-[var(--text)]">
                       {deviceTitle(d)}
                     </span>

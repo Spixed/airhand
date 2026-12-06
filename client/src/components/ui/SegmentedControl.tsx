@@ -67,7 +67,7 @@ export function SegmentedControl<T extends string>({
       role="radiogroup"
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex items-center gap-1 rounded-[9px] border border-[var(--border)] bg-[var(--seg-bg)] p-[3px]",
+        "isolate inline-flex items-center gap-1 rounded-[9px] border border-[var(--border)] bg-[var(--seg-bg)] p-[3px]",
         wrap && "flex-wrap",
         fullWidth && "flex w-full",
         className,
@@ -108,7 +108,7 @@ export function SegmentedControl<T extends string>({
                 aria-hidden
               />
             )}
-            <span className="relative z-10">{opt.label}</span>
+            <span className="relative z-[1]">{opt.label}</span>
           </button>
         );
       })}

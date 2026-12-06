@@ -39,7 +39,6 @@ import {
   isValidControlCode,
   normalizeCodeDigits,
   parseInviteText,
-  type ParsedInvite,
 } from "../lib/invite";
 import { errorText, problemText } from "../lib/messages";
 import { OS } from "../lib/platform";
@@ -50,7 +49,6 @@ import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { cn } from "./ui/cn";
-import { Input } from "./ui/Input";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { Switch } from "./ui/Switch";
 
@@ -128,6 +126,7 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
   };
 
   const formattedId = host.formattedControlCode ?? "— —";
+  const idDigits = host.formattedControlCode?.replace(/\s+/g, "") ?? "";
   const tempDisplay = host.formattedTempPairingCode
     ? revealCode
       ? host.formattedTempPairingCode
@@ -212,8 +211,15 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
               title={copiedId ? t("host.copied") : t("host.deviceId")}
               className="group inline-flex items-center gap-2 rounded-[8px] py-0.5 text-left transition-colors"
             >
-              <span className="font-mono text-[26px] font-bold tracking-[0.04em] leading-none text-[var(--text)] tabular-nums select-text">
-                {formattedId}
+              <span className="inline-flex items-baseline gap-[0.35em] font-mono text-[26px] font-bold tracking-[0.04em] leading-none text-[var(--text)] tabular-nums select-text">
+                {idDigits.length === 6 ? (
+                  <>
+                    <span>{idDigits.slice(0, 3)}</span>
+                    <span>{idDigits.slice(3)}</span>
+                  </>
+                ) : (
+                  <span>{formattedId}</span>
+                )}
               </span>
               {host.formattedControlCode && (
                 <span
@@ -224,11 +230,31 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
                       : "text-[var(--text-3)] group-hover:bg-[var(--surface-3)] group-hover:text-[var(--text)]",
                   )}
                 >
-                  {copiedId ? (
-                    <Check size={14} strokeWidth={1.75} aria-hidden />
-                  ) : (
-                    <Copy size={14} strokeWidth={1.5} aria-hidden />
-                  )}
+                  <AnimatePresence mode="wait" initial={false}>
+                    {copiedId ? (
+                      <motion.span
+                        key="check"
+                        initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
+                        animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                        exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
+                        transition={{ duration: 0.14 }}
+                        className="inline-flex items-center justify-center"
+                      >
+                        <Check size={14} strokeWidth={1.75} aria-hidden />
+                      </motion.span>
+                    ) : (
+                      <motion.span
+                        key="copy"
+                        initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
+                        animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                        exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
+                        transition={{ duration: 0.14 }}
+                        className="inline-flex items-center justify-center"
+                      >
+                        <Copy size={14} strokeWidth={1.5} aria-hidden />
+                      </motion.span>
+                    )}
+                  </AnimatePresence>
                 </span>
               )}
             </button>
@@ -327,11 +353,31 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
                 "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald)] hover:bg-[var(--emerald-soft)]",
             )}
           >
-            {copiedShare ? (
-              <Check size={14} strokeWidth={1.75} aria-hidden />
-            ) : (
-              <Copy size={14} strokeWidth={1.5} aria-hidden />
-            )}
+            <AnimatePresence mode="wait" initial={false}>
+              {copiedShare ? (
+                <motion.span
+                  key="check"
+                  initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
+                  animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                  exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
+                  transition={{ duration: 0.14 }}
+                  className="inline-flex items-center justify-center"
+                >
+                  <Check size={14} strokeWidth={1.75} aria-hidden />
+                </motion.span>
+              ) : (
+                <motion.span
+                  key="copy"
+                  initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
+                  animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                  exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
+                  transition={{ duration: 0.14 }}
+                  className="inline-flex items-center justify-center"
+                >
+                  <Copy size={14} strokeWidth={1.5} aria-hidden />
+                </motion.span>
+              )}
+            </AnimatePresence>
             <span>{copiedShare ? t("host.copied") : t("host.copyShare")}</span>
           </Button>
         </div>
@@ -409,6 +455,7 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
       {permTarget && (
         <ControllerPermissionsModal
           controller={permTarget}
+          uacAvailable={Boolean(host.uacAvailable)}
           onClose={() => setPermTarget(null)}
           onSave={(perms) => run(() => api.hostSessionGrantPermissions(permTarget.sessionId, perms))}
         />
@@ -419,10 +466,12 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
 
 function ControllerPermissionsModal({
   controller,
+  uacAvailable,
   onClose,
   onSave,
 }: {
   controller: ControllerInfo;
+  uacAvailable: boolean;
   onClose: () => void;
   onSave: (p: SessionPermissions) => Promise<void>;
 }) {
@@ -456,18 +505,31 @@ function ControllerPermissionsModal({
           {controller.peer.name} · {t("host.action.permissions")}
         </h3>
         <div className="perm-grid mt-3.5">
-          {keys.map((k) => (
-            <div key={k} className="perm-item">
-              <span>{t(`paired.perm.${k}` as MsgKey)}</span>
-              <Switch
-                checked={perms[k]}
-                disabled={busy}
-                onCheckedChange={(checked) => setPerms((p) => ({ ...p, [k]: checked }))}
-              />
-            </div>
-          ))}
+          {keys.map((k) => {
+            const uacDisabled = k === "adminUac" && !uacAvailable;
+            return (
+              <div key={k} className="perm-item">
+                <div className="flex flex-col min-w-0">
+                  <span>{t(`paired.perm.${k}` as MsgKey)}</span>
+                  {uacDisabled && (
+                    <span className="text-[11px] leading-tight text-[var(--text-3)]">
+                      {t("paired.uacServiceOnly")}
+                    </span>
+                  )}
+                </div>
+                <Switch
+                  checked={uacDisabled ? false : perms[k]}
+                  disabled={busy || uacDisabled}
+                  onCheckedChange={(checked) => {
+                    if (uacDisabled) return;
+                    setPerms((p) => ({ ...p, [k]: checked }));
+                  }}
+                />
+              </div>
+            );
+          })}
         </div>
-        {OS === "win" && perms.adminUac && (
+        {OS === "win" && uacAvailable && perms.adminUac && (
           <div className="uu-banner-warn mt-3">
             <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
             <span>{t("paired.uacWarning")}</span>
@@ -498,11 +560,12 @@ function PartnerConnectCard() {
   const t = useT();
   const draft = useStore((s) => s.draft);
   const server = useStore((s) => s.server);
-  const [invite, setInvite] = useState<ParsedInvite | null>(null);
   const [shakeCount, setShakeCount] = useState(0);
   const [invalidFlash, setInvalidFlash] = useState(false);
   const [connectSuccess, setConnectSuccess] = useState(false);
   const flashTimer = useRef<number | undefined>(undefined);
+  const successTimer = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
   const prevErrorRef = useRef<unknown>(null);
 
   const triggerShake = useCallback(() => {
@@ -513,7 +576,12 @@ function PartnerConnectCard() {
   }, []);
 
   useEffect(() => {
-    return () => clearTimeout(flashTimer.current);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(flashTimer.current);
+      clearTimeout(successTimer.current);
+    };
   }, []);
 
   // 连接报错时触发轻量横向抖动与红框提示
@@ -523,28 +591,6 @@ function PartnerConnectCard() {
     }
     prevErrorRef.current = draft?.error ?? null;
   }, [draft?.error, triggerShake]);
-
-  const checkClipboard = useCallback(async () => {
-    try {
-      const txt = api.kind === "desktop" ? await api.localClipboardText() : await navigator.clipboard?.readText?.();
-      if (!txt) {
-        setInvite(null);
-        return;
-      }
-      const parsed = parseInviteText(txt);
-      if (parsed && parsed.code !== draft?.code) setInvite(parsed);
-      else setInvite(null);
-    } catch {
-      // 浏览器或无权读取剪贴板时静默忽略
-    }
-  }, [draft?.code]);
-
-  useEffect(() => {
-    void checkClipboard();
-    const onFocus = () => void checkClipboard();
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [checkClipboard]);
 
   if (!draft) return null;
   const codeDigits = normalizeCodeDigits(draft.code);
@@ -557,19 +603,22 @@ function PartnerConnectCard() {
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (draft.busy) return;
+    if (draft.busy || connectSuccess) return;
     if (!validCode) {
       triggerShake();
       return;
     }
+    clearTimeout(successTimer.current);
+    setConnectSuccess(true);
+    await new Promise<void>((resolve) => {
+      successTimer.current = window.setTimeout(resolve, 220);
+    });
+    if (!mountedRef.current) return;
+    setConnectSuccess(false);
     await openSession(codeDigits, undefined, {
       pairing: draft.pairing.trim() || null,
       mode: draft.mode,
     });
-    if (!store.get().draft?.error) {
-      setConnectSuccess(true);
-      window.setTimeout(() => setConnectSuccess(false), 1200);
-    }
   };
 
   return (
@@ -593,67 +642,91 @@ function PartnerConnectCard() {
         initial={shakeCount > 0 ? { x: 0 } : false}
         animate={shakeCount > 0 ? { x: [0, -5, 5, -4, 4, -2, 0] } : undefined}
         transition={{ duration: 0.32, ease: "easeOut" }}
-        className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(180px,1fr)_minmax(200px,1fr)_auto] md:items-end"
+        className={cn(
+          "flex h-12 w-full items-center rounded-[12px] border border-[var(--border)] bg-[var(--surface-0)] pl-3.5 pr-1.5 transition-colors duration-150",
+          "focus-within:border-[var(--text-2)] focus-within:bg-[var(--surface-1)]",
+          (invalidFlash || needsPairing) && "border-[var(--danger)] focus-within:border-[var(--danger)]",
+        )}
         onSubmit={(e) => void submit(e)}
       >
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[12px] font-medium text-[var(--text-2)]">{t("partner.idLabel")}</span>
-          <Input
-            mono
-            invalid={invalidFlash && !validCode}
-            value={draft.code}
-            placeholder={t("partner.idPlaceholder")}
-            disabled={draft.busy}
-            autoComplete="off"
-            onPaste={(e) => {
-              const txt = e.clipboardData?.getData("text");
-              if (!txt) return;
-              const parsed = parseInviteText(txt);
-              if (parsed) {
-                e.preventDefault();
-                store.patchDraft({
-                  code: parsed.code,
-                  ...(parsed.pairing ? { pairing: parsed.pairing } : {}),
-                  error: null,
-                });
-                setInvite(null);
-              }
-            }}
-            onChange={(e) => {
-              setInvalidFlash(false);
-              store.patchDraft({ code: normalizeCodeDigits(e.target.value), error: null });
-            }}
-          />
-        </label>
+        <Monitor size={16} strokeWidth={1.5} className="shrink-0 text-[var(--text-3)]" aria-hidden />
+        <input
+          type="text"
+          aria-label={t("partner.idLabel")}
+          value={draft.code}
+          placeholder={t("partner.idPlaceholder")}
+          disabled={draft.busy}
+          autoComplete="off"
+          className={cn(
+            "h-full min-w-0 flex-1 bg-transparent px-2.5 font-mono text-[14px] font-medium tracking-[0.04em] text-[var(--text)] tabular-nums select-text outline-none",
+            "placeholder:font-sans placeholder:text-[13px] placeholder:font-normal placeholder:tracking-normal placeholder:text-[var(--text-3)]",
+            "disabled:cursor-not-allowed disabled:opacity-55",
+          )}
+          onPaste={(e) => {
+            const txt = e.clipboardData?.getData("text");
+            if (!txt) return;
+            const parsed = parseInviteText(txt);
+            if (parsed) {
+              e.preventDefault();
+              store.patchDraft({
+                code: parsed.code,
+                ...(parsed.pairing ? { pairing: parsed.pairing } : {}),
+                error: null,
+              });
+            }
+          }}
+          onChange={(e) => {
+            setInvalidFlash(false);
+            store.patchDraft({ code: normalizeCodeDigits(e.target.value), error: null });
+          }}
+        />
 
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[12px] font-medium text-[var(--text-2)]">{t("partner.codeLabel")}</span>
-          <Input
-            invalid={needsPairing || (invalidFlash && validCode)}
-            value={draft.pairing}
-            placeholder={t("partner.codePlaceholder")}
-            maxLength={64}
-            disabled={draft.busy}
-            autoComplete="off"
-            onChange={(e) => {
-              setInvalidFlash(false);
-              store.patchDraft({ pairing: e.target.value, error: null });
-            }}
-          />
-        </label>
+        <div className="h-5 w-px shrink-0 bg-[var(--divider)]" aria-hidden />
+
+        <input
+          type="text"
+          aria-label={t("partner.codeLabel")}
+          value={draft.pairing}
+          placeholder={t("partner.codePlaceholder")}
+          maxLength={64}
+          disabled={draft.busy}
+          autoComplete="off"
+          className={cn(
+            "h-full w-[150px] sm:w-[210px] min-w-0 shrink-0 bg-transparent px-3 text-[13px] text-[var(--text)] select-text outline-none",
+            "placeholder:text-[var(--text-3)] disabled:cursor-not-allowed disabled:opacity-55",
+          )}
+          onChange={(e) => {
+            setInvalidFlash(false);
+            store.patchDraft({ pairing: e.target.value, error: null });
+          }}
+        />
 
         <Button
           type="submit"
           variant={connectSuccess ? "secondary" : "primary"}
-          size="md"
-          disabled={draft.busy}
-          loading={draft.busy}
+          size="sm"
+          disabled={draft.busy || connectSuccess}
+          loading={draft.busy && !connectSuccess}
           className={cn(
-            "min-w-[104px] h-9",
-            connectSuccess && "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald)]",
+            "h-9 shrink-0 rounded-[8px] px-4 text-[13px]",
+            connectSuccess &&
+              "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald)] hover:bg-[var(--emerald-soft)] disabled:opacity-100",
           )}
         >
-          {connectSuccess && <Check size={14} strokeWidth={1.75} aria-hidden />}
+          <AnimatePresence mode="wait" initial={false}>
+            {connectSuccess && (
+              <motion.span
+                key="connect-check"
+                initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
+                animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
+                transition={{ duration: 0.14 }}
+                className="inline-flex items-center justify-center"
+              >
+                <Check size={14} strokeWidth={1.75} aria-hidden />
+              </motion.span>
+            )}
+          </AnimatePresence>
           <span>
             {draft.busy
               ? t(server.state === "connected" ? "connect.busy" : "connect.waitServer")
@@ -661,27 +734,6 @@ function PartnerConnectCard() {
           </span>
         </Button>
       </motion.form>
-
-      {invite && (
-        <div className="uu-banner-info">
-          <span className="text-[12.5px]">{t("partner.clipboardDetected", { code: fmtCode(invite.code) })}</span>
-          <Button
-            variant="primary"
-            size="sm"
-            className="h-7 px-2.5 text-[12px]"
-            onClick={() => {
-              store.patchDraft({
-                code: invite.code,
-                ...(invite.pairing ? { pairing: invite.pairing } : {}),
-                error: null,
-              });
-              setInvite(null);
-            }}
-          >
-            {t("partner.fill")}
-          </Button>
-        </div>
-      )}
 
       {draft.error && (
         <div className="error-box left" role="alert">
@@ -737,22 +789,21 @@ function SavedDevicesGrid() {
             <Card
               key={d.code}
               padding="sm"
-              className="flex flex-col justify-between gap-3 transition-colors duration-150 hover:border-[var(--border-strong)]"
+              className="min-w-0 w-full flex flex-col justify-between gap-3 transition-colors duration-150 hover:border-[var(--border-strong)]"
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-start gap-2.5 min-w-0">
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]">
                     <PlatformIcon os={d.os} />
                   </span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 shrink-0 rounded-full",
-                          live ? "bg-[var(--emerald)]" : "bg-[var(--text-3)]",
-                        )}
-                        title={t(live ? "devices.statusOnline" : "devices.statusOffline")}
-                      />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {live && (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--emerald)]"
+                          title={t("devices.statusConnected")}
+                        />
+                      )}
                       <span className="truncate text-[13.5px] font-semibold text-[var(--text)]">
                         {deviceTitle(d)}
                       </span>

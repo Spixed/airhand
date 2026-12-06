@@ -72,6 +72,25 @@ pub(crate) fn main_window_hwnd() -> Option<isize> {
     (v != 0).then_some(v)
 }
 
+static SERVICE_MODE: AtomicBool = AtomicBool::new(false);
+static USER_INSTALL: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn uac_available(service_mode: bool) -> bool {
+    cfg!(windows) && !cfg!(debug_assertions) && service_mode
+}
+
+pub(crate) fn autostart_available(service_mode: bool, user_install: bool) -> bool {
+    #[cfg(windows)]
+    {
+        !cfg!(debug_assertions) && (service_mode || user_install)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (service_mode, user_install);
+        cfg!(target_os = "macos") && !cfg!(debug_assertions)
+    }
+}
+
 pub struct AppState {
     hub: StatusHub,
     services: Mutex<Services>,
@@ -618,9 +637,13 @@ struct AppInfo {
     lang: Lang,
     /// 配置文件（也保存着我的设备）的路径，控制台的菜单里显示
     config_path: Option<String>,
+    uac_available: bool,
+    autostart_available: bool,
 }
 
 fn app_info() -> AppInfo {
+    let service_mode = SERVICE_MODE.load(Ordering::Acquire);
+    let user_install = USER_INSTALL.load(Ordering::Acquire);
     AppInfo {
         version: config::VERSION,
         server: config::link().server.clone(),
@@ -628,6 +651,8 @@ fn app_info() -> AppInfo {
         hostname: sysinfo::host_identity().0,
         lang: i18n::current(),
         config_path: config::path().map(|p| p.display().to_string()),
+        uac_available: uac_available(service_mode),
+        autostart_available: autostart_available(service_mode, user_install),
     }
 }
 
@@ -697,6 +722,7 @@ pub struct HostStateSnapshot {
     pub server_state: airhand_link::ServerState,
     pub controllers: Vec<status::Controller>,
     pub paired_devices: Vec<airhand_link::host::Paired>,
+    pub uac_available: bool,
 }
 
 pub(crate) fn build_host_state_snapshot(host: &status::HostStatus) -> HostStateSnapshot {
@@ -725,6 +751,7 @@ pub(crate) fn build_host_state_snapshot(host: &status::HostStatus) -> HostStateS
         server_state: host.server.clone(),
         controllers: host.controllers.clone(),
         paired_devices: host.paired_devices.clone(),
+        uac_available: uac_available(SERVICE_MODE.load(Ordering::Acquire)),
     }
 }
 
@@ -945,8 +972,13 @@ fn host_paired_update(
     key: String,
     note: Option<String>,
     starred: Option<bool>,
-    permissions: Option<airhand_proto::session::SessionPermissions>,
+    mut permissions: Option<airhand_proto::session::SessionPermissions>,
 ) -> Result<(), Problem> {
+    if !uac_available(state.service_mode)
+        && let Some(ref mut p) = permissions
+    {
+        p.admin_uac = false;
+    }
     if permissions.is_some_and(|p| p.admin_uac) {
         require_physical(&state, "host_paired_update(admin_uac)")?;
     }
@@ -1039,9 +1071,12 @@ impl<'de> serde::Deserialize<'de> for SessionIdArg {
 fn host_session_grant_permissions(
     state: tauri::State<'_, AppState>,
     session_id: SessionIdArg,
-    permissions: airhand_proto::session::SessionPermissions,
+    mut permissions: airhand_proto::session::SessionPermissions,
 ) -> Result<(), Problem> {
     let session_id = session_id.0;
+    if !uac_available(state.service_mode) {
+        permissions.admin_uac = false;
+    }
     if permissions.control || permissions.admin_uac {
         require_physical(&state, "host_session_grant_permissions")?;
     }
@@ -1245,7 +1280,7 @@ fn general_settings_get(state: tauri::State<'_, AppState>) -> GeneralSettingsSna
                 None
             }
         })
-        .unwrap_or(cfg.autostart);
+        .unwrap_or_else(config::autostart);
     GeneralSettingsSnapshot {
         autostart,
         start_minimized: config::start_minimized(),
@@ -1659,6 +1694,9 @@ pub fn run() {
     clipfiles::macos::init(&hub);
     #[cfg(target_os = "macos")]
     awdl::init(&hub);
+    SERVICE_MODE.store(service_mode, Ordering::Release);
+    #[cfg(windows)]
+    USER_INSTALL.store(user_install, Ordering::Release);
     let app = tauri::Builder::default()
         .manage(AppState {
             hub: hub.clone(),

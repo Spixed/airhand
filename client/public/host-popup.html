@@ -47,6 +47,8 @@
     }
     * { box-sizing: border-box; user-select: none; }
     html, body {
+      width: 100%;
+      height: 100%;
       margin: 0;
       padding: 0;
       background: transparent;
@@ -56,6 +58,9 @@
     }
 
     .card {
+      position: fixed;
+      right: 0;
+      bottom: 0;
       width: 344px;
       margin: 0;
       background: var(--bg);
@@ -74,7 +79,7 @@
     .card.collapsed {
       width: fit-content;
       min-width: 210px;
-      max-width: 344px;
+      max-width: calc(100vw - 4px);
       padding: 5px 7px 5px 11px;
       border-radius: 999px;
       transition:
@@ -122,6 +127,7 @@
     .capsule-text {
       font-size: 12px;
       font-weight: 600;
+      max-width: 180px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -376,7 +382,8 @@
       cursor: pointer;
       transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
-    button.act-btn:hover { background: var(--surface-hover); }
+    button.act-btn:hover:not(:disabled) { background: var(--surface-hover); }
+    button.act-btn:disabled { opacity: 0.42; cursor: not-allowed; }
     button.act-btn.cta {
       background: var(--cta-bg);
       border-color: transparent;
