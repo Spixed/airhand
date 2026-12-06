@@ -12,11 +12,12 @@ import type {
   SavedDevice,
   ServerState,
   SessionMode,
+  ToolbarDock,
   UpdateStatus,
 } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
-import { loadDefaultQuality, saveDefaultQuality } from "./presets";
+import { loadDefaultQuality, normalizeQuality, saveDefaultQuality } from "./presets";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import type { RemoteSession } from "./session";
 
@@ -24,7 +25,7 @@ import type { RemoteSession } from "./session";
 export type View = "new" | "grid" | string;
 export type NavSection = "assist" | "devices" | "paired" | "settings";
 export type SettingsTab = "general" | "security" | "network" | "about";
-export type ToolbarDock = "top" | "bottom";
+export type { ToolbarDock };
 /** Phase 3 多类型标签预留（当前仅实现 desktop） */
 export type SessionTabKind = "desktop" | "terminal" | "files";
 
@@ -234,8 +235,9 @@ export const store = {
   setHostState: (hostState: HostStateSnapshot | null) => set({ hostState }),
   setGeneralSettings: (generalSettings: GeneralSettingsSnapshot | null) => set({ generalSettings }),
   setDefaultQuality: (defaultQuality: DefaultQualitySettings) => {
-    saveDefaultQuality(defaultQuality);
-    set({ defaultQuality });
+    const normalized = normalizeQuality(defaultQuality, defaultQuality.codec);
+    saveDefaultQuality(normalized);
+    set({ defaultQuality: normalized });
   },
   setDefaultMouseMode: (defaultMouseMode: MouseMode) => {
     saveLocal(DEFAULT_MOUSE_KEY, defaultMouseMode);

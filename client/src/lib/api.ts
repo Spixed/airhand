@@ -261,6 +261,8 @@ export interface SavedDevice {
 }
 
 export type SessionMode = "control" | "watch";
+export type ToolbarDock = "top" | "bottom";
+export type ThemeMode = "light" | "dark" | "system";
 export type AuthMode = "temporaryOnly" | "fixedOnly" | "both";
 export type RefreshPolicy = "afterSession" | "hourly" | "daily";
 export type SessionDecision = "allowWatch" | "allowControl" | "reject";
@@ -331,6 +333,10 @@ export interface GeneralSettingsSnapshot {
   lockOnCircuitBreak: boolean;
   encoderGpu: EncoderGpuPreference;
   virtualDisplayGpu: EncoderGpuPreference;
+  defaultQuality?: DefaultQualitySettings;
+  defaultMouseMode?: MouseMode;
+  toolbarDock?: ToolbarDock;
+  theme?: ThemeMode;
   language: Lang | null;
 }
 
@@ -343,6 +349,10 @@ export interface GeneralSettingsPatch {
   lockOnCircuitBreak?: boolean;
   encoderGpu?: EncoderGpuPreference;
   virtualDisplayGpu?: EncoderGpuPreference;
+  defaultQuality?: DefaultQualitySettings;
+  defaultMouseMode?: MouseMode;
+  toolbarDock?: ToolbarDock;
+  theme?: ThemeMode;
   language?: Lang;
 }
 

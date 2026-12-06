@@ -562,10 +562,7 @@ function PartnerConnectCard() {
   const server = useStore((s) => s.server);
   const [shakeCount, setShakeCount] = useState(0);
   const [invalidFlash, setInvalidFlash] = useState(false);
-  const [connectSuccess, setConnectSuccess] = useState(false);
   const flashTimer = useRef<number | undefined>(undefined);
-  const successTimer = useRef<number | undefined>(undefined);
-  const mountedRef = useRef(true);
   const prevErrorRef = useRef<unknown>(null);
 
   const triggerShake = useCallback(() => {
@@ -576,11 +573,8 @@ function PartnerConnectCard() {
   }, []);
 
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
       clearTimeout(flashTimer.current);
-      clearTimeout(successTimer.current);
     };
   }, []);
 
@@ -603,18 +597,11 @@ function PartnerConnectCard() {
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (draft.busy || connectSuccess) return;
+    if (draft.busy) return;
     if (!validCode) {
       triggerShake();
       return;
     }
-    clearTimeout(successTimer.current);
-    setConnectSuccess(true);
-    await new Promise<void>((resolve) => {
-      successTimer.current = window.setTimeout(resolve, 220);
-    });
-    if (!mountedRef.current) return;
-    setConnectSuccess(false);
     await openSession(codeDigits, undefined, {
       pairing: draft.pairing.trim() || null,
       mode: draft.mode,
@@ -703,30 +690,12 @@ function PartnerConnectCard() {
 
         <Button
           type="submit"
-          variant={connectSuccess ? "secondary" : "primary"}
+          variant="primary"
           size="sm"
-          disabled={draft.busy || connectSuccess}
-          loading={draft.busy && !connectSuccess}
-          className={cn(
-            "h-9 shrink-0 rounded-[8px] px-4 text-[13px]",
-            connectSuccess &&
-              "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald)] hover:bg-[var(--emerald-soft)] disabled:opacity-100",
-          )}
+          disabled={draft.busy}
+          loading={draft.busy}
+          className="h-9 shrink-0 rounded-[8px] px-4 text-[13px]"
         >
-          <AnimatePresence mode="wait" initial={false}>
-            {connectSuccess && (
-              <motion.span
-                key="connect-check"
-                initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
-                animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
-                transition={{ duration: 0.14 }}
-                className="inline-flex items-center justify-center"
-              >
-                <Check size={14} strokeWidth={1.75} aria-hidden />
-              </motion.span>
-            )}
-          </AnimatePresence>
           <span>
             {draft.busy
               ? t(server.state === "connected" ? "connect.busy" : "connect.waitServer")

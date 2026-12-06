@@ -2,12 +2,12 @@
   var lastRenderedKey = "";
   var collapsed = false;
   var lastSizeKey = "";
-  var collapseTimer = 0;
-  var collapseTransitionHandler = null;
+  var lastHitRectKey = "";
+  var hitSyncRaf = 0;
   var lastUacAvailable = false;
   var IS_WINDOWS = typeof navigator !== "undefined" && /Win/.test(navigator.platform || navigator.userAgent || "");
-  var EXPANDED_WIDTH = 344;
-  var HOVER_BUFFER_PX = 96;
+  var OUTER_WIDTH = 376;
+  var BASE_OUTER_HEIGHT = 440;
 
   // Pending presets keyed by sessionId so users can toggle files/clipboard/UAC before allowing
   var pendingPresets = {};
@@ -32,54 +32,58 @@
     invoke("host_popup_resize", { width: width, height: height }).catch(function () {});
   }
 
-  function cancelCollapseWait() {
-    if (collapseTimer) {
-      clearTimeout(collapseTimer);
-      collapseTimer = 0;
-    }
+  function reportHitRect() {
     var card = document.getElementById("card");
-    if (card && collapseTransitionHandler) {
-      card.removeEventListener("transitionend", collapseTransitionHandler);
-    }
-    collapseTransitionHandler = null;
+    if (!card) return;
+    var r = card.getBoundingClientRect();
+    var x = Math.floor(r.left);
+    var y = Math.floor(r.top);
+    var w = Math.ceil(r.width);
+    var h = Math.ceil(r.height);
+    if (w <= 0 || h <= 0) return;
+    var key = x + "," + y + "," + w + "," + h;
+    if (key === lastHitRectKey) return;
+    lastHitRectKey = key;
+    invoke("host_popup_set_hit_rect", { x: x, y: y, width: w, height: h }).catch(function () {});
+  }
+
+  function pumpHitRectDuringTransition(ms) {
+    var endAt = Date.now() + (ms || 520);
+    if (hitSyncRaf) cancelAnimationFrame(hitSyncRaf);
+    var step = function () {
+      reportHitRect();
+      if (Date.now() < endAt) {
+        hitSyncRaf = requestAnimationFrame(step);
+      } else {
+        hitSyncRaf = 0;
+      }
+    };
+    hitSyncRaf = requestAnimationFrame(step);
   }
 
   function measureExpandedHeight() {
     var drawerInner = document.getElementById("drawerInner");
     if (!drawerInner) return 120;
-    // Vertical padding of expanded .card (10 + 10) + border (2) + small overshoot headroom
-    return Math.ceil(drawerInner.scrollHeight + 26);
-  }
-
-  function measureCollapsedSize() {
-    var card = document.getElementById("card");
-    var capsule = document.getElementById("capsuleBar");
-    var textEl = document.getElementById("capsuleText");
-    var actionsEl = document.getElementById("capsuleActions");
-    var textW = textEl ? Math.min(180, textEl.scrollWidth) : 120;
-    var btnCount = actionsEl ? actionsEl.children.length : 3;
-    var actionsW = btnCount * 28 + Math.max(0, btnCount - 1) * 2;
-    // .card.collapsed: pad-l(11) + pad-r(7) + border(2) + dot(7) + gap(7) + gap(8) = 42
-    var collapsedW = Math.max(210, Math.min(EXPANDED_WIDTH, 42 + textW + actionsW));
-    var cardH = card ? Math.ceil(card.getBoundingClientRect().height) : 0;
-    var capH = capsule ? Math.ceil(capsule.getBoundingClientRect().height) + 12 : 38;
-    var h = Math.max(38, cardH || capH);
-    return { w: collapsedW + HOVER_BUFFER_PX, h: h };
+    // Vertical padding of expanded .card (10 + 10) + border (2) + outer bottom/top margin (16)
+    return Math.ceil(drawerInner.scrollHeight + 40);
   }
 
   function syncWindowSize() {
-    if (!collapsed) {
-      requestAnimationFrame(function () {
-        if (collapsed) return;
-        sendResize(EXPANDED_WIDTH, measureExpandedHeight());
-      });
+    if (collapsed) {
+      requestAnimationFrame(reportHitRect);
       return;
     }
-    if (collapseTimer) return;
     requestAnimationFrame(function () {
-      if (!collapsed || collapseTimer) return;
-      var s = measureCollapsedSize();
-      sendResize(s.w, s.h);
+      if (!collapsed) {
+        var neededH = measureExpandedHeight();
+        // 固定透明外框（376×440）零闪烁展开/收起；仅在多会话极端超高(>420px)时按需扩容
+        if (neededH > BASE_OUTER_HEIGHT) {
+          sendResize(OUTER_WIDTH, neededH);
+        } else if (lastSizeKey && lastSizeKey !== OUTER_WIDTH + "x" + BASE_OUTER_HEIGHT) {
+          sendResize(OUTER_WIDTH, BASE_OUTER_HEIGHT);
+        }
+      }
+      reportHitRect();
     });
   }
 
@@ -106,41 +110,11 @@
     var want = !!next;
     if (collapsed === want) return;
     collapsed = want;
-    cancelCollapseWait();
     var card = document.getElementById("card");
     if (!card) return;
-
-    if (!collapsed) {
-      // 展开：先撑大透明窗口（.card 钉在右下角，胶囊位置 0 位移），下一帧再播放弹性展开动画
-      sendResize(EXPANDED_WIDTH, measureExpandedHeight());
-      requestAnimationFrame(function () {
-        if (collapsed) return;
-        card.classList.remove("collapsed");
-        setTimeout(function () {
-          if (!collapsed) sendResize(EXPANDED_WIDTH, measureExpandedHeight());
-        }, 520);
-      });
-      return;
-    }
-
-    // 收起：先播放向下/向右缩回动画，动画完成后再裁小窗口并保留左侧 96px hover 缓冲
-    card.classList.add("collapsed");
-    var finished = false;
-    var finishCollapse = function () {
-      if (finished) return;
-      finished = true;
-      cancelCollapseWait();
-      if (!collapsed) return;
-      var s = measureCollapsedSize();
-      sendResize(s.w, s.h);
-    };
-    collapseTransitionHandler = function (e) {
-      if (e.target === card && (e.propertyName === "width" || e.propertyName === "border-radius")) {
-        finishCollapse();
-      }
-    };
-    card.addEventListener("transitionend", collapseTransitionHandler);
-    collapseTimer = setTimeout(finishCollapse, 380);
+    card.classList.toggle("collapsed", collapsed);
+    if (!collapsed) syncWindowSize();
+    pumpHitRectDuringTransition(collapsed ? 380 : 540);
   }
 
   function svgEl(pathD, extraAttrs) {
@@ -242,8 +216,9 @@
         }
       }));
       wrap.appendChild(makePillBtn({
-        icon: "m6 9 6 6 6-6",
+        icon: "m18 15-6-6-6 6",
         label: "展开",
+        iconClass: "chevron flip",
         onClick: function () { setCollapsed(false); }
       }));
     } else {
@@ -269,9 +244,9 @@
         onClick: function () { act("host_session_disconnect", { sessionId: sid }); }
       }));
       wrap.appendChild(makePillBtn({
-        icon: "m6 9 6 6 6-6",
+        icon: "m18 15-6-6-6 6",
         label: "展开",
-        iconClass: "chevron",
+        iconClass: "chevron flip",
         onClick: function () { setCollapsed(false); }
       }));
     }
@@ -537,7 +512,15 @@
         dragging = false;
       });
     }
+    var card = document.getElementById("card");
+    if (card) {
+      if (typeof ResizeObserver === "function") {
+        new ResizeObserver(reportHitRect).observe(card);
+      }
+      card.addEventListener("transitionend", reportHitRect);
+    }
     syncWindowSize();
+    reportHitRect();
     refresh();
     setInterval(refresh, 1200);
   });

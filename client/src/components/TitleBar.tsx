@@ -4,7 +4,7 @@
 //
 // macOS 上最左边是系统的红绿灯按钮（没有 Logo），右边没有窗口按钮。
 // 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：按钮、标签（role="tab"）不会触发拖动。
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { AlertTriangle, FolderOpen, LayoutGrid, Monitor, Moon, Plus, Sun, Terminal, X } from "lucide-react";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
@@ -14,7 +14,6 @@ import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { toggleQuickTheme, useResolvedTheme } from "../lib/theme";
 import type { RemoteSession } from "../lib/session";
 import { showGrid, store, useSession, useSessionTitle, useStore } from "../lib/store";
-import { IconWinClose, IconWinMaximize, IconWinMinimize, IconWinRestore } from "./Icons";
 import { Logo } from "./Logo";
 
 export function TitleBar() {
@@ -265,6 +264,36 @@ const middleClickCloses = (view: string) => ({
 });
 
 // ───────────────────────── 窗口按钮 ─────────────────────────
+
+function WinCaptionIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg width={10} height={10} viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth={1} aria-hidden>
+      {children}
+    </svg>
+  );
+}
+
+const IconWinMinimize = () => (
+  <WinCaptionIcon>
+    <path d="M0 5h10" />
+  </WinCaptionIcon>
+);
+const IconWinMaximize = () => (
+  <WinCaptionIcon>
+    <rect x="0.5" y="0.5" width="9" height="9" rx="1.2" />
+  </WinCaptionIcon>
+);
+const IconWinRestore = () => (
+  <WinCaptionIcon>
+    <rect x="0.5" y="2.5" width="7" height="7" rx="1.2" />
+    <path d="M2.5 2.5v-.8c0-.66.54-1.2 1.2-1.2h4.6c.66 0 1.2.54 1.2 1.2v4.6c0 .66-.54 1.2-1.2 1.2h-.8" />
+  </WinCaptionIcon>
+);
+const IconWinClose = () => (
+  <WinCaptionIcon>
+    <path d="M.5.5l9 9M9.5.5l-9 9" />
+  </WinCaptionIcon>
+);
 
 function WindowButtons() {
   const t = useT();

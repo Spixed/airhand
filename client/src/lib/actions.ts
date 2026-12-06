@@ -2,10 +2,13 @@
 import {
   api,
   toProblem,
+  type DefaultQualitySettings,
   type GeneralSettingsPatch,
+  type MouseMode,
   type QualitySettings,
   type SavedDevice,
   type SessionMode,
+  type ToolbarDock,
 } from "./api";
 import { bestCodec } from "./codec";
 import * as devices from "./devices";
@@ -13,6 +16,7 @@ import { normalizePairingInput } from "./invite";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
 import { emptyDraft, store } from "./store";
+import { applyStoredThemeMode, setThemePersist } from "./theme";
 
 export { fmtCode } from "./devices";
 
@@ -209,14 +213,48 @@ export async function loadHostState() {
 export async function loadGeneralSettings() {
   if (api.kind !== "desktop") return;
   const gs = await api.generalSettingsGet().catch(() => null);
-  if (gs) store.setGeneralSettings(gs);
+  if (gs) {
+    store.setGeneralSettings(gs);
+    if (gs.defaultQuality) store.setDefaultQuality(gs.defaultQuality);
+    if (gs.defaultMouseMode) store.setDefaultMouseMode(gs.defaultMouseMode);
+    if (gs.toolbarDock) store.setToolbarDock(gs.toolbarDock);
+    if (gs.theme) applyStoredThemeMode(gs.theme);
+  }
 }
+
+setThemePersist((mode) => {
+  if (api.kind !== "desktop") return;
+  void updateGeneralSettings({ theme: mode }).catch(() => {});
+});
 
 export async function updateGeneralSettings(patch: GeneralSettingsPatch) {
   if (api.kind !== "desktop") return null;
   const gs = await api.generalSettingsUpdate(patch);
   if (gs) store.setGeneralSettings(gs);
   return gs;
+}
+
+let qualitySaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function updateDefaultQuality(q: DefaultQualitySettings) {
+  store.setDefaultQuality(q);
+  if (api.kind !== "desktop") return;
+  clearTimeout(qualitySaveTimer);
+  qualitySaveTimer = setTimeout(() => {
+    void updateGeneralSettings({ defaultQuality: store.get().defaultQuality }).catch(() => {});
+  }, 150);
+}
+
+export function updateDefaultMouseMode(mode: MouseMode) {
+  store.setDefaultMouseMode(mode);
+  if (api.kind !== "desktop") return;
+  void updateGeneralSettings({ defaultMouseMode: mode }).catch(() => {});
+}
+
+export function updateToolbarDock(dock: ToolbarDock) {
+  store.setToolbarDock(dock);
+  if (api.kind !== "desktop") return;
+  void updateGeneralSettings({ toolbarDock: dock }).catch(() => {});
 }
 
 const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);

@@ -302,6 +302,7 @@ function ServerPanel({ placement, onClose }: { placement: PopoverPlacement; onCl
 
       {app && editing && api.serverSettings ? (
         <ServerForm
+          autoFocus
           onCancel={() => setEditing(false)}
           onSaved={(cfg, changed) => {
             setEditing(false);
@@ -348,7 +349,15 @@ function ServerPanel({ placement, onClose }: { placement: PopoverPlacement; onCl
  * 改服务器地址和证书指纹（桌面版）。规则和 Rust 的一样（见 server-config.ts），填得不对时就在输入框下面说明、不让保存。
  * 保存后 Rust 写进 config.toml，本机的被控端和控制台马上换过去；`changed`：设置变了（和控制端服务的连接会断开一下）
  */
-export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSaved: (cfg: ServerConfig, changed: boolean) => void }) {
+export function ServerForm({
+  autoFocus = false,
+  onCancel,
+  onSaved,
+}: {
+  autoFocus?: boolean;
+  onCancel?: () => void;
+  onSaved: (cfg: ServerConfig, changed: boolean) => void;
+}) {
   const t = useT();
   const settings = api.serverSettings!;
   const [cfg, setCfg] = useState<ServerConfig | null>(null);
@@ -430,7 +439,7 @@ export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSav
           spellCheck={false}
           autoComplete="off"
           autoCapitalize="off"
-          autoFocus
+          autoFocus={autoFocus}
           disabled={busy}
           onChange={(e) => setAddress(e.target.value)}
         />

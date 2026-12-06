@@ -59,8 +59,8 @@
 
     .card {
       position: fixed;
-      right: 0;
-      bottom: 0;
+      right: 8px;
+      bottom: 8px;
       width: 344px;
       margin: 0;
       background: var(--bg);
@@ -79,7 +79,7 @@
     .card.collapsed {
       width: fit-content;
       min-width: 210px;
-      max-width: calc(100vw - 4px);
+      max-width: calc(100vw - 16px);
       padding: 5px 7px 5px 11px;
       border-radius: 999px;
       transition:
@@ -127,7 +127,7 @@
     .capsule-text {
       font-size: 12px;
       font-weight: 600;
-      max-width: 180px;
+      max-width: 165px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -266,7 +266,7 @@
       color: var(--text);
     }
     .chevron {
-      transition: transform 0.35s cubic-bezier(.32,.72,0,1);
+      transition: transform 0.35s cubic-bezier(.34,1.35,.45,1);
     }
     .card:not(.collapsed) .chevron.flip {
       transform: rotate(180deg);
@@ -390,19 +390,27 @@
       color: var(--cta-fg);
       font-weight: 600;
     }
-    button.act-btn.cta:hover { background: var(--cta-hover); }
+    button.act-btn.cta:hover:not(:disabled) { background: var(--cta-hover); }
     button.act-btn.on {
       background: var(--emerald-soft);
       border-color: var(--emerald-border);
       color: var(--emerald);
       font-weight: 600;
     }
-    button.act-btn.danger {
+    button.act-btn.danger,
+    .actions button.danger {
       background: var(--danger);
       border-color: var(--danger);
       color: #ffffff;
     }
-    button.act-btn.danger:hover { filter: brightness(1.08); }
+    button.act-btn.danger:hover:not(:disabled),
+    .actions button.act-btn.danger:hover:not(:disabled),
+    .actions button.danger:hover {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #ffffff;
+      filter: brightness(1.08);
+    }
 
     .actions {
       display: flex;
@@ -453,7 +461,7 @@
             <span class="safety" id="headerSafety" data-tauri-drag-region>--- ---</span>
             <button type="button" class="icon-btn" id="collapseBtn" title="收起" aria-label="收起">
               <svg class="chevron flip" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6"/>
+                <path d="m18 15-6-6-6 6"/>
               </svg>
             </button>
           </div>

@@ -785,6 +785,10 @@ pub struct GeneralSettingsSnapshot {
     pub lock_on_circuit_break: bool,
     pub encoder_gpu: config::EncoderGpuPreference,
     pub virtual_display_gpu: config::EncoderGpuPreference,
+    pub default_quality: config::DefaultQuality,
+    pub default_mouse_mode: config::DefaultMouseMode,
+    pub toolbar_dock: config::ToolbarDock,
+    pub theme: config::ThemePref,
     pub language: Option<Lang>,
 }
 
@@ -799,6 +803,10 @@ pub struct GeneralSettingsPatch {
     pub lock_on_circuit_break: Option<bool>,
     pub encoder_gpu: Option<config::EncoderGpuPreference>,
     pub virtual_display_gpu: Option<config::EncoderGpuPreference>,
+    pub default_quality: Option<config::DefaultQuality>,
+    pub default_mouse_mode: Option<config::DefaultMouseMode>,
+    pub toolbar_dock: Option<config::ToolbarDock>,
+    pub theme: Option<config::ThemePref>,
     pub language: Option<Lang>,
 }
 
@@ -1219,6 +1227,11 @@ fn host_popup_resize(app: AppHandle, width: f64, height: f64) {
 }
 
 #[tauri::command]
+fn host_popup_set_hit_rect(x: f64, y: f64, width: f64, height: f64) {
+    host::popup::set_hit_rect(x, y, width, height);
+}
+
+#[tauri::command]
 async fn recent_devices_list() -> Vec<devices::Device> {
     tauri::async_runtime::spawn_blocking(devices::load)
         .await
@@ -1309,6 +1322,10 @@ fn general_settings_get(state: tauri::State<'_, AppState>) -> GeneralSettingsSna
         lock_on_circuit_break: cfg.lock_on_circuit_break,
         encoder_gpu: config::encoder_gpu(),
         virtual_display_gpu: config::virtual_display_gpu(),
+        default_quality: config::default_quality(),
+        default_mouse_mode: config::default_mouse_mode(),
+        toolbar_dock: config::toolbar_dock(),
+        theme: config::theme(),
         language: cfg.language,
     }
 }
@@ -1377,6 +1394,67 @@ fn general_settings_update(
         #[cfg(not(windows))]
         {
             let _ = config::save_virtual_display_gpu(pref);
+        }
+    }
+    if let Some(quality) = patch.default_quality {
+        let quality = quality.normalized();
+        config::set_runtime_default_quality(quality);
+        #[cfg(windows)]
+        if state.service_mode {
+            if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                link.send(winsvc::ipc::ToAgent::SetDefaultQuality { quality });
+            }
+        } else {
+            let _ = config::save_default_quality(quality);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_default_quality(quality);
+        }
+    }
+    if let Some(mode) = patch.default_mouse_mode {
+        config::set_runtime_default_mouse_mode(mode);
+        #[cfg(windows)]
+        if state.service_mode {
+            if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                link.send(winsvc::ipc::ToAgent::SetDefaultMouseMode { mode });
+            }
+        } else {
+            let _ = config::save_default_mouse_mode(mode);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_default_mouse_mode(mode);
+        }
+    }
+    if let Some(dock) = patch.toolbar_dock {
+        config::set_runtime_toolbar_dock(dock);
+        #[cfg(windows)]
+        if state.service_mode {
+            if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                link.send(winsvc::ipc::ToAgent::SetToolbarDock { dock });
+            }
+        } else {
+            let _ = config::save_toolbar_dock(dock);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_toolbar_dock(dock);
+        }
+    }
+    if let Some(theme) = patch.theme {
+        config::set_runtime_theme(theme);
+        #[cfg(windows)]
+        if state.service_mode {
+            if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+                link.send(winsvc::ipc::ToAgent::SetTheme { theme });
+            }
+        } else {
+            let _ = config::save_theme(theme);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config::save_theme(theme);
         }
     }
     if let Some(on) = patch.start_minimized {
@@ -1771,6 +1849,7 @@ pub fn run() {
             host_session_decision,
             host_session_disconnect,
             host_popup_resize,
+            host_popup_set_hit_rect,
             recent_devices_list,
             recent_device_star,
             recent_device_update,

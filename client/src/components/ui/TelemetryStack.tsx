@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { AnimatePresence, motion, useSpring, useTransform, type MotionValue } from "motion/react";
+import { motion } from "motion/react";
 import { orderTelemetryMetrics, type TelemetrySeverity } from "../../lib/telemetry";
 import { cn } from "./cn";
 
@@ -56,38 +56,53 @@ function PillItem({
   metric,
   rank,
   total,
-  pillWidth,
-  collapsedPillWidth,
+  mWidth,
+  topWidth,
   expandedX,
-  collapsedX,
-  progress,
+  expanded,
+  reduced,
 }: {
   metric: TelemetryMetric;
   rank: number;
   total: number;
-  pillWidth: number;
-  collapsedPillWidth: number;
+  mWidth: number;
+  topWidth: number;
   expandedX: number;
-  collapsedX: number;
-  progress: MotionValue<number>;
+  expanded: boolean;
+  reduced: boolean;
 }) {
-  const x = useTransform(progress, [0, 1], [collapsedX, expandedX]);
-  const width = useTransform(progress, [0, 1], [collapsedPillWidth, pillWidth]);
-  const collapsedScale = Math.max(0.86, 1 - rank * 0.04);
-  const scale = useTransform(progress, [0, 1], [collapsedScale, 1]);
-  // 收起态保留不透明实色胶囊叠层感，内部文字随展开进度淡入，彻底避免底层文字透出重叠
-  const pillOpacity = useTransform(progress, [0, 1], [rank <= MAX_STACK_PEEK_ITEMS ? 1 : 0, 1]);
-  const contentOpacity = useTransform(progress, [0, 1], [rank === 0 ? 1 : 0, 1]);
+  const collapsedScale =
+    rank === 0 ? 1 : Math.max(0.86, 0.94 - (rank - 1) * 0.04);
+  const peekOffset = Math.min(MAX_STACK_PEEK_ITEMS, rank) * STACK_PEEK_PX;
+  const collapsedX =
+    rank === 0 ? 0 : topWidth * collapsedScale - (topWidth + peekOffset);
+  const collapsedY = rank === 0 ? 0 : Math.min(MAX_STACK_PEEK_ITEMS, rank) * 1.5;
+  const collapsedWidth = rank === 0 ? mWidth : topWidth;
+
+  const targetX = expanded ? expandedX : collapsedX;
+  const targetY = expanded ? 0 : collapsedY;
+  const targetWidth = expanded ? mWidth : collapsedWidth;
+  const targetScale = expanded ? 1 : collapsedScale;
+  const targetOpacity = expanded ? 1 : rank <= MAX_STACK_PEEK_ITEMS ? 1 : 0;
+  const targetContentOpacity = expanded || rank === 0 ? 1 : 0;
 
   const severityClass = SEVERITY_CLASS[metric.severity ?? "normal"];
+  const springTransition = reduced
+    ? { duration: 0 }
+    : { type: "spring" as const, ...SPRING_CONFIG };
 
   return (
     <motion.span
+      initial={false}
+      animate={{
+        x: targetX,
+        y: targetY,
+        width: targetWidth,
+        scale: targetScale,
+        opacity: targetOpacity,
+      }}
+      transition={springTransition}
       style={{
-        x,
-        width,
-        scale,
-        opacity: pillOpacity,
         zIndex: total - rank,
         transformOrigin: "right center",
       }}
@@ -97,7 +112,12 @@ function PillItem({
         severityClass,
       )}
     >
-      <motion.span style={{ opacity: contentOpacity }} className="inline-flex items-center gap-1.5">
+      <motion.span
+        initial={false}
+        animate={{ opacity: targetContentOpacity }}
+        transition={{ duration: reduced ? 0 : 0.14, ease: "easeOut" }}
+        className="inline-flex items-center gap-1.5"
+      >
         {metric.icon}
         <span className="text-[var(--text-3)]">{metric.label}</span>
         <span>{metric.value}</span>
@@ -116,12 +136,9 @@ export function TelemetryStack({
   className,
 }: TelemetryStackProps) {
   const [expanded, setExpanded] = useState(false);
-  const [settledCollapsed, setSettledCollapsed] = useState(true);
   const [tick, setTick] = useState(0);
   const measureRefs = useRef(new Map<string, HTMLSpanElement>());
   const [widths, setWidths] = useState<Record<string, number>>({});
-  const expandedRef = useRef(expanded);
-  expandedRef.current = expanded;
 
   const anomalyCount = useMemo(
     () => metrics.filter((m) => m.severity === "warning" || m.severity === "danger").length,
@@ -155,20 +172,6 @@ export function TelemetryStack({
     });
   }, [metricsSignature]);
 
-  const progress = useSpring(expanded ? 1 : 0, SPRING_CONFIG);
-  useEffect(() => {
-    if (expanded) setSettledCollapsed(false);
-    progress.set(expanded ? 1 : 0);
-  }, [expanded, progress]);
-
-  useEffect(() => {
-    return progress.on("change", (v) => {
-      if (!expandedRef.current && v <= 0.01) {
-        setSettledCollapsed(true);
-      }
-    });
-  }, [progress]);
-
   // 右锚定、向左展开：规范顺序从左到右排列，最末项贴紧 right: 0
   const expandedLayout = useMemo(() => {
     const offsets: Record<string, number> = {};
@@ -185,7 +188,9 @@ export function TelemetryStack({
   const topWidth = ordered[0] ? (widths[ordered[0].id] ?? 72) : 72;
   const stackExtra = Math.min(MAX_STACK_PEEK_ITEMS, Math.max(0, ordered.length - 1)) * STACK_PEEK_PX;
   const collapsedWidth = topWidth + stackExtra;
-  const containerWidth = useTransform(progress, [0, 1], [collapsedWidth, Math.max(collapsedWidth, expandedLayout.totalExpanded)]);
+  const targetContainerWidth = expanded
+    ? Math.max(collapsedWidth, expandedLayout.totalExpanded)
+    : collapsedWidth;
 
   const rankById = useMemo(() => {
     const map = new Map<string, number>();
@@ -201,7 +206,6 @@ export function TelemetryStack({
 
   if (metrics.length === 0) return null;
 
-  const topMetric = ordered[0];
   const reduced = prefersReducedMotion();
 
   return (
@@ -217,7 +221,7 @@ export function TelemetryStack({
       aria-label={ariaLabel}
       title={title}
       className={cn(
-        "relative inline-flex h-6 items-center cursor-pointer rounded-full p-0 text-left",
+        "relative inline-flex h-6 items-center justify-end cursor-pointer rounded-full p-0 text-left",
         "focus-visible:outline-2 focus-visible:outline-[var(--border-strong)] focus-visible:outline-offset-2",
         className,
       )}
@@ -240,17 +244,15 @@ export function TelemetryStack({
         ))}
       </span>
 
-      <motion.span style={{ width: containerWidth }} className="relative block h-6 shrink-0">
+      <motion.span
+        initial={false}
+        animate={{ width: targetContainerWidth }}
+        transition={reduced ? { duration: 0 } : { type: "spring", ...SPRING_CONFIG }}
+        className="relative block h-6 shrink-0"
+      >
         {metrics.map((m) => {
           const rank = rankById.get(m.id) ?? 0;
-          if (settledCollapsed && rank === 0) return null;
           const mWidth = widths[m.id] ?? 68;
-          const collapsedScale = Math.max(0.86, 1 - rank * 0.04);
-          const collapsedPillWidth = rank === 0 ? mWidth : topWidth;
-          // 右锚定、向左叠放：底层胶囊右缘不超出 right: 0，左缘依次向左侧露出 5px
-          const peekOffset = Math.min(MAX_STACK_PEEK_ITEMS, rank) * STACK_PEEK_PX;
-          const collapsedX =
-            rank === 0 ? 0 : topWidth * collapsedScale - (topWidth + peekOffset);
           const expandedX = expandedLayout.offsets[m.id] ?? 0;
           return (
             <PillItem
@@ -258,46 +260,14 @@ export function TelemetryStack({
               metric={m}
               rank={rank}
               total={metrics.length}
-              pillWidth={mWidth}
-              collapsedPillWidth={collapsedPillWidth}
-              collapsedX={collapsedX}
+              mWidth={mWidth}
+              topWidth={topWidth}
               expandedX={expandedX}
-              progress={progress}
+              expanded={expanded}
+              reduced={reduced}
             />
           );
         })}
-
-        {settledCollapsed && topMetric && (
-          <span
-            style={{
-              width: topWidth,
-              zIndex: metrics.length,
-              transition: reduced
-                ? "none"
-                : "width 0.24s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.24s ease-out, border-color 0.24s ease-out",
-            }}
-            title={topMetric.title}
-            className={cn(
-              "absolute top-0 right-0 inline-flex h-6 items-center overflow-hidden rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
-              SEVERITY_CLASS[topMetric.severity ?? "normal"],
-            )}
-          >
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.span
-                key={topMetric.id}
-                initial={reduced ? false : { y: 9, opacity: 0 }}
-                animate={{ y: 0, opacity: 1 }}
-                exit={reduced ? undefined : { y: -9, opacity: 0 }}
-                transition={{ duration: reduced ? 0 : 0.24, ease: [0.22, 1, 0.36, 1] }}
-                className="inline-flex items-center gap-1.5"
-              >
-                {topMetric.icon}
-                <span className="text-[var(--text-3)]">{topMetric.label}</span>
-                <span>{topMetric.value}</span>
-              </motion.span>
-            </AnimatePresence>
-          </span>
-        )}
       </motion.span>
     </button>
   );

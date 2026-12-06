@@ -5,7 +5,8 @@
 //!   `NSWindowSharingNone`，防止控制端通过远程画面采集到或点击到宿主机浮窗；
 //! * 监听移动事件并配合会话期周期校验（第 5 层自保），保证浮窗始终处于 `TopMost` 且不被拖出工作区。
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
 
 use tauri::{
@@ -19,12 +20,62 @@ use crate::status::StatusHub;
 pub const HOST_POPUP_LABEL: &str = "host-popup";
 pub const POPUP_TITLE: &str = "Airhand Security Control";
 
-const POPUP_WIDTH: i32 = 344;
-const POPUP_MARGIN: i32 = 16;
+const POPUP_OUTER_WIDTH: i32 = 376;
+const POPUP_OUTER_HEIGHT: i32 = 440;
+const POPUP_MARGIN: i32 = 8;
 
 static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
+static POPUP_SCALE_MILLI: AtomicU32 = AtomicU32::new(1000);
+pub static REMOTE_PASSTHROUGH_ACTIVE: AtomicBool = AtomicBool::new(false);
+static HIT_RECT: Mutex<Option<HitRect>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
 static POPUP_WINDOW_NUMBER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub fn set_hit_rect(x: f64, y: f64, width: f64, height: f64) {
+    if !x.is_finite()
+        || !y.is_finite()
+        || !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+    {
+        return;
+    }
+    *HIT_RECT.lock().unwrap() = Some(HitRect {
+        x,
+        y,
+        width,
+        height,
+    });
+}
+
+pub fn point_in_hit_rect(
+    win_left: i32,
+    win_top: i32,
+    scale: f64,
+    rect: HitRect,
+    px: i32,
+    py: i32,
+) -> bool {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let l = win_left + (rect.x * s).floor() as i32;
+    let t = win_top + (rect.y * s).floor() as i32;
+    let r = win_left + ((rect.x + rect.width) * s).ceil() as i32;
+    let b = win_top + ((rect.y + rect.height) * s).ceil() as i32;
+    px >= l && px < r && py >= t && py < b
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkArea {
@@ -113,6 +164,7 @@ pub fn resize_popup(app: &AppHandle, width: f64, height: f64) {
                 .ok()
                 .filter(|s| s.is_finite() && *s > 0.0)
                 .unwrap_or(1.0);
+            POPUP_SCALE_MILLI.store((scale * 1000.0).round() as u32, Ordering::Release);
             let new_phys_w = (w_logical * scale).round() as i32;
             let new_phys_h = (h_logical * scale).round() as i32;
 
@@ -215,16 +267,17 @@ fn apply_protection(window: &WebviewWindow, area: WorkArea, clamp_position: bool
 
 fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     let area = primary_work_area(app);
-    let h = popup_height_for(count);
+    let h = popup_height_for(count).max(POPUP_OUTER_HEIGHT);
+    let w = POPUP_OUTER_WIDTH;
 
-    if let Some(w) = app.get_webview_window(HOST_POPUP_LABEL) {
-        apply_protection(&w, area, false);
-        let _ = w.show();
-        return Some(w);
+    if let Some(w_existing) = app.get_webview_window(HOST_POPUP_LABEL) {
+        apply_protection(&w_existing, area, false);
+        let _ = w_existing.show();
+        return Some(w_existing);
     }
 
     let scale = primary_scale_factor(app);
-    let (dx, dy) = bottom_right_position_scaled(POPUP_WIDTH, h, scale, area);
+    let (dx, dy) = bottom_right_position_scaled(w, h, scale, area);
     let lx = dx as f64 / scale;
     let ly = dy as f64 / scale;
 
@@ -234,7 +287,7 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
         WebviewUrl::App("host-popup.html".into()),
     )
     .title(POPUP_TITLE)
-    .inner_size(POPUP_WIDTH as f64, h as f64)
+    .inner_size(w as f64, h as f64)
     .position(lx, ly)
     .decorations(false)
     .transparent(true)
@@ -260,8 +313,9 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
         .ok()
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(scale);
-    let (px, py) = bottom_right_position_scaled(POPUP_WIDTH, h, actual_scale, area);
-    let _ = window.set_size(LogicalSize::new(POPUP_WIDTH as f64, h as f64));
+    POPUP_SCALE_MILLI.store((actual_scale * 1000.0).round() as u32, Ordering::Release);
+    let (px, py) = bottom_right_position_scaled(w, h, actual_scale, area);
+    let _ = window.set_size(LogicalSize::new(w as f64, h as f64));
     let _ = window.set_position(PhysicalPosition::new(px, py));
     apply_protection(&window, area, true);
     let _ = window.show();
@@ -269,8 +323,11 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     // 不在 WindowEvent::Moved 中调用 SetWindowPos / set_position，允许用户在主工作区内自由拖动；
     // 若拖出主工作区边界，由定时巡检（guard_tick）将其轻轻拉回工作区内。
     window.on_window_event(move |event| {
-        if let WindowEvent::ScaleFactorChanged { .. } = event {
-            // 跨 DPI 显示器变化时保持逻辑尺寸
+        if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event
+            && scale_factor.is_finite()
+            && *scale_factor > 0.0
+        {
+            POPUP_SCALE_MILLI.store((*scale_factor * 1000.0).round() as u32, Ordering::Release);
         }
     });
 
@@ -279,6 +336,8 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
 
 fn close_popup(app: &AppHandle) {
     POPUP_HWND.store(0, Ordering::Release);
+    REMOTE_PASSTHROUGH_ACTIVE.store(false, Ordering::Release);
+    *HIT_RECT.lock().unwrap() = None;
     #[cfg(target_os = "macos")]
     POPUP_WINDOW_NUMBER.store(0, Ordering::Release);
     if let Some(w) = app.get_webview_window(HOST_POPUP_LABEL) {
@@ -292,6 +351,8 @@ pub fn start(app: AppHandle, hub: StatusHub) {
         let mut rx = hub.subscribe();
         let mut guard_tick = tokio::time::interval(Duration::from_secs(2));
         guard_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut hit_tick = tokio::time::interval(Duration::from_millis(25));
+        hit_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let host = rx.borrow_and_update().host.clone();
             let active = !host.controllers.is_empty();
@@ -313,22 +374,33 @@ pub fn start(app: AppHandle, hub: StatusHub) {
                     close_popup(&app_c);
                 });
             }
-            tokio::select! {
-                res = rx.changed() => {
-                    if res.is_err() {
+            loop {
+                let has_popup = current_hwnd_or_macos() && active;
+                tokio::select! {
+                    res = rx.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
                         break;
                     }
-                }
-                _ = guard_tick.tick() => {
-                    // 第 5 层：会话存在期间定期强约束 TopMost 与工作区边界
-                    if !rx.borrow().host.controllers.is_empty() {
-                        let app_g = app.clone();
-                        let _ = app.run_on_main_thread(move || {
-                            if let Some(w) = app_g.get_webview_window(HOST_POPUP_LABEL) {
-                                let area = primary_work_area(&app_g);
-                                apply_protection(&w, area, true);
-                            }
-                        });
+                    _ = guard_tick.tick() => {
+                        // 第 5 层：会话存在期间定期强约束 TopMost 与工作区边界
+                        if !rx.borrow().host.controllers.is_empty() {
+                            let app_g = app.clone();
+                            let _ = app.run_on_main_thread(move || {
+                                if let Some(w) = app_g.get_webview_window(HOST_POPUP_LABEL) {
+                                    let area = primary_work_area(&app_g);
+                                    apply_protection(&w, area, true);
+                                }
+                            });
+                        }
+                    }
+                    _ = maybe_hit_tick(has_popup, &mut hit_tick) => {
+                        #[cfg(windows)]
+                        if let Some(hwnd) = current_hwnd() {
+                            let scale = (POPUP_SCALE_MILLI.load(Ordering::Acquire) as f64 / 1000.0).max(0.5);
+                            win_impl::sync_hit_passthrough(hwnd, scale);
+                        }
                     }
                 }
             }
@@ -336,15 +408,71 @@ pub fn start(app: AppHandle, hub: StatusHub) {
     });
 }
 
+fn current_hwnd_or_macos() -> bool {
+    #[cfg(windows)]
+    {
+        current_hwnd().is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+async fn maybe_hit_tick(enabled: bool, tick: &mut tokio::time::Interval) {
+    if enabled {
+        tick.tick().await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
 #[cfg(windows)]
 mod win_impl {
-    use super::WorkArea;
-    use windows::Win32::Foundation::{HWND, RECT};
+    use super::{HIT_RECT, REMOTE_PASSTHROUGH_ACTIVE, WorkArea, point_in_hit_rect};
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
-        HWND_TOPMOST, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SetWindowDisplayAffinity, SetWindowPos, SystemParametersInfoW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        WDA_EXCLUDEFROMCAPTURE,
+        GWL_EXSTYLE, GetCursorPos, GetWindowLongW, GetWindowRect, HWND_TOPMOST, IsWindow,
+        SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity,
+        SetWindowLongW, SetWindowPos, SystemParametersInfoW,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED,
+        WS_EX_TRANSPARENT,
     };
+
+    pub fn sync_hit_passthrough(raw_hwnd: isize, scale: f64) {
+        if REMOTE_PASSTHROUGH_ACTIVE.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(hit) = *HIT_RECT.lock().unwrap() else {
+            return;
+        };
+        let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+        if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            return;
+        }
+        let mut wr = RECT::default();
+        let mut pt = POINT::default();
+        if unsafe { GetWindowRect(hwnd, &mut wr).is_err() || GetCursorPos(&mut pt).is_err() } {
+            return;
+        }
+        let inside = point_in_hit_rect(wr.left, wr.top, scale, hit, pt.x, pt.y);
+        let lbutton_down = (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16 & 0x8000) != 0;
+        let cur_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+        let cur_transparent = (cur_style & (WS_EX_TRANSPARENT.0 as i32)) != 0;
+        let want_transparent = !inside && !(lbutton_down && !cur_transparent);
+        if want_transparent != cur_transparent {
+            let next_style = if want_transparent {
+                cur_style | (WS_EX_LAYERED.0 as i32) | (WS_EX_TRANSPARENT.0 as i32)
+            } else {
+                cur_style & !(WS_EX_TRANSPARENT.0 as i32)
+            };
+            unsafe {
+                let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_style);
+            }
+        }
+    }
 
     pub fn work_area() -> Option<WorkArea> {
         let mut rc = RECT::default();
@@ -449,5 +577,16 @@ mod tests {
         // 缩放时保持右下角不动并钳制在工作区内
         let (rx, ry) = anchor_bottom_right_on_resize(1560, 842, 344, 182, 306, 42, area);
         assert_eq!((rx + 306, ry + 42), (1560 + 344, 842 + 182));
+
+        // 透明外框内实心区域命中判定（含 DPI 缩放）
+        let card = HitRect {
+            x: 24.0,
+            y: 380.0,
+            width: 344.0,
+            height: 52.0,
+        };
+        assert!(!point_in_hit_rect(1000, 500, 1.5, card, 1010, 510));
+        assert!(point_in_hit_rect(1000, 500, 1.5, card, 1040, 1080));
+        assert!(!point_in_hit_rect(1000, 500, 1.5, card, 1040, 1060));
     }
 }

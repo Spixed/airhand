@@ -510,25 +510,6 @@ html.os-web .title-actions {
 }
 
 /* ───────── 设置菜单 ───────── */
-.app-menu {
-  width: 320px;
-  padding: 6px;
-}
-.am-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 10px 12px;
-}
-.am-head > svg {
-  flex-shrink: 0;
-}
-.am-name {
-  font-weight: 700;
-  font-size: 15px;
-  letter-spacing: 0.02em;
-  margin-bottom: 2px;
-}
 .am-group {
   display: flex;
   flex-direction: column;
@@ -606,56 +587,6 @@ html.os-web .title-actions {
 .chip-btn.done {
   color: var(--good);
 }
-.am-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0 2px 2px;
-}
-.am-item {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 7px 8px;
-  border-radius: 10px;
-  text-align: left;
-  font-size: 13px;
-  color: var(--text);
-  transition: background 0.12s;
-}
-.am-item:hover {
-  background: var(--hover);
-}
-.am-item-icon {
-  width: 32px;
-  height: 32px;
-  flex-shrink: 0;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  background: var(--glass-2);
-  border: 1px solid var(--edge);
-  color: var(--text-2);
-}
-.am-item:hover .am-item-icon {
-  color: var(--text);
-}
-.am-item-text {
-  flex: 1;
-  min-width: 0;
-}
-.am-item-text .block {
-  color: var(--text-3);
-  font-size: 11.5px;
-}
-.am-chevron {
-  flex-shrink: 0;
-  color: var(--text-3);
-  transition: transform 0.15s;
-}
-.am-item.open .am-chevron {
-  transform: rotate(180deg);
-}
 .am-keys {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -674,19 +605,8 @@ html.os-web .title-actions {
   gap: 3px;
 }
 /* 键盘快捷键说明 */
-/* 自动更新（桌面版）：找到了新版本时齿轮上的小点 */
 .title-btn {
   position: relative;
-}
-.title-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warn);
-  box-shadow: 0 0 0 2px var(--surface-1);
 }
 .am-update {
   display: flex;
@@ -838,32 +758,6 @@ html.os-web .title-actions {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-.sp-input {
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: var(--radius-ctrl);
-  border: 1px solid var(--border);
-  background: var(--input-bg);
-  color: var(--text);
-  outline: none;
-  resize: none;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  user-select: text;
-  transition: border-color 0.15s;
-}
-.sp-input::placeholder {
-  color: var(--text-3);
-}
-.sp-input:focus {
-  border-color: var(--text-2);
-}
-.sp-input.invalid:not(:focus) {
-  border-color: var(--danger);
-}
-.sp-input:disabled {
-  opacity: 0.6;
 }
 .sp-optional {
   margin-left: 4px;
@@ -1310,17 +1204,6 @@ html.os-web .title-actions {
   font-size: 12.5px;
   container-type: inline-size;
 }
-/* 地址栏窄了：先藏编码标签（画质面板里也有），再藏分辨率 */
-@container (max-width: 560px) {
-  .addr .tag {
-    display: none;
-  }
-}
-@container (max-width: 400px) {
-  .addr .stat-res {
-    display: none;
-  }
-}
 .addr-title {
   min-width: 0;
   flex: 0 1 auto;
@@ -1379,18 +1262,6 @@ html.os-web .title-actions {
   color: var(--text-2);
   white-space: nowrap;
 }
-.addr-stats-btn {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 12px;
-  align-items: center;
-  transition: background 0.12s, color 0.12s;
-}
-.addr-stats-btn:hover,
-.addr-stats-btn.on {
-  background: var(--hover-2);
-  color: var(--text);
-}
 .stats-popover {
   min-width: 300px;
   max-width: 380px;
@@ -1423,35 +1294,6 @@ html.os-web .title-actions {
 }
 .rtt.bad {
   color: var(--bad);
-}
-.tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 9px;
-  border-radius: 11px;
-  font-size: 11.5px;
-  color: var(--text-2);
-  background: var(--glass-2);
-  white-space: nowrap;
-}
-.addr .tag {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-}
-.tag svg {
-  flex-shrink: 0;
-}
-.tag-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tag.hw {
-  color: var(--text);
-  background: var(--surface-3);
-  border: 1px solid var(--border);
 }
 .tb-right {
   flex: none;
@@ -2077,21 +1919,6 @@ input[type="range"]::-webkit-slider-thumb {
   flex-direction: column;
   gap: 2px;
 }
-.sb-group-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-2);
-  text-align: left;
-}
-.sb-group-head:hover {
-  background: var(--surface-3);
-  color: var(--text);
-}
 .sb-item {
   position: relative;
   display: flex;
@@ -2124,14 +1951,6 @@ input[type="range"]::-webkit-slider-thumb {
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--emerald);
-}
-.sb-subitem {
-  padding-left: 28px;
-  font-size: 12.5px;
-  height: 32px;
-}
-.sb-spacer {
-  flex: 1;
 }
 .sb-footer {
   border-top: 1px solid var(--divider);
@@ -2195,18 +2014,6 @@ input[type="range"]::-webkit-slider-thumb {
   border: 1px solid rgba(245, 158, 11, 0.35);
   background: rgba(245, 158, 11, 0.1);
   color: var(--warn);
-  font-size: 12.5px;
-}
-.uu-banner-info {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
-  border-radius: var(--radius-ctrl);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-3);
-  color: var(--text);
   font-size: 12.5px;
 }
 

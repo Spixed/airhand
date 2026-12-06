@@ -14,7 +14,7 @@ import {
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
-import { updateGeneralSettings } from "../lib/actions";
+import { updateDefaultMouseMode, updateDefaultQuality, updateGeneralSettings } from "../lib/actions";
 import {
   api,
   MOUSE_MODES,
@@ -27,7 +27,7 @@ import {
   type RefreshPolicy,
 } from "../lib/api";
 import { CODEC_PRIORITY } from "../lib/codec";
-import { type MsgKey, setLang, useLang, useT, type Lang } from "../lib/i18n";
+import { setLang, useLang, useT, type Lang } from "../lib/i18n";
 import { errorText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import {
@@ -183,7 +183,7 @@ function BentoRow({
 }: {
   icon: ReactNode;
   title: string;
-  desc: string;
+  desc?: string;
   control: ReactNode;
   stacked?: boolean;
 }) {
@@ -194,13 +194,13 @@ function BentoRow({
         stacked ? "flex-col items-stretch" : "items-center justify-between",
       )}
     >
-      <div className="flex items-start gap-2.5 min-w-0">
-        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]">
+      <div className={cn("flex gap-2.5 min-w-0", desc ? "items-start" : "items-center")}>
+        <div className={cn("flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]", desc && "mt-0.5")}>
           {icon}
         </div>
         <div className="min-w-0">
           <div className="text-[13.5px] font-medium text-[var(--text)]">{title}</div>
-          <div className="mt-0.5 text-[12px] leading-snug text-[var(--text-2)]">{desc}</div>
+          {desc && <div className="mt-0.5 text-[12px] leading-snug text-[var(--text-2)]">{desc}</div>}
         </div>
       </div>
       <div className={cn("shrink-0", stacked && "pl-[38px]")}>{control}</div>
@@ -370,7 +370,7 @@ function GeneralSection() {
                 ariaLabel={t("settings.defaultMouse")}
                 value={defaultMouseMode}
                 options={MOUSE_MODES.map((m) => ({ value: m, label: t(`mouse.${m}`) }))}
-                onChange={(m) => store.setDefaultMouseMode(m)}
+                onChange={(m) => updateDefaultMouseMode(m)}
               />
             }
           />
@@ -496,7 +496,6 @@ function SecuritySection() {
             stacked
             icon={<Shield size={14} strokeWidth={1.5} aria-hidden />}
             title={t("host.authAndCode")}
-            desc={t(`host.refresh.${host?.refreshPolicy ?? "afterSession"}` as MsgKey)}
             control={
               <div className="flex flex-wrap items-center justify-start gap-2">
                 <Select<AuthMode>
@@ -572,7 +571,7 @@ function NetworkSection() {
   const [vddGpuErr, setVddGpuErr] = useState<string | null>(null);
 
   const patchQuality = (patch: Partial<DefaultQualitySettings>) => {
-    store.setDefaultQuality({ ...q, ...patch });
+    updateDefaultQuality({ ...q, ...patch });
   };
 
   const setEncoderGpu = async (encoderGpu: EncoderGpuPreference) => {
@@ -620,7 +619,7 @@ function NetworkSection() {
             }))}
             onChange={(id) => {
               const found = PRESETS.find((p) => p.id === id);
-              if (found) store.setDefaultQuality(presetSettings(found.id, q.codec));
+              if (found) updateDefaultQuality(presetSettings(found.id, q.codec));
             }}
           />
 
@@ -784,6 +783,7 @@ function NetworkSection() {
               padding="md"
             >
               <ServerForm
+                autoFocus={false}
                 onSaved={(_cfg, changed) => {
                   if (changed) store.serverSwitched();
                 }}

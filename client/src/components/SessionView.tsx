@@ -25,7 +25,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
+import { closeTab, fmtCode, toggleFullscreen, updateToolbarDock } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { isValidPairingInput } from "../lib/invite";
@@ -246,22 +246,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const telemetryMetrics = useMemo<TelemetryMetric[]>(() => {
     if (!live) return [];
-    const targetFps = s.settings.fps;
-    // 静止画面时码率降到很低属于正常节能状态，仅在有实际码流传输时才把低帧率视为异常掉帧
-    const lowFps = st.kbps >= 150 && st.fps > 0 && st.fps < Math.max(12, Math.floor(targetFps * 0.5));
     const list: TelemetryMetric[] = [
       {
         id: "rtt",
         label: "RTT",
         value: rtt != null ? `${rtt} ms` : "— ms",
-        severity: rtt != null && rtt > 150 ? "danger" : rtt != null && rtt > 80 ? "warning" : "normal",
+        severity: rtt != null && rtt > 200 ? "danger" : rtt != null && rtt > 100 ? "warning" : "normal",
         title: t("stats.rtt"),
       },
       {
         id: "fps",
         label: "FPS",
         value: `${Math.round(st.fps)}`,
-        severity: lowFps ? "warning" : "normal",
+        severity: "normal",
         title: t("stats.fps"),
       },
       {
@@ -275,7 +272,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         id: "stall",
         label: t("stats.stallShort"),
         value: `${st.stallPct.toFixed(1)}%`,
-        severity: st.stallPct > 3 ? "danger" : st.stallPct > 1 ? "warning" : "normal",
+        severity: st.stallPct > 5 ? "danger" : st.stallPct > 2 ? "warning" : "normal",
         title: t("stats.stall"),
       },
     ];
@@ -312,7 +309,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
     live,
     rtt,
     s.encoder,
-    s.settings.fps,
     s.syncActive,
     s.syncStats.videoDelayMs,
     st.direct,
@@ -748,7 +744,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 type="button"
                 className="chip-btn"
                 aria-label={t(toolbarDock === "top" ? "toolbar.dockBottom" : "toolbar.dockTop")}
-                onClick={() => store.setToolbarDock(toolbarDock === "top" ? "bottom" : "top")}
+                onClick={() => updateToolbarDock(toolbarDock === "top" ? "bottom" : "top")}
               >
                 {toolbarDock === "top" ? "↓" : "↑"}
               </button>
