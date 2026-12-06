@@ -464,6 +464,8 @@ export default {
   "theme.light": "浅色",
   "theme.dark": "深色",
   "theme.system": "跟随系统",
+  "theme.modeLight": "浅色模式",
+  "theme.modeDark": "深色模式",
 
   // 本设备卡片与认证方式
   "host.title": "本设备",
@@ -646,4 +648,15 @@ export default {
   "session.requestUpgrade": "申请控制权限",
   "toolbar.dockTop": "工具栏停靠顶部",
   "toolbar.dockBottom": "工具栏停靠底部",
+  "toolbar.dockLeft": "工具栏停靠左侧",
+  "toolbar.dockRight": "工具栏停靠右侧",
+  "toolbar.dock.top": "顶部",
+  "toolbar.dock.bottom": "底部",
+  "toolbar.dock.left": "左侧",
+  "toolbar.dock.right": "右侧",
+  "toolbar.dragHandle": "拖拽工具栏停靠任意边缘",
+  "toolbar.collapse": "收起工具栏",
+  "toolbar.expand": "展开工具栏",
+  "settings.toolbarDock": "会话工具栏位置",
+  "settings.toolbarDockDesc": "控制远控悬浮工具栏的停靠边缘，也可按住工具栏把手直接拖放贴边",
 } satisfies Record<string, Msg>;

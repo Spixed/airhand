@@ -261,7 +261,8 @@ export interface SavedDevice {
 }
 
 export type SessionMode = "control" | "watch";
-export type ToolbarDock = "top" | "bottom";
+export type ToolbarDock = "top" | "bottom" | "left" | "right";
+export const TOOLBAR_DOCKS: readonly ToolbarDock[] = ["top", "bottom", "left", "right"];
 export type ThemeMode = "light" | "dark" | "system";
 export type AuthMode = "temporaryOnly" | "fixedOnly" | "both";
 export type RefreshPolicy = "afterSession" | "hourly" | "daily";
@@ -596,6 +597,10 @@ export interface Backend {
   setWindowFullscreen(on: boolean): Promise<void>;
   /** 窗口退出了全屏（例如按了系统快捷键） */
   onWindowFullscreenExit(cb: () => void): () => void;
+  /** 远控时按远端屏幕比例调整主窗口宽高（桌面版） */
+  fitWindowForRemote(remoteW: number, remoteH: number, chromeH: number): Promise<void>;
+  /** 退出远控后恢复进入前的主窗口尺寸与位置（桌面版） */
+  restoreWindowBounds(): Promise<void>;
   /**
    * 把系统指针移到主窗口网页里的 (x, y)（CSS 像素），见 scroll-style.ts 的边缘模式。只有桌面版（网页不能移动系统指针）；
    * 系统不让移（Linux 的 Wayland）时 reject

@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { ToolbarDock } from "../src/lib/api.ts";
 import { orderTelemetryMetrics } from "../src/lib/telemetry.ts";
 import type { SessionTabKind } from "../src/lib/store.ts";
+import {
+  TOOLBAR_DOCKS,
+  inwardPlacement,
+  isVerticalDock,
+  nearestToolbarDock,
+  parseToolbarDock,
+} from "../src/lib/toolbar-dock.ts";
 
 test("TelemetryStack ordering: normal state rotates across all metrics", () => {
   const metrics = [
@@ -61,4 +69,32 @@ test("TelemetryStack ordering: multiple anomalies rotate only among anomalous me
 test("SessionTabKind supports desktop, terminal, and files", () => {
   const kinds: SessionTabKind[] = ["desktop", "terminal", "files"];
   assert.deepEqual(kinds, ["desktop", "terminal", "files"]);
+});
+
+test("ToolbarDock supports all 4 edges and parseToolbarDock stays backward compatible", () => {
+  const expected: ToolbarDock[] = ["top", "bottom", "left", "right"];
+  assert.deepEqual([...TOOLBAR_DOCKS], expected);
+  assert.equal(parseToolbarDock("top"), "top");
+  assert.equal(parseToolbarDock("bottom"), "bottom");
+  assert.equal(parseToolbarDock("left"), "left");
+  assert.equal(parseToolbarDock("right"), "right");
+  assert.equal(parseToolbarDock(null), "top");
+  assert.equal(parseToolbarDock("invalid"), "top");
+});
+
+test("nearestToolbarDock snaps to closest edge and inwardPlacement points inward", () => {
+  assert.equal(nearestToolbarDock(500, 20, 1000, 700), "top");
+  assert.equal(nearestToolbarDock(500, 680, 1000, 700), "bottom");
+  assert.equal(nearestToolbarDock(24, 350, 1000, 700), "left");
+  assert.equal(nearestToolbarDock(975, 350, 1000, 700), "right");
+
+  assert.equal(isVerticalDock("top"), false);
+  assert.equal(isVerticalDock("bottom"), false);
+  assert.equal(isVerticalDock("left"), true);
+  assert.equal(isVerticalDock("right"), true);
+
+  assert.equal(inwardPlacement("top"), "bottom");
+  assert.equal(inwardPlacement("bottom"), "top");
+  assert.equal(inwardPlacement("left"), "right");
+  assert.equal(inwardPlacement("right"), "left");
 });

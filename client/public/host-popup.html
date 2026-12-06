@@ -67,6 +67,8 @@
       border: 1px solid var(--border);
       border-radius: 16px;
       padding: 10px 12px;
+      transform: translateZ(0);
+      backface-visibility: hidden;
       transition:
         width 0.5s cubic-bezier(.34,1.35,.45,1),
         border-radius 0.5s cubic-bezier(.34,1.35,.45,1),
@@ -81,7 +83,7 @@
       min-width: 210px;
       max-width: calc(100vw - 16px);
       padding: 5px 7px 5px 11px;
-      border-radius: 999px;
+      border-radius: 22px;
       transition:
         width 0.35s cubic-bezier(.32,.72,0,1),
         border-radius 0.35s cubic-bezier(.32,.72,0,1),
@@ -266,10 +268,15 @@
       color: var(--text);
     }
     .chevron {
-      transition: transform 0.35s cubic-bezier(.34,1.35,.45,1);
+      transition: transform 0.24s cubic-bezier(.34,1.35,.45,1);
     }
     .card:not(.collapsed) .chevron.flip {
       transform: rotate(180deg);
+      transition: transform 0.24s cubic-bezier(.34,1.35,.45,1) 0.38s;
+    }
+    .card.collapsed .chevron.flip {
+      transform: rotate(0deg);
+      transition: transform 0.22s cubic-bezier(.32,.72,0,1) 0.24s;
     }
     .title {
       font-size: 12.5px;

@@ -135,6 +135,16 @@ function Console() {
   }, [immersive]);
 
   const active = sessions.find((s) => s.id === view);
+  const inRemoteView = Boolean(active && (active.kind ?? "desktop") === "desktop");
+
+  // 退出远控视图（回到控制台导航页、关闭全部会话或进入多屏总览）时恢复原始窗口尺寸
+  const wasInRemoteView = useRef(false);
+  useEffect(() => {
+    if (api.kind === "desktop" && wasInRemoteView.current && !inRemoteView) {
+      void api.restoreWindowBounds();
+    }
+    wasInRemoteView.current = inRemoteView;
+  }, [inRemoteView]);
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>

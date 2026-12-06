@@ -62,7 +62,9 @@
   --shadow-soft: 0 4px 12px rgba(24, 24, 27, 0.06);
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
   --titlebar-h: 40px;
-  --toolbar-h: 46px;
+  --toolbar-h: 42px;
+  --toolbar-bg: rgba(250, 250, 249, 0.92);
+  --toolbar-bg-hover: rgba(250, 250, 249, 0.98);
   --radius-card: 10px;
   --radius-ctrl: 8px;
   color-scheme: light;
@@ -101,6 +103,8 @@
   --hover-2: #303036;
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
   --shadow-soft: 0 4px 14px rgba(0, 0, 0, 0.32);
+  --toolbar-bg: rgba(22, 22, 24, 0.9);
+  --toolbar-bg-hover: rgba(22, 22, 24, 0.98);
   color-scheme: dark;
 }
 
@@ -961,11 +965,35 @@ html.os-web .title-actions {
 .dock-bottom .popover,
 .popover.top {
   top: auto;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 10px);
+}
+.dock-left .popover,
+.popover.side-right {
+  top: 0;
+  bottom: auto;
+  left: calc(100% + 10px);
+  right: auto;
+  max-width: calc(100vw - 76px);
+}
+.dock-right .popover,
+.popover.side-left {
+  top: 0;
+  bottom: auto;
+  right: calc(100% + 10px);
+  left: auto;
+  max-width: calc(100vw - 76px);
 }
 .popover.left {
   left: 0;
   right: auto;
+}
+.dock-left .popover.left {
+  left: calc(100% + 10px);
+  right: auto;
+}
+.dock-right .popover.left {
+  right: calc(100% + 10px);
+  left: auto;
 }
 @keyframes pop {
   from {
@@ -1174,45 +1202,262 @@ html.os-web .title-actions {
   display: flex;
   flex-direction: column;
   position: relative;
+  overflow: hidden;
 }
-/* 工具栏：标签下面一条玻璃（不在远程画面上面，不需要模糊） */
+/* 悬浮胶囊工具栏（极简黑白 + 高对比实色/轻半透明底，禁用 backdrop-filter） */
 .toolbar {
-  height: var(--toolbar-h);
-  flex-shrink: 0;
+  position: absolute;
+  z-index: 20;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 8px;
-  background: var(--bg-sidebar);
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  position: relative;
-  z-index: 5;
+  background: var(--toolbar-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  transition:
+    transform 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.22s ease,
+    background-color 0.15s ease;
+}
+.toolbar:hover,
+.toolbar.dragging,
+.session-view:has(.popover) .toolbar {
+  background: var(--toolbar-bg-hover);
+}
+.toolbar.dragging {
+  transition: background-color 0.15s ease;
+  cursor: grabbing;
+}
+.toolbar.horizontal {
+  flex-direction: row;
+  width: max-content;
+  max-width: calc(100% - 20px);
+  height: var(--toolbar-h);
+  padding: 0 6px;
+  gap: 6px;
+}
+.toolbar.dock-top {
+  top: 10px;
+  left: 50%;
+  transform: translate3d(-50%, 0, 0);
+}
+.toolbar.dock-bottom {
+  bottom: 10px;
+  left: 50%;
+  transform: translate3d(-50%, 0, 0);
+}
+.toolbar.vertical {
+  flex-direction: column;
+  width: 46px;
+  height: max-content;
+  max-height: calc(100% - 20px);
+  padding: 6px 4px;
+  gap: 4px;
+}
+.toolbar.dock-left {
+  left: 10px;
+  top: 50%;
+  transform: translate3d(0, -50%, 0);
+}
+.toolbar.dock-right {
+  right: 10px;
+  top: 50%;
+  transform: translate3d(0, -50%, 0);
+}
+.toolbar.collapsed {
+  opacity: 0;
+  pointer-events: none;
+}
+.toolbar.collapsed.dock-top {
+  transform: translate3d(-50%, calc(-100% - 16px), 0) scale(0.94);
+}
+.toolbar.collapsed.dock-bottom {
+  transform: translate3d(-50%, calc(100% + 16px), 0) scale(0.94);
+}
+.toolbar.collapsed.dock-left {
+  transform: translate3d(calc(-100% - 16px), -50%, 0) scale(0.94);
+}
+.toolbar.collapsed.dock-right {
+  transform: translate3d(calc(100% + 16px), -50%, 0) scale(0.94);
+}
+/* 拖拽把手 */
+.tb-drag-handle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  border-radius: 8px;
+  cursor: grab;
+  transition:
+    color 0.12s,
+    background 0.12s;
+}
+.toolbar.horizontal .tb-drag-handle {
+  width: 20px;
+  height: 28px;
+}
+.toolbar.vertical .tb-drag-handle {
+  width: 30px;
+  height: 18px;
+}
+.tb-drag-handle:hover {
+  color: var(--text);
+  background: var(--hover-2);
+}
+.tb-drag-handle:active {
+  cursor: grabbing;
+}
+/* 拖动四边吸附细线预览 */
+.toolbar-snap-preview {
+  position: absolute;
+  z-index: 19;
+  pointer-events: none;
+  border-radius: 999px;
+  background: var(--emerald);
+  box-shadow: 0 0 0 1px var(--emerald-border);
+}
+.toolbar-snap-preview.edge-top {
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(260px, 42%);
+  height: 3px;
+}
+.toolbar-snap-preview.edge-bottom {
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(260px, 42%);
+  height: 3px;
+}
+.toolbar-snap-preview.edge-left {
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: min(220px, 42%);
+}
+.toolbar-snap-preview.edge-right {
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: min(220px, 42%);
+}
+/* 收起后的贴边迷你耳标（厚约 26px，仅状态圆点 + 向内侧箭头） */
+.toolbar-ear {
+  position: absolute;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: var(--toolbar-bg);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  box-shadow: var(--shadow-soft);
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transition:
+    transform 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.2s ease,
+    color 0.14s ease,
+    background-color 0.14s ease;
+}
+.toolbar-ear:hover {
+  background: var(--toolbar-bg-hover);
+  color: var(--text);
+}
+.toolbar-ear.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.toolbar-ear.dock-top {
+  top: 0;
+  left: 50%;
+  height: 26px;
+  padding: 0 10px;
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  transform: translate3d(-50%, -100%, 0);
+}
+.toolbar-ear.dock-top.visible {
+  transform: translate3d(-50%, 0, 0);
+}
+.toolbar-ear.dock-bottom {
+  bottom: 0;
+  left: 50%;
+  height: 26px;
+  padding: 0 10px;
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
+  transform: translate3d(-50%, 100%, 0);
+}
+.toolbar-ear.dock-bottom.visible {
+  transform: translate3d(-50%, 0, 0);
+}
+.toolbar-ear.dock-left {
+  left: 0;
+  top: 50%;
+  width: 26px;
+  padding: 10px 0;
+  flex-direction: column;
+  border-left: none;
+  border-radius: 0 10px 10px 0;
+  transform: translate3d(-100%, -50%, 0);
+}
+.toolbar-ear.dock-left.visible {
+  transform: translate3d(0, -50%, 0);
+}
+.toolbar-ear.dock-right {
+  right: 0;
+  top: 50%;
+  width: 26px;
+  padding: 10px 0;
+  flex-direction: column;
+  border-right: none;
+  border-radius: 10px 0 0 10px;
+  transform: translate3d(100%, -50%, 0);
+}
+.toolbar-ear.dock-right.visible {
+  transform: translate3d(0, -50%, 0);
 }
 /* 像地址栏：连的是哪台、现在怎么样 */
 .addr {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
-  height: 32px;
+  height: 30px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 5px 0 13px;
-  border-radius: 16px;
+  gap: 8px;
+  padding: 0 4px 0 10px;
+  border-radius: 999px;
   background: var(--well);
   border: 1px solid var(--edge);
   font-size: 12.5px;
-  container-type: inline-size;
+}
+.toolbar.vertical .addr {
+  width: 100%;
+  height: auto;
+  flex-direction: column;
+  padding: 4px 0;
+  gap: 4px;
+  border-radius: 10px;
+  background: transparent;
+  border: none;
 }
 .addr-title {
   min-width: 0;
   flex: 0 1 auto;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-weight: 600;
 }
 .addr-title .host {
+  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1222,12 +1467,20 @@ html.os-web .title-actions {
   display: flex;
 }
 .addr-title.switcher {
-  height: 26px;
-  margin-left: -8px;
+  height: 24px;
+  margin-left: -6px;
   padding: 0 6px 0 8px;
-  border-radius: 13px;
+  border-radius: 12px;
   font-size: inherit;
   color: var(--text);
+}
+.toolbar.vertical .addr-title.switcher {
+  width: 30px;
+  height: 28px;
+  margin-left: 0;
+  padding: 0;
+  justify-content: center;
+  border-radius: 8px;
 }
 .addr-title.switcher svg {
   flex-shrink: 0;
@@ -1243,12 +1496,22 @@ html.os-web .title-actions {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* 放不下时统计信息先被裁掉（从右边裁，帧率和延迟留到最后），主机名最后才省略 */
+@media (max-width: 680px) {
+  .toolbar.horizontal .addr-code,
+  .toolbar.horizontal .tb-btn-label {
+    display: none;
+  }
+}
+/* 放不下时统计信息先被裁掉，主机名最后省略 */
 .addr-stats-anchor {
-  flex: 1 1 0;
+  flex: 0 0 auto;
   min-width: 0;
   display: flex;
   justify-content: flex-end;
+}
+.toolbar.vertical .addr-stats-anchor {
+  width: 100%;
+  justify-content: center;
 }
 .addr-stats {
   max-width: 100%;
@@ -1301,13 +1564,16 @@ html.os-web .title-actions {
   align-items: center;
   gap: 2px;
 }
+.toolbar.vertical .tb-right {
+  gap: 2px;
+}
 .tb-btn {
   position: relative;
-  height: 32px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0 11px;
+  padding: 0 10px;
   border-radius: 9px;
   color: var(--text-2);
   font-size: 13px;
@@ -1317,9 +1583,13 @@ html.os-web .title-actions {
     color 0.12s;
 }
 .tb-btn.icon {
-  width: 32px;
+  width: 30px;
   padding: 0;
   justify-content: center;
+}
+.toolbar.vertical .tb-btn.icon {
+  width: 32px;
+  height: 28px;
 }
 .tb-btn:hover,
 .tb-btn.on {
@@ -1333,8 +1603,13 @@ html.os-web .title-actions {
 .tb-sep {
   width: 1px;
   height: 18px;
-  margin: 0 4px;
+  margin: 0 3px;
   background: var(--line-2);
+}
+.toolbar.vertical .tb-sep {
+  width: 20px;
+  height: 1px;
+  margin: 2px 0;
 }
 /* 工具栏按钮上的状态小圆点 */
 .tb-dot {
@@ -1533,27 +1808,26 @@ html.os-web .title-actions {
   }
 }
 
-/* 全屏（沉浸模式）：标签栏隐藏，工具栏悬浮，macOS 顶部全屏保留菜单栏安全区，并支持停靠底部 */
-.session-view.immersive .toolbar {
-  position: absolute;
+/* 全屏（沉浸模式）：标签栏隐藏，工具栏沿停靠边缘自动隐藏，macOS 顶部全屏保留菜单栏安全区 */
+.session-view.immersive .toolbar.dock-top {
   top: 10px;
-  left: 50%;
-  width: min(1100px, calc(100% - 40px));
-  transform: translate(-50%, calc(-100% - 20px));
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--pop);
-  box-shadow: var(--shadow);
-  transition: transform 0.2s ease;
+  transform: translate3d(-50%, calc(-100% - 20px), 0);
 }
-html.os-mac .session-view.immersive .toolbar:not(.dock-bottom) {
+html.os-mac .session-view.immersive .toolbar.dock-top {
   top: max(38px, calc(var(--fullscreen-top, 0px) + 6px));
-  transform: translate(-50%, calc(-100% - 56px));
+  transform: translate3d(-50%, calc(-100% - 56px), 0);
 }
 .session-view.immersive .toolbar.dock-bottom {
-  top: auto;
   bottom: 12px;
-  transform: translate(-50%, calc(100% + 24px));
+  transform: translate3d(-50%, calc(100% + 24px), 0);
+}
+.session-view.immersive .toolbar.dock-left {
+  left: 10px;
+  transform: translate3d(calc(-100% - 24px), -50%, 0);
+}
+.session-view.immersive .toolbar.dock-right {
+  right: 10px;
+  transform: translate3d(calc(100% + 24px), -50%, 0);
 }
 .hot-edge {
   position: absolute;
@@ -1567,45 +1841,92 @@ html.os-mac .session-view.immersive .toolbar:not(.dock-bottom) {
   top: auto;
   bottom: 0;
 }
+.hot-edge.left {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: auto;
+  width: 8px;
+  height: auto;
+}
+.hot-edge.right {
+  top: 0;
+  bottom: 0;
+  right: 0;
+  left: auto;
+  width: 8px;
+  height: auto;
+}
 .fullscreen-grabber {
   position: absolute;
+  top: 0;
   left: 50%;
   transform: translateX(-50%);
   z-index: 7;
   height: 18px;
   padding: 0 12px;
   border-radius: 0 0 8px 8px;
-  background: var(--pop);
-  border: 1px solid var(--border);
+  background: var(--toolbar-bg);
+  border: 1px solid var(--border-strong);
   border-top: none;
   color: var(--text-2);
   font-size: 11px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  opacity: 0.72;
+  opacity: 0.78;
   transition: opacity 0.15s;
 }
 .fullscreen-grabber:hover {
   opacity: 1;
   color: var(--text);
 }
-html.os-mac .fullscreen-grabber:not(.bottom) {
+html.os-mac .fullscreen-grabber:not(.bottom):not(.left):not(.right) {
   top: 0;
 }
 .fullscreen-grabber.bottom {
+  top: auto;
   bottom: 0;
   border-radius: 8px 8px 0 0;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-strong);
   border-bottom: none;
 }
-.session-view.immersive .toolbar.revealed,
-.session-view.immersive:has(.popover) .toolbar {
-  transform: translate(-50%, 0);
+.fullscreen-grabber.left {
+  top: 50%;
+  left: 0;
+  transform: translateY(-50%);
+  width: 18px;
+  height: auto;
+  padding: 10px 0;
+  flex-direction: column;
+  border-radius: 0 8px 8px 0;
+  border-left: none;
+  border-top: 1px solid var(--border-strong);
 }
-html.os-mac .session-view.immersive .toolbar.revealed,
-html.os-mac .session-view.immersive:has(.popover) .toolbar {
-  transform: translate(-50%, 0);
+.fullscreen-grabber.right {
+  top: 50%;
+  left: auto;
+  right: 0;
+  transform: translateY(-50%);
+  width: 18px;
+  height: auto;
+  padding: 10px 0;
+  flex-direction: column;
+  border-radius: 8px 0 0 8px;
+  border-right: none;
+  border-top: 1px solid var(--border-strong);
+}
+.session-view.immersive .toolbar.horizontal.revealed,
+.session-view.immersive:has(.popover) .toolbar.horizontal {
+  transform: translate3d(-50%, 0, 0);
+}
+html.os-mac .session-view.immersive .toolbar.dock-top.revealed,
+html.os-mac .session-view.immersive:has(.popover) .toolbar.dock-top {
+  transform: translate3d(-50%, 0, 0);
+}
+.session-view.immersive .toolbar.vertical.revealed,
+.session-view.immersive:has(.popover) .toolbar.vertical {
+  transform: translate3d(0, -50%, 0);
 }
 
 /* ───────── 弹出窗口 ───────── */

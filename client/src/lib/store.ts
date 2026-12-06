@@ -19,6 +19,7 @@ import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { loadDefaultQuality, normalizeQuality, saveDefaultQuality } from "./presets";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
+import { parseToolbarDock } from "./toolbar-dock";
 import type { RemoteSession } from "./session";
 
 /** "new" = 控制台主页（含左侧栏），"grid" = 多屏总览，其余为会话 id */
@@ -72,7 +73,7 @@ interface State {
   defaultQuality: DefaultQualitySettings;
   /** 新设备默认鼠标模式 */
   defaultMouseMode: MouseMode;
-  /** 全屏工具栏停靠位置（顶部 / 底部） */
+  /** 会话悬浮工具栏停靠位置（上 / 下 / 左 / 右） */
   toolbarDock: ToolbarDock;
   confirm: Confirm;
   server: ServerState;
@@ -129,8 +130,10 @@ function loadDefaultMouseMode(): MouseMode {
   return v === "desktop" || v === "game" ? v : "auto";
 }
 
+export { parseToolbarDock };
+
 function loadToolbarDock(): ToolbarDock {
-  return loadLocal(TOOLBAR_DOCK_KEY) === "bottom" ? "bottom" : "top";
+  return parseToolbarDock(loadLocal(TOOLBAR_DOCK_KEY));
 }
 
 export const emptyDraft = (): Draft => ({

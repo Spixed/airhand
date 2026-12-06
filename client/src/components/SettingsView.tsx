@@ -8,16 +8,18 @@ import {
   Lock,
   Monitor,
   Mouse,
+  PanelTop,
   Power,
   Server,
   Shield,
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
-import { updateDefaultMouseMode, updateDefaultQuality, updateGeneralSettings } from "../lib/actions";
+import { updateDefaultMouseMode, updateDefaultQuality, updateGeneralSettings, updateToolbarDock } from "../lib/actions";
 import {
   api,
   MOUSE_MODES,
+  TOOLBAR_DOCKS,
   type AuthMode,
   type Codec,
   type DefaultQualitySettings,
@@ -25,6 +27,7 @@ import {
   type GeneralSettingsPatch,
   type MouseMode,
   type RefreshPolicy,
+  type ToolbarDock,
 } from "../lib/api";
 import { CODEC_PRIORITY } from "../lib/codec";
 import { setLang, useLang, useT, type Lang } from "../lib/i18n";
@@ -216,6 +219,7 @@ function GeneralSection() {
   const gs = useStore((s) => s.generalSettings);
   const autostartAvailable = Boolean(app?.autostartAvailable);
   const defaultMouseMode = useStore((s) => s.defaultMouseMode);
+  const toolbarDock = useStore((s) => s.toolbarDock);
   const [err, setErr] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -371,6 +375,21 @@ function GeneralSection() {
                 value={defaultMouseMode}
                 options={MOUSE_MODES.map((m) => ({ value: m, label: t(`mouse.${m}`) }))}
                 onChange={(m) => updateDefaultMouseMode(m)}
+              />
+            }
+          />
+          <BentoRow
+            stacked
+            icon={<PanelTop size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("settings.toolbarDock")}
+            desc={t("settings.toolbarDockDesc")}
+            control={
+              <SegmentedControl<ToolbarDock>
+                size="sm"
+                ariaLabel={t("settings.toolbarDock")}
+                value={toolbarDock}
+                options={TOOLBAR_DOCKS.map((d) => ({ value: d, label: t(`toolbar.dock.${d}`) }))}
+                onChange={(d) => updateToolbarDock(d)}
               />
             }
           />

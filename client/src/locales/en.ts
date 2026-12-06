@@ -451,6 +451,8 @@ const en: Record<MsgKey, Msg> = {
   "theme.light": "Light",
   "theme.dark": "Dark",
   "theme.system": "System",
+  "theme.modeLight": "Light mode",
+  "theme.modeDark": "Dark mode",
 
   "host.title": "This Device",
   "host.allowAssist": "Allow remote assistance",
@@ -627,6 +629,17 @@ const en: Record<MsgKey, Msg> = {
   "session.requestUpgrade": "Request control",
   "toolbar.dockTop": "Dock toolbar at top",
   "toolbar.dockBottom": "Dock toolbar at bottom",
+  "toolbar.dockLeft": "Dock toolbar at left",
+  "toolbar.dockRight": "Dock toolbar at right",
+  "toolbar.dock.top": "Top",
+  "toolbar.dock.bottom": "Bottom",
+  "toolbar.dock.left": "Left",
+  "toolbar.dock.right": "Right",
+  "toolbar.dragHandle": "Drag to dock toolbar to any edge",
+  "toolbar.collapse": "Collapse toolbar",
+  "toolbar.expand": "Expand toolbar",
+  "settings.toolbarDock": "Session toolbar position",
+  "settings.toolbarDockDesc": "Edge where the floating session toolbar docks; drag its handle to snap to any side",
 };
 
 export default en;

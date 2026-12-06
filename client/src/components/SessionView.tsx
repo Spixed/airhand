@@ -4,9 +4,15 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Clipboard,
   Cpu,
   Gamepad2,
+  GripHorizontal,
+  GripVertical,
+  Hand,
   Keyboard,
   Maximize2,
   Mic,
@@ -35,7 +41,8 @@ import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, type ToolbarDock, useSession, useSessionTitle, useStore } from "../lib/store";
-import { Popover } from "./Popover";
+import { inwardPlacement, isVerticalDock, nearestToolbarDock } from "../lib/toolbar-dock";
+import { Popover, PopoverDockProvider } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
@@ -148,17 +155,34 @@ export function useToolbarReveal(
     }
     const near = (x: number, y: number) => {
       const r = toolbar.current?.getBoundingClientRect();
-      if (!r || x < r.left - KEEP_NEAR || x > r.right + KEEP_NEAR) return false;
+      if (!r) return false;
+      if (dock === "left") return x <= r.right + KEEP_NEAR && y >= r.top - KEEP_NEAR && y <= r.bottom + KEEP_NEAR;
+      if (dock === "right") return x >= r.left - KEEP_NEAR && y >= r.top - KEEP_NEAR && y <= r.bottom + KEEP_NEAR;
+      if (x < r.left - KEEP_NEAR || x > r.right + KEEP_NEAR) return false;
       return dock === "bottom" ? y >= r.top - KEEP_NEAR : y <= r.bottom + KEEP_NEAR;
     };
     const onPointer = (e: PointerEvent) => {
-      const atEdge = dock === "bottom" ? e.clientY >= win.innerHeight - HOT_EDGE : e.clientY <= HOT_EDGE;
+      const atEdge =
+        dock === "bottom"
+          ? e.clientY >= win.innerHeight - HOT_EDGE
+          : dock === "left"
+            ? e.clientX <= HOT_EDGE
+            : dock === "right"
+              ? e.clientX >= win.innerWidth - HOT_EDGE
+              : e.clientY <= HOT_EDGE;
       if (atEdge && (e.buttons === 0 || e.type === "pointerdown")) set(true);
       else if (shown.current && !near(e.clientX, e.clientY)) set(false);
     };
     const onLeave = (e: MouseEvent) => {
       if (e.relatedTarget) return; // 还在网页里
-      const edgeLeave = dock === "bottom" ? e.clientY >= win.innerHeight - LEAVE_TOP : e.clientY <= LEAVE_TOP;
+      const edgeLeave =
+        dock === "bottom"
+          ? e.clientY >= win.innerHeight - LEAVE_TOP
+          : dock === "left"
+            ? e.clientX <= LEAVE_TOP
+            : dock === "right"
+              ? e.clientX >= win.innerWidth - LEAVE_TOP
+              : e.clientY <= LEAVE_TOP;
       set(edgeLeave && e.buttons === 0);
     };
     const doc = win.document;
@@ -194,14 +218,68 @@ export function SessionView({ s }: { s: RemoteSession }) {
       s.closedReason?.kind === "pairingFailed" ||
       s.closedReason?.kind === "pairingUnavailable" ||
       s.closedReason?.kind === "hostKeyChanged");
+  const sessionViewRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
   const [revealed, setRevealed] = useToolbarReveal(immersive, toolbarRef, window, toolbarDock);
+  const [collapsed, setCollapsed] = useState(false);
+  const [dragState, setDragState] = useState<{
+    dx: number;
+    dy: number;
+    previewDock: ToolbarDock;
+  } | null>(null);
+  const verticalDock = isVerticalDock(toolbarDock);
+  const effectiveCollapsed = !immersive && collapsed && !dragState;
+  const tooltipPlacement = inwardPlacement(toolbarDock);
+
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
   const closeMenu = useCallback(() => {
     setMenu(null);
     s.focus();
   }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+
+  const startDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu(null);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let active = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!active) {
+        if (Math.hypot(dx, dy) < 4) return;
+        active = true;
+      }
+      const rect = sessionViewRef.current?.getBoundingClientRect();
+      const previewDock = rect
+        ? nearestToolbarDock(ev.clientX - rect.left, ev.clientY - rect.top, rect.width, rect.height)
+        : toolbarDock;
+      setDragState({ dx, dy, previewDock });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (active) {
+        const rect = sessionViewRef.current?.getBoundingClientRect();
+        const nextDock = rect
+          ? nearestToolbarDock(ev.clientX - rect.left, ev.clientY - rect.top, rect.width, rect.height)
+          : toolbarDock;
+        setDragState(null);
+        if (nextDock !== toolbarDock) updateToolbarDock(nextDock);
+        s.focus();
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
 
   useEffect(() => {
     if (!toast) return;
@@ -243,6 +321,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
   // 同时看着好几个显示器（多屏）
   const showingAll = s.allDisplays && s.shown.length > 1;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
+
+  // 桌面端单屏远控时，按远端画面分辨率与 TitleBar 高度（40px）自适应主窗口宽高（悬浮工具栏不再占用固定高度）
+  useEffect(() => {
+    if (api.kind !== "desktop" || immersive || showingAll) return;
+    if (st.width <= 0 || st.height <= 0) return;
+    const titlebar = document.querySelector(".titlebar");
+    const chromeH = Math.round(titlebar?.getBoundingClientRect().height || 40);
+    void api.fitWindowForRemote(st.width, st.height, chromeH);
+  }, [immersive, showingAll, st.width, st.height]);
 
   const telemetryMetrics = useMemo<TelemetryMetric[]>(() => {
     if (!live) return [];
@@ -319,84 +406,168 @@ export function SessionView({ s }: { s: RemoteSession }) {
     st.width,
   ]);
 
+  const EarArrowIcon =
+    toolbarDock === "bottom"
+      ? ChevronUp
+      : toolbarDock === "left"
+        ? ChevronRight
+        : toolbarDock === "right"
+          ? ChevronLeft
+          : ChevronDown;
+
+  const CollapseArrowIcon =
+    toolbarDock === "bottom"
+      ? ChevronDown
+      : toolbarDock === "left"
+        ? ChevronLeft
+        : toolbarDock === "right"
+          ? ChevronRight
+          : ChevronUp;
+
+  const dragStyle = dragState
+    ? {
+        transform: verticalDock
+          ? `translate3d(${dragState.dx}px, calc(-50% + ${dragState.dy}px), 0)`
+          : `translate3d(calc(-50% + ${dragState.dx}px), ${dragState.dy}px, 0)`,
+      }
+    : undefined;
+
   return (
-    <div className={`session-view ${immersive ? "immersive" : ""}`}>
-      {immersive && <div className={`hot-edge ${toolbarDock === "bottom" ? "bottom" : ""}`} />}
+    <div ref={sessionViewRef} className={`session-view ${immersive ? "immersive" : ""}`}>
+      {immersive && <div className={`hot-edge ${toolbarDock}`} />}
       {immersive && !revealed && !menu && (
         <button
-          className={`fullscreen-grabber ${toolbarDock === "bottom" ? "bottom" : ""}`}
+          className={`fullscreen-grabber ${toolbarDock}`}
           onClick={() => setRevealed(true)}
           aria-label={t("session.quality")}
         >
           <span className="dot live" />
-          <span>{title}</span>
+          {!verticalDock && <span>{title}</span>}
         </button>
       )}
-      <header
-        ref={toolbarRef}
-        className={`toolbar ${revealed ? "revealed" : ""} ${toolbarDock === "bottom" ? "dock-bottom" : "dock-top"}`}
-      >
-        {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
-        <div className="addr">
-          {immersive && multi ? (
-            // 全屏时看不到标签栏：在这里切换到其它连接
-            <div className="menu-anchor addr-switch">
-              <button
-                className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
-                title={t("session.switchSession")}
-                onClick={() => toggleMenu("sessions")}
-              >
-                <span className={`dot ${s.state}`} />
-                <span className="host">{title}</span>
-                <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
-              </button>
-              {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
-            </div>
-          ) : (
-            <div className="addr-title">
-              <span className={`dot ${s.state}`} />
-              <span className="host">{title}</span>
-            </div>
-          )}
-          <span
-            className="addr-code"
-            title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}
+      {!immersive && (
+        <button
+          type="button"
+          className={`toolbar-ear dock-${toolbarDock} ${effectiveCollapsed ? "visible" : ""}`}
+          onClick={() => {
+            setCollapsed(false);
+            s.focus();
+          }}
+          tabIndex={effectiveCollapsed ? 0 : -1}
+          aria-hidden={!effectiveCollapsed}
+          aria-label={t("toolbar.expand")}
+          title={t("toolbar.expand")}
+        >
+          <span className={`dot ${s.state}`} />
+          <EarArrowIcon size={13} strokeWidth={1.75} aria-hidden />
+        </button>
+      )}
+      {dragState && <div className={`toolbar-snap-preview edge-${dragState.previewDock}`} aria-hidden />}
+      <PopoverDockProvider dock={toolbarDock}>
+        <header
+          ref={toolbarRef}
+          style={dragStyle}
+          inert={effectiveCollapsed || undefined}
+          aria-hidden={effectiveCollapsed}
+          className={`toolbar dock-${toolbarDock} ${verticalDock ? "vertical" : "horizontal"} ${revealed ? "revealed" : ""} ${effectiveCollapsed ? "collapsed" : ""} ${dragState ? "dragging" : ""}`}
+        >
+          <button
+            type="button"
+            className="tb-drag-handle"
+            onPointerDown={startDrag}
+            aria-label={t("toolbar.dragHandle")}
+            title={t("toolbar.dragHandle")}
+            data-tauri-drag-region="false"
           >
-            {fmtCode(s.code)}
-          </span>
-
-          <div className="menu-anchor addr-stats-anchor">
-            {live ? (
-              <TelemetryStack
-                metrics={telemetryMetrics}
-                ariaExpanded={menu === "stats"}
-                ariaLabel={t("session.statsHint")}
-                title={t("session.statsHint")}
-                onClick={() => toggleMenu("stats")}
-              />
+            {verticalDock ? (
+              <GripHorizontal size={14} strokeWidth={1.6} aria-hidden />
             ) : (
-              <div className="addr-stats">
-                <span className="muted">{sessionStateText(s)}</span>
+              <GripVertical size={14} strokeWidth={1.6} aria-hidden />
+            )}
+          </button>
+
+          {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
+          <div className="addr">
+            {immersive && multi ? (
+              // 全屏时看不到标签栏：在这里切换到其它连接
+              <div className="menu-anchor addr-switch">
+                <button
+                  type="button"
+                  className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
+                  title={t("session.switchSession")}
+                  onClick={() => toggleMenu("sessions")}
+                >
+                  <span className={`dot ${s.state}`} />
+                  {!verticalDock && (
+                    <>
+                      <span className="host">{title}</span>
+                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
+                    </>
+                  )}
+                </button>
+                {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
+              </div>
+            ) : (
+              <div className="addr-title" title={verticalDock ? `${title} · ${fmtCode(s.code)}` : undefined}>
+                <span className={`dot ${s.state}`} />
+                {!verticalDock && <span className="host">{title}</span>}
               </div>
             )}
-            {menu === "stats" && live && <StatsPopover s={s} onClose={closeMenu} />}
-          </div>
-        </div>
+            {!verticalDock && (
+              <span
+                className="addr-code"
+                title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}
+              >
+                {fmtCode(s.code)}
+              </span>
+            )}
 
-        <FluidTooltipGroup
-          placement={toolbarDock === "bottom" ? "top" : "bottom"}
-          suppressed={menu !== null}
-          className="tb-right"
-        >
-          {s.displays.length > 1 && (
-            <div className="menu-anchor">
-              <button className="tb-btn" onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
-                <Monitor size={16} strokeWidth={1.5} aria-hidden />
-                <span>
-                  {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
-                </span>
-                <ChevronDown size={13} strokeWidth={1.5} aria-hidden />
-              </button>
+            <div className="menu-anchor addr-stats-anchor">
+              {live ? (
+                <TelemetryStack
+                  metrics={telemetryMetrics}
+                  dock={toolbarDock}
+                  ariaExpanded={menu === "stats"}
+                  ariaLabel={t("session.statsHint")}
+                  title={t("session.statsHint")}
+                  onClick={() => toggleMenu("stats")}
+                />
+              ) : (
+                <div className="addr-stats" title={sessionStateText(s)}>
+                  <span className="muted">{verticalDock ? "…" : sessionStateText(s)}</span>
+                </div>
+              )}
+              {menu === "stats" && live && <StatsPopover s={s} onClose={closeMenu} />}
+            </div>
+          </div>
+
+          <span className="tb-sep" />
+
+          <FluidTooltipGroup
+            placement={tooltipPlacement}
+            suppressed={menu !== null || dragState !== null || effectiveCollapsed}
+            className="tb-right"
+          >
+            {s.displays.length > 1 && (
+              <div className="menu-anchor">
+                <FluidTooltipAnchor id="display" label={t("session.switchDisplay")}>
+                  <button
+                    type="button"
+                    className={`tb-btn ${verticalDock ? "icon" : ""}`}
+                    onClick={() => toggleMenu("display")}
+                    aria-label={t("session.switchDisplay")}
+                  >
+                    <Monitor size={16} strokeWidth={1.5} aria-hidden />
+                    {!verticalDock && (
+                      <>
+                        <span className="tb-btn-label">
+                          {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
+                        </span>
+                        <ChevronDown size={13} strokeWidth={1.5} className="tb-btn-label" aria-hidden />
+                      </>
+                    )}
+                  </button>
+                </FluidTooltipAnchor>
               {menu === "display" && (
                 <Dropdown onClose={closeMenu} className="display-menu">
                   {s.displays.map((d) => {
@@ -475,10 +646,17 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
 
           <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} onClick={() => toggleMenu("quality")}>
-              <SlidersHorizontal size={16} strokeWidth={1.5} aria-hidden />
-              <span>{t("session.quality")}</span>
-            </button>
+            <FluidTooltipAnchor id="quality" label={t("session.quality")}>
+              <button
+                type="button"
+                className={`tb-btn ${verticalDock ? "icon" : ""} ${menu === "quality" ? "on" : ""}`}
+                aria-label={t("session.quality")}
+                onClick={() => toggleMenu("quality")}
+              >
+                <SlidersHorizontal size={16} strokeWidth={1.5} aria-hidden />
+                {!verticalDock && <span className="tb-btn-label">{t("session.quality")}</span>}
+              </button>
+            </FluidTooltipAnchor>
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
@@ -731,24 +909,25 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>
           {!s.canControl && (
-            <>
-              <Badge>{t("session.watchOnlyBadge")}</Badge>
-              <Button variant="secondary" size="sm" className="h-7 px-2.5 text-[12px]" onClick={() => s.requestControlUpgrade()}>
-                {t("session.requestUpgrade")}
-              </Button>
-            </>
-          )}
-          {immersive && (
-            <FluidTooltipAnchor id="dock" label={t(toolbarDock === "top" ? "toolbar.dockBottom" : "toolbar.dockTop")}>
-              <button
-                type="button"
-                className="chip-btn"
-                aria-label={t(toolbarDock === "top" ? "toolbar.dockBottom" : "toolbar.dockTop")}
-                onClick={() => updateToolbarDock(toolbarDock === "top" ? "bottom" : "top")}
-              >
-                {toolbarDock === "top" ? "↓" : "↑"}
-              </button>
-            </FluidTooltipAnchor>
+            verticalDock ? (
+              <FluidTooltipAnchor id="upgrade" label={t("session.requestUpgrade")}>
+                <button
+                  type="button"
+                  className="tb-btn icon"
+                  aria-label={t("session.requestUpgrade")}
+                  onClick={() => s.requestControlUpgrade()}
+                >
+                  <Hand size={16} strokeWidth={1.5} aria-hidden />
+                </button>
+              </FluidTooltipAnchor>
+            ) : (
+              <>
+                <Badge>{t("session.watchOnlyBadge")}</Badge>
+                <Button variant="secondary" size="sm" className="h-7 px-2.5 text-[12px]" onClick={() => s.requestControlUpgrade()}>
+                  {t("session.requestUpgrade")}
+                </Button>
+              </>
+            )
           )}
           <FluidTooltipAnchor id="fullscreen" label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}>
             <button
@@ -771,8 +950,25 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <Power size={16} strokeWidth={1.5} aria-hidden />
             </button>
           </FluidTooltipAnchor>
+          {!immersive && (
+            <FluidTooltipAnchor id="collapse" label={t("toolbar.collapse")}>
+              <button
+                type="button"
+                className="tb-btn icon tb-collapse-btn"
+                aria-label={t("toolbar.collapse")}
+                onClick={() => {
+                  setMenu(null);
+                  setCollapsed(true);
+                  s.focus();
+                }}
+              >
+                <CollapseArrowIcon size={15} strokeWidth={1.6} aria-hidden />
+              </button>
+            </FluidTooltipAnchor>
+          )}
         </FluidTooltipGroup>
       </header>
+      </PopoverDockProvider>
 
       <div
         className={`stage ${dropping ? "dropping" : ""}`}

@@ -114,6 +114,8 @@ pub struct AppState {
     services: Mutex<Services>,
     console_opening: AtomicBool,
     webview_dirs: Mutex<Vec<PathBuf>>,
+    /// 进入远控前的主窗口原始几何快照，退出远控后恢复
+    saved_window_bounds: Mutex<Option<SavedWindowBounds>>,
     /// Windows 安装版：被控端在系统服务里运行（托盘只负责显示和操作）
     #[cfg_attr(not(windows), allow(dead_code))]
     service_mode: bool,
@@ -121,6 +123,84 @@ pub struct AppState {
     console: tokio::sync::OnceCell<String>,
     /// 自动更新（启动时开始；这个构建没有更新源时没有，见 [`update`]）
     updater: std::sync::OnceLock<update::Updater>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogicalRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SavedWindowBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
+}
+
+const CONSOLE_DEFAULT_MIN_W: f64 = 820.0;
+const CONSOLE_DEFAULT_MIN_H: f64 = 560.0;
+const REMOTE_MIN_W: f64 = 560.0;
+const REMOTE_MIN_H: f64 = 460.0;
+
+/// 根据远端画面宽高比与顶部工具栏高度计算贴合比例的主窗口逻辑位置与尺寸。
+pub fn fit_window_bounds_for_remote(
+    remote_w: u32,
+    remote_h: u32,
+    chrome_h: u32,
+    work_area: LogicalRect,
+    current: LogicalRect,
+    reference: LogicalRect,
+) -> Option<LogicalRect> {
+    if remote_w == 0 || remote_h == 0 || work_area.width <= 0.0 || work_area.height <= 0.0 {
+        return None;
+    }
+    let aspect = f64::from(remote_w) / f64::from(remote_h);
+    let max_w = (work_area.width * 0.86).floor().max(1.0);
+    let max_h = (work_area.height * 0.86).floor().max(1.0);
+    let min_w = REMOTE_MIN_W.min(max_w);
+    let min_h = REMOTE_MIN_H.min(max_h);
+    let chrome = f64::from(chrome_h).clamp(0.0, (max_h - 120.0).max(0.0));
+
+    let (avail_w, avail_h) = if aspect >= 1.0 {
+        (
+            max_w.min(reference.width.max(1160.0)),
+            max_h.min(reference.height.max(760.0)),
+        )
+    } else {
+        (
+            max_w.min(reference.width.max(1040.0)),
+            max_h.min(reference.height.max(840.0)),
+        )
+    };
+
+    let avail_video_h = (avail_h - chrome).max(120.0);
+    let (raw_w, raw_h) = if avail_w / avail_video_h >= aspect {
+        (avail_video_h * aspect, avail_h)
+    } else {
+        (avail_w, avail_w / aspect + chrome)
+    };
+
+    let target_w = raw_w.round().clamp(min_w, max_w);
+    let target_h = raw_h.round().clamp(min_h, max_h);
+
+    let center_x = current.x + current.width / 2.0;
+    let center_y = current.y + current.height / 2.0;
+    let max_x = (work_area.x + work_area.width - target_w).max(work_area.x);
+    let max_y = (work_area.y + work_area.height - target_h).max(work_area.y);
+    let target_x = (center_x - target_w / 2.0).clamp(work_area.x, max_x).round();
+    let target_y = (center_y - target_h / 2.0).clamp(work_area.y, max_y).round();
+
+    Some(LogicalRect {
+        x: target_x,
+        y: target_y,
+        width: target_w,
+        height: target_h,
+    })
 }
 
 #[derive(Default)]
@@ -431,6 +511,7 @@ fn on_console_destroyed(app: &AppHandle) {
         ephemeral::remove_in_background(d);
     }
     let state = app.state::<AppState>();
+    *state.saved_window_bounds.lock().unwrap() = None;
     let no_host = state.services.lock().unwrap().host.is_none();
     if no_host && !config::settings().autostart {
         app.exit(0);
@@ -1601,6 +1682,128 @@ fn window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, Problem> {
     fullscreen::is_on(&window).map_err(Problem::failed)
 }
 
+/// 远控时按远端屏幕比例自适应调整主窗口宽高（全屏/最大化时跳过），并保留进入前快照
+#[tauri::command]
+fn console_fit_window_for_remote(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    remote_w: u32,
+    remote_h: u32,
+    chrome_h: u32,
+) {
+    if remote_w == 0 || remote_h == 0 {
+        return;
+    }
+    let app_h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if fullscreen::is_on(&window).unwrap_or(false) || window.is_maximized().unwrap_or(false) {
+            return;
+        }
+        let Ok(Some(monitor)) = window
+            .current_monitor()
+            .and_then(|m| if m.is_some() { Ok(m) } else { window.primary_monitor() })
+        else {
+            return;
+        };
+        let scale = window
+            .scale_factor()
+            .ok()
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or_else(|| monitor.scale_factor())
+            .max(0.5);
+        let Ok(pos) = window.outer_position() else {
+            return;
+        };
+        let Ok(size) = window.inner_size() else {
+            return;
+        };
+        let wa = monitor.work_area();
+        let work_area = LogicalRect {
+            x: f64::from(wa.position.x) / scale,
+            y: f64::from(wa.position.y) / scale,
+            width: f64::from(wa.size.width) / scale,
+            height: f64::from(wa.size.height) / scale,
+        };
+        let current = LogicalRect {
+            x: f64::from(pos.x) / scale,
+            y: f64::from(pos.y) / scale,
+            width: f64::from(size.width) / scale,
+            height: f64::from(size.height) / scale,
+        };
+
+        let state = app_h.state::<AppState>();
+        let reference = {
+            let mut guard = state.saved_window_bounds.lock().unwrap();
+            let saved = *guard.get_or_insert(SavedWindowBounds {
+                x: current.x,
+                y: current.y,
+                width: current.width,
+                height: current.height,
+                maximized: false,
+            });
+            LogicalRect {
+                x: saved.x,
+                y: saved.y,
+                width: saved.width,
+                height: saved.height,
+            }
+        };
+
+        let Some(target) = fit_window_bounds_for_remote(
+            remote_w,
+            remote_h,
+            chrome_h,
+            work_area,
+            current,
+            reference,
+        ) else {
+            return;
+        };
+        if (target.width - current.width).abs() < 1.0 && (target.height - current.height).abs() < 1.0
+        {
+            return;
+        }
+        let min_w = REMOTE_MIN_W.min((work_area.width * 0.86).floor().max(1.0));
+        let min_h = REMOTE_MIN_H.min((work_area.height * 0.86).floor().max(1.0));
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+        let _ = window.set_size(tauri::LogicalSize::new(target.width, target.height));
+        let _ = window.set_position(tauri::LogicalPosition::new(target.x, target.y));
+    });
+}
+
+/// 退出远控后恢复进入前的主窗口原始宽高与位置
+#[tauri::command]
+fn console_restore_window_bounds(app: AppHandle, window: tauri::WebviewWindow) {
+    let app_h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(saved) = app_h
+            .state::<AppState>()
+            .saved_window_bounds
+            .lock()
+            .unwrap()
+            .take()
+        else {
+            return;
+        };
+        if fullscreen::is_on(&window).unwrap_or(false) {
+            let _ = fullscreen::set(&window, false);
+        }
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(
+            CONSOLE_DEFAULT_MIN_W,
+            CONSOLE_DEFAULT_MIN_H,
+        )));
+        if saved.maximized {
+            let _ = window.maximize();
+        } else {
+            if window.is_maximized().unwrap_or(false) {
+                let _ = window.unmaximize();
+            }
+            let _ = window.set_size(tauri::LogicalSize::new(saved.width, saved.height));
+            let _ = window.set_position(tauri::LogicalPosition::new(saved.x, saved.y));
+        }
+    });
+}
+
 /// 把系统指针移到控制台网页里的 (x, y)（物理像素）。移不了时返回错误，界面改为持续滚动（见 [`pointer`]）
 #[tauri::command]
 fn warp_pointer(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), Problem> {
@@ -1802,6 +2005,7 @@ pub fn run() {
             services: Mutex::default(),
             console_opening: AtomicBool::new(false),
             webview_dirs: Mutex::default(),
+            saved_window_bounds: Mutex::default(),
             service_mode,
             console: Default::default(),
             updater: Default::default(),
@@ -1818,6 +2022,8 @@ pub fn run() {
             clipboard_text,
             set_fullscreen,
             window_fullscreen,
+            console_fit_window_for_remote,
+            console_restore_window_bounds,
             warp_pointer,
             popout_set_fullscreen,
             popout_fullscreen,
@@ -2300,5 +2506,75 @@ mod tests {
         assert_eq!(hidden.formatted_control_code, None);
         assert_eq!(hidden.temp_pairing_code, None);
         assert_eq!(hidden.formatted_temp_pairing_code, None);
+    }
+
+    #[test]
+    fn fits_window_bounds_for_various_remote_screens() {
+        let work_1080p = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        let reference = LogicalRect {
+            x: 440.0,
+            y: 180.0,
+            width: 1040.0,
+            height: 680.0,
+        };
+
+        // 1) 16:9 电脑
+        let r16_9 = fit_window_bounds_for_remote(1920, 1080, 86, work_1080p, reference, reference)
+            .unwrap();
+        assert!(r16_9.width <= work_1080p.width * 0.86);
+        assert!(r16_9.height <= work_1080p.height * 0.86);
+        let video_aspect_16_9 = r16_9.width / (r16_9.height - 86.0);
+        assert!((video_aspect_16_9 - 16.0 / 9.0).abs() < 0.02);
+
+        // 2) 16:10 笔记本
+        let r16_10 = fit_window_bounds_for_remote(2560, 1600, 86, work_1080p, reference, reference)
+            .unwrap();
+        assert!(r16_10.width <= work_1080p.width * 0.86);
+        assert!(r16_10.height <= work_1080p.height * 0.86);
+        let video_aspect_16_10 = r16_10.width / (r16_10.height - 86.0);
+        assert!((video_aspect_16_10 - 1.6).abs() < 0.02);
+
+        // 3) 9:20 竖屏手机（不得小于 560x460 安全最小尺寸）
+        let portrait = fit_window_bounds_for_remote(1080, 2400, 86, work_1080p, reference, reference)
+            .unwrap();
+        assert!(portrait.width >= 560.0);
+        assert!(portrait.height >= 460.0);
+        assert!(portrait.height > portrait.width);
+        assert!(portrait.x >= 0.0 && portrait.x + portrait.width <= work_1080p.width);
+        assert!(portrait.y >= 0.0 && portrait.y + portrait.height <= work_1080p.height);
+
+        // 4) 手机从竖屏旋转为 20:9 横屏：参考基准不变，窗口重新展开为横屏比例
+        let rotated = fit_window_bounds_for_remote(2400, 1080, 86, work_1080p, portrait, reference)
+            .unwrap();
+        assert!(rotated.width > rotated.height);
+        let video_aspect_20_9 = rotated.width / (rotated.height - 86.0);
+        assert!((video_aspect_20_9 - (2400.0 / 1080.0)).abs() < 0.03);
+
+        // 5) 超小屏幕边界：严格不超过 86% 且不越界
+        let tiny_work = LogicalRect {
+            x: 100.0,
+            y: 50.0,
+            width: 600.0,
+            height: 480.0,
+        };
+        let tiny_cur = LogicalRect {
+            x: 120.0,
+            y: 60.0,
+            width: 500.0,
+            height: 400.0,
+        };
+        let tiny_fit =
+            fit_window_bounds_for_remote(1920, 1080, 86, tiny_work, tiny_cur, tiny_cur).unwrap();
+        assert!(tiny_fit.width <= (tiny_work.width * 0.86).floor());
+        assert!(tiny_fit.height <= (tiny_work.height * 0.86).floor());
+        assert!(tiny_fit.x >= tiny_work.x);
+        assert!(tiny_fit.y >= tiny_work.y);
+        assert!(tiny_fit.x + tiny_fit.width <= tiny_work.x + tiny_work.width);
+        assert!(tiny_fit.y + tiny_fit.height <= tiny_work.y + tiny_work.height);
     }
 }

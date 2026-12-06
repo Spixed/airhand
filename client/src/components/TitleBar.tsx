@@ -11,14 +11,20 @@ import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
-import { toggleQuickTheme, useResolvedTheme } from "../lib/theme";
+import { toggleQuickTheme, useThemeMode } from "../lib/theme";
 import type { RemoteSession } from "../lib/session";
 import { showGrid, store, useSession, useSessionTitle, useStore } from "../lib/store";
 import { Logo } from "./Logo";
 
 export function TitleBar() {
   const t = useT();
-  const theme = useResolvedTheme();
+  const themeMode = useThemeMode();
+  const themeTitle =
+    themeMode === "system"
+      ? t("theme.system")
+      : themeMode === "light"
+        ? t("theme.modeLight")
+        : t("theme.modeDark");
   return (
     <header className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
       {/* 只是标识，不能点（也是拖动窗口的地方）；macOS 这里是红绿灯 */}
@@ -32,12 +38,14 @@ export function TitleBar() {
         <button
           type="button"
           className="title-btn"
-          title={t("theme.toggle")}
-          aria-label={t("theme.toggle")}
+          title={themeTitle}
+          aria-label={themeTitle}
           onMouseDown={keepFocus}
           onClick={toggleQuickTheme}
         >
-          {theme === "dark" ? (
+          {themeMode === "system" ? (
+            <Monitor size={15} strokeWidth={1.5} aria-hidden />
+          ) : themeMode === "light" ? (
             <Sun size={15} strokeWidth={1.5} aria-hidden />
           ) : (
             <Moon size={15} strokeWidth={1.5} aria-hidden />

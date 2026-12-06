@@ -266,6 +266,8 @@ pub enum ToolbarDock {
     #[default]
     Top,
     Bottom,
+    Left,
+    Right,
 }
 
 impl ToolbarDock {
@@ -273,6 +275,8 @@ impl ToolbarDock {
         match raw.trim().to_ascii_lowercase().as_str() {
             "top" => Some(Self::Top),
             "bottom" => Some(Self::Bottom),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
             _ => None,
         }
     }
@@ -281,12 +285,16 @@ impl ToolbarDock {
         match self {
             Self::Top => "top",
             Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
         }
     }
 
     fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::Bottom,
+            2 => Self::Left,
+            3 => Self::Right,
             _ => Self::Top,
         }
     }
@@ -295,6 +303,8 @@ impl ToolbarDock {
         match self {
             Self::Top => 0,
             Self::Bottom => 1,
+            Self::Left => 2,
+            Self::Right => 3,
         }
     }
 }
@@ -2239,8 +2249,8 @@ fn put_toolbar_dock(doc: &mut DocumentMut, dock: ToolbarDock) {
 
 fn toolbar_dock_note() -> String {
     tr!(
-        "# 会话顶部工具栏停靠位置：top（顶部，默认）/ bottom（底部）\n",
-        "# Session toolbar dock position: top (default) / bottom\n"
+        "# 会话悬浮工具栏停靠位置：top（顶部，默认）/ bottom（底部）/ left（左侧）/ right（右侧）\n",
+        "# Session floating toolbar dock position: top (default) / bottom / left / right\n"
     )
 }
 
@@ -3386,6 +3396,24 @@ mod tests {
         assert_eq!(parse(&text_theme).unwrap().theme, ThemePref::Dark);
         let regen_theme = regenerate(Some(&text_theme)).unwrap().to_string();
         assert_eq!(parse(&regen_theme).unwrap().theme, ThemePref::Dark);
+
+        for dock in [
+            ToolbarDock::Top,
+            ToolbarDock::Bottom,
+            ToolbarDock::Left,
+            ToolbarDock::Right,
+        ] {
+            put_toolbar_dock(&mut doc, dock);
+            let s = doc.to_string();
+            assert_eq!(parse(&s).unwrap().toolbar_dock, dock);
+            let regen = regenerate(Some(&s)).unwrap().to_string();
+            assert_eq!(parse(&regen).unwrap().toolbar_dock, dock);
+        }
+        assert_eq!(ToolbarDock::from_code("TOP"), Some(ToolbarDock::Top));
+        assert_eq!(ToolbarDock::from_code("bottom"), Some(ToolbarDock::Bottom));
+        assert_eq!(ToolbarDock::from_code("left"), Some(ToolbarDock::Left));
+        assert_eq!(ToolbarDock::from_code("right"), Some(ToolbarDock::Right));
+        assert_eq!(ToolbarDock::from_code("unknown"), None);
     }
 
     /// macOS 的配置目录以 bundle ID 命名，要和 tauri.conf.json 一致

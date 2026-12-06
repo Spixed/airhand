@@ -129,6 +129,18 @@ class DesktopConsole extends ConsoleLink implements Backend {
     );
   }
 
+  fitWindowForRemote(remoteW: number, remoteH: number, chromeH: number) {
+    return invoke<void>("console_fit_window_for_remote", {
+      remoteW,
+      remoteH,
+      chromeH,
+    });
+  }
+
+  restoreWindowBounds() {
+    return invoke<void>("console_restore_window_bounds");
+  }
+
   hostState() {
     return invoke<HostStateSnapshot>("host_state");
   }

@@ -11,7 +11,7 @@ import {
 } from "react";
 import { cn } from "./cn";
 
-export type FluidTooltipPlacement = "bottom" | "top";
+export type FluidTooltipPlacement = "bottom" | "top" | "left" | "right";
 
 interface TooltipEntry {
   id: string;
@@ -21,8 +21,11 @@ interface TooltipEntry {
 
 interface TooltipBox {
   x: number;
+  y: number;
   width: number;
+  height: number;
   left: number;
+  top: number;
 }
 
 interface TooltipState {
@@ -30,6 +33,7 @@ interface TooltipState {
   visible: boolean;
   instantMove: boolean;
   x: number;
+  y: number;
   width: number;
 }
 
@@ -63,6 +67,7 @@ export function FluidTooltipGroup({
   suppressed?: boolean;
   className?: string;
 }) {
+  const isVertical = placement === "left" || placement === "right";
   const groupRef = useRef<HTMLDivElement>(null);
   const entriesRef = useRef(new Map<string, TooltipEntry>());
   const measureRefs = useRef(new Map<string, HTMLSpanElement>());
@@ -76,32 +81,47 @@ export function FluidTooltipGroup({
     visible: false,
     instantMove: true,
     x: 0,
+    y: 0,
     width: 0,
   });
 
   const visibleRef = useRef(false);
   visibleRef.current = state.visible;
 
-  const computeBox = useCallback((id: string): TooltipBox | null => {
-    const groupEl = groupRef.current;
-    const entry = entriesRef.current.get(id);
-    const measureEl = measureRefs.current.get(id);
-    if (!groupEl || !entry || !measureEl) return null;
+  const computeBox = useCallback(
+    (id: string): TooltipBox | null => {
+      const groupEl = groupRef.current;
+      const entry = entriesRef.current.get(id);
+      const measureEl = measureRefs.current.get(id);
+      if (!groupEl || !entry || !measureEl) return null;
 
-    const groupRect = groupEl.getBoundingClientRect();
-    const btnRect = entry.el.getBoundingClientRect();
-    const width = Math.ceil(measureEl.getBoundingClientRect().width);
-    if (width <= 0) return null;
+      const groupRect = groupEl.getBoundingClientRect();
+      const btnRect = entry.el.getBoundingClientRect();
+      const measureRect = measureEl.getBoundingClientRect();
+      const width = Math.ceil(measureRect.width);
+      const height = Math.ceil(measureRect.height) || 26;
+      if (width <= 0) return null;
 
-    const centerX = btnRect.left - groupRect.left + btnRect.width / 2;
-    const rawX = Math.round(centerX - width / 2);
+      if (isVertical) {
+        const centerY = btnRect.top - groupRect.top + btnRect.height / 2;
+        const rawY = Math.round(centerY - height / 2);
+        const minViewportY = 8 - groupRect.top;
+        const maxViewportY = window.innerHeight - 8 - groupRect.top - height;
+        const y = Math.max(minViewportY, Math.min(maxViewportY, rawY));
+        return { x: 0, y, width, height, left: 0, top: y };
+      }
 
-    // Clamp inside viewport with a small safety margin so rightmost buttons don't clip off-screen
-    const minViewportX = 8 - groupRect.left;
-    const maxViewportX = window.innerWidth - 8 - groupRect.left - width;
-    const x = Math.max(minViewportX, Math.min(maxViewportX, rawX));
-    return { x, width, left: x };
-  }, []);
+      const centerX = btnRect.left - groupRect.left + btnRect.width / 2;
+      const rawX = Math.round(centerX - width / 2);
+
+      // Clamp inside viewport with a small safety margin so rightmost buttons don't clip off-screen
+      const minViewportX = 8 - groupRect.left;
+      const maxViewportX = window.innerWidth - 8 - groupRect.left - width;
+      const x = Math.max(minViewportX, Math.min(maxViewportX, rawX));
+      return { x, y: 0, width, height, left: x, top: 0 };
+    },
+    [isVertical],
+  );
 
   const recomputeAllBoxes = useCallback(() => {
     const next: Record<string, TooltipBox> = {};
@@ -118,10 +138,10 @@ export function FluidTooltipGroup({
     setState((prev) => {
       if (!prev.activeId || !next[prev.activeId]) return prev;
       const b = next[prev.activeId];
-      if (prev.x === b.x && prev.width === b.width) return prev;
-      return { ...prev, x: b.x, width: b.width };
+      if (prev.x === b.x && prev.y === b.y && prev.width === b.width) return prev;
+      return { ...prev, x: b.x, y: b.y, width: b.width };
     });
-  }, [entriesVersion, recomputeAllBoxes]);
+  }, [entriesVersion, placement, recomputeAllBoxes]);
 
   useEffect(() => {
     const onResize = () => {
@@ -129,7 +149,7 @@ export function FluidTooltipGroup({
       setState((prev) => {
         if (!prev.activeId || !next[prev.activeId]) return prev;
         const b = next[prev.activeId];
-        return { ...prev, x: b.x, width: b.width };
+        return { ...prev, x: b.x, y: b.y, width: b.width };
       });
     };
     window.addEventListener("resize", onResize);
@@ -177,23 +197,14 @@ export function FluidTooltipGroup({
       const wasVisible = visibleRef.current;
       const reduced = prefersReducedMotion();
 
-      if (!wasVisible || reduced) {
-        setState({
-          activeId: id,
-          visible: true,
-          instantMove: true,
-          x: box.x,
-          width: box.width,
-        });
-      } else {
-        setState({
-          activeId: id,
-          visible: true,
-          instantMove: false,
-          x: box.x,
-          width: box.width,
-        });
-      }
+      setState({
+        activeId: id,
+        visible: true,
+        instantMove: !wasVisible || reduced,
+        x: box.x,
+        y: box.y,
+        width: box.width,
+      });
     },
     [computeBox, recomputeAllBoxes],
   );
@@ -229,9 +240,21 @@ export function FluidTooltipGroup({
 
   const contextValue = useMemo(() => ({ register, show, hide }), [register, show, hide]);
 
+  const capsuleAnchorClass =
+    placement === "top"
+      ? "bottom-[calc(100%+10px)] left-0"
+      : placement === "right"
+        ? "left-[calc(100%+10px)] top-0"
+        : placement === "left"
+          ? "right-[calc(100%+10px)] top-0"
+          : "top-[calc(100%+10px)] left-0";
+
   return (
     <FluidTooltipContext.Provider value={contextValue}>
-      <div ref={groupRef} className={cn("relative flex items-center", className)}>
+      <div
+        ref={groupRef}
+        className={cn("relative flex", isVertical ? "flex-col items-center" : "items-center", className)}
+      >
         {children}
 
         {/* Hidden measurement nodes to measure each label's exact rendered width */}
@@ -257,41 +280,63 @@ export function FluidTooltipGroup({
           style={{
             width: state.width,
             opacity: state.visible ? 1 : 0,
-            transform: `translate3d(${state.x}px, 0, 0)`,
+            transform: isVertical
+              ? `translate3d(0, ${state.y}px, 0)`
+              : `translate3d(${state.x}px, 0, 0)`,
             transition: capsuleTransition,
           }}
           className={cn(
-            "pointer-events-none absolute left-0 z-40 h-[26px] overflow-hidden rounded-[7px] shadow-[0_6px_16px_rgba(0,0,0,0.22)]",
+            "pointer-events-none absolute z-40 h-[26px] overflow-hidden rounded-[7px] shadow-[0_6px_16px_rgba(0,0,0,0.22)]",
             "bg-[#18181b] text-white border border-transparent",
             "dark:bg-[#26262a] dark:text-[#f4f4f5] dark:border-[#3f3f46]",
-            placement === "top" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]",
+            capsuleAnchorClass,
           )}
         >
-          <div
-            style={{
-              transform: `translate3d(${-state.x}px, 0, 0)`,
-              transition: trackTransition,
-            }}
-            className="relative h-full w-0 whitespace-nowrap"
-          >
-            {entries.map((entry) => {
-              const box = boxes[entry.id];
-              const isActive = state.activeId === entry.id;
-              return (
-                <span
-                  key={entry.id}
-                  style={{
-                    left: box ? box.left : 0,
-                    opacity: isActive ? 1 : 0,
-                    transition: reduced ? "none" : "opacity 0.12s ease-out",
-                  }}
-                  className="absolute top-0 flex h-full items-center whitespace-nowrap px-2.5 text-[11.5px] font-medium leading-[1.35]"
-                >
-                  {entry.label}
-                </span>
-              );
-            })}
-          </div>
+          {isVertical ? (
+            <div className="relative h-full w-full whitespace-nowrap">
+              {entries.map((entry) => {
+                const isActive = state.activeId === entry.id;
+                return (
+                  <span
+                    key={entry.id}
+                    style={{
+                      opacity: isActive ? 1 : 0,
+                      transition: reduced ? "none" : "opacity 0.14s ease-out",
+                    }}
+                    className="absolute inset-0 flex items-center justify-center whitespace-nowrap px-2.5 text-[11.5px] font-medium leading-[1.35]"
+                  >
+                    {entry.label}
+                  </span>
+                );
+              })}
+            </div>
+          ) : (
+            <div
+              style={{
+                transform: `translate3d(${-state.x}px, 0, 0)`,
+                transition: trackTransition,
+              }}
+              className="relative h-full w-0 whitespace-nowrap"
+            >
+              {entries.map((entry) => {
+                const box = boxes[entry.id];
+                const isActive = state.activeId === entry.id;
+                return (
+                  <span
+                    key={entry.id}
+                    style={{
+                      left: box ? box.left : 0,
+                      opacity: isActive ? 1 : 0,
+                      transition: reduced ? "none" : "opacity 0.12s ease-out",
+                    }}
+                    className="absolute top-0 flex h-full items-center whitespace-nowrap px-2.5 text-[11.5px] font-medium leading-[1.35]"
+                  >
+                    {entry.label}
+                  </span>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     </FluidTooltipContext.Provider>

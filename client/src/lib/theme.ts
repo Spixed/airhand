@@ -87,8 +87,12 @@ export function setThemeMode(mode: ThemeMode) {
   persistHook?.(mode);
 }
 
+const THEME_CYCLE: readonly ThemeMode[] = ["system", "light", "dark"];
+
 export function toggleQuickTheme() {
-  setThemeMode(resolved === "dark" ? "light" : "dark");
+  const idx = THEME_CYCLE.indexOf(themeMode);
+  const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+  setThemeMode(next);
 }
 
 function subscribe(fn: () => void) {
