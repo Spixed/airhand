@@ -3,13 +3,14 @@
 // （useToolbarReveal）。这里只有这个窗口自己的操作：全屏、放回主窗口；画质、声音、键盘这些还在主窗口的工具栏里。
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { AlertTriangle, ArrowDownLeft, Maximize2, Minimize2 } from "lucide-react";
 import { t, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
 import { useSession, useSessionTitle, useStore } from "../lib/store";
-import { IconExpand, IconPopIn, IconShrink, IconWarn } from "./Icons";
 import { useToolbarReveal } from "./SessionView";
+import { cn } from "./ui/cn";
 
 /** 所有会话的弹出窗口里的界面 */
 export function Popouts() {
@@ -56,26 +57,28 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
     <>
       {fullscreen && <div className="hot-edge" />}
       {fullscreen && !revealed && (
-        <button className="fullscreen-grabber" onClick={() => setRevealed(true)}>
+        <button type="button" className="fullscreen-grabber" onClick={() => setRevealed(true)}>
           <span className="dot live" />
           <span>{title}</span>
         </button>
       )}
-      <header ref={bar} className={`popout-bar ${revealed ? "revealed" : ""}`}>
-        <span className={`dot ${s.state}`} />
+      <header ref={bar} className={cn("popout-bar", revealed && "revealed")}>
+        <span className={cn("dot", s.state)} />
         <span className="popout-title ellipsis">{title}</span>
-        <span className="popout-stats">
+        <span className="popout-stats tabular-nums">
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
         <button
-          className={`tb-btn icon ${fullscreen ? "on" : ""}`}
+          type="button"
+          className={cn("tb-btn icon", fullscreen && "on")}
           title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
           // 在这个窗口里的点击里进入全屏：浏览器只在用户操作里让网页全屏
           onClick={() => void p.setFullscreen(!fullscreen)}
         >
-          {fullscreen ? <IconShrink size={17} /> : <IconExpand size={17} />}
+          {fullscreen ? <Minimize2 size={15} strokeWidth={1.5} aria-hidden /> : <Maximize2 size={15} strokeWidth={1.5} aria-hidden />}
         </button>
         <button
+          type="button"
           className="tb-btn icon"
           title={t("session.popIn")}
           onClick={() => {
@@ -84,13 +87,13 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
             s.focus();
           }}
         >
-          <IconPopIn size={17} />
+          <ArrowDownLeft size={15} strokeWidth={1.5} aria-hidden />
         </button>
       </header>
       {!live && (
         <div className="stage-overlay">
           <div className="overlay-card">
-            {s.state === "closed" ? <IconWarn size={28} /> : <span className="spinner large" />}
+            {s.state === "closed" ? <AlertTriangle size={26} strokeWidth={1.5} aria-hidden /> : <span className="spinner large" />}
             <div className="overlay-title">{sessionStateText(s)}</div>
             {s.state === "closed" && <div className="muted small">{t("session.popoutClosedHint")}</div>}
           </div>

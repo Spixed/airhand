@@ -1,4 +1,19 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  Clipboard,
+  Cpu,
+  Keyboard,
+  Lock,
+  Monitor,
+  Mouse,
+  Power,
+  Server,
+  Shield,
+  SlidersHorizontal,
+  Sun,
+} from "lucide-react";
 import { updateGeneralSettings } from "../lib/actions";
 import {
   api,
@@ -33,22 +48,14 @@ import { store, useStore, type SettingsTab } from "../lib/store";
 import { setThemeMode, useThemeMode, type ThemeMode } from "../lib/theme";
 import { CopyButton, Keys, ServerForm, UpdateGroup, breakablePath } from "./AppMenu";
 import { FixedCodeModal } from "./FixedCodeModal";
-import {
-  IconChevron,
-  IconClipboard,
-  IconKeyboard,
-  IconLock,
-  IconMonitor,
-  IconMouse,
-  IconPower,
-  IconServer,
-  IconShield,
-  IconSliders,
-  IconSun,
-  IconWarn,
-} from "./Icons";
 import { Logo } from "./Logo";
 import { Select } from "./Select";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { cn } from "./ui/cn";
+import { SegmentedControl } from "./ui/SegmentedControl";
+import { Switch } from "./ui/Switch";
 
 const SECTIONS: SettingsTab[] = ["general", "security", "network", "about"];
 
@@ -103,7 +110,7 @@ export function SettingsView() {
   };
 
   return (
-    <div className="console-container" ref={rootRef}>
+    <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5" ref={rootRef}>
       <div className="settings-sticky-head" ref={stickyRef}>
         <div className="page-head">
           <h1>{t("nav.settings")}</h1>
@@ -112,6 +119,7 @@ export function SettingsView() {
           {SECTIONS.map((k) => (
             <button
               key={k}
+              type="button"
               role="tab"
               aria-selected={activeTab === k}
               className={`tab-line-btn ${activeTab === k ? "active" : ""}`}
@@ -124,7 +132,7 @@ export function SettingsView() {
       </div>
 
       <section
-        className="settings-section"
+        className="flex flex-col gap-3"
         ref={(el) => {
           sectionRefs.current.general = el;
         }}
@@ -134,7 +142,7 @@ export function SettingsView() {
       </section>
 
       <section
-        className="settings-section"
+        className="flex flex-col gap-3"
         ref={(el) => {
           sectionRefs.current.security = el;
         }}
@@ -144,7 +152,7 @@ export function SettingsView() {
       </section>
 
       <section
-        className="settings-section"
+        className="flex flex-col gap-3"
         ref={(el) => {
           sectionRefs.current.network = el;
         }}
@@ -154,7 +162,7 @@ export function SettingsView() {
       </section>
 
       <section
-        className="settings-section"
+        className="flex flex-col gap-3"
         ref={(el) => {
           sectionRefs.current.about = el;
         }}
@@ -166,7 +174,7 @@ export function SettingsView() {
   );
 }
 
-function SettingRow({
+function BentoRow({
   icon,
   title,
   desc,
@@ -178,15 +186,17 @@ function SettingRow({
   control: ReactNode;
 }) {
   return (
-    <div className="setting-row">
-      <div className="setting-row-left">
-        <div className="setting-icon">{icon}</div>
-        <div>
-          <div className="setting-title">{title}</div>
-          <div className="setting-desc">{desc}</div>
+    <div className="flex items-center justify-between gap-3 border-b border-[var(--divider)] px-4 py-3 last:border-b-0">
+      <div className="flex items-start gap-2.5 min-w-0">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]">
+          {icon}
+        </div>
+        <div className="min-w-0">
+          <div className="text-[13.5px] font-medium text-[var(--text)]">{title}</div>
+          <div className="mt-0.5 text-[12px] leading-snug text-[var(--text-2)]">{desc}</div>
         </div>
       </div>
-      <div style={{ flexShrink: 0 }}>{control}</div>
+      <div className="shrink-0">{control}</div>
     </div>
   );
 }
@@ -216,181 +226,178 @@ function GeneralSection() {
   };
 
   return (
-    <>
+    <div className="flex flex-col gap-3">
       {err && (
         <div className="error-box left" role="alert">
-          <IconWarn size={15} />
+          <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
           <span>{err}</span>
         </div>
       )}
-      <div className="settings-list">
-        {api.kind === "desktop" && (
-          <>
-            <SettingRow
-              icon={<IconPower size={16} />}
-              title={t("settings.autostart")}
-              desc={t("settings.autostartDesc")}
-              control={
-                <input
-                  type="checkbox"
-                  className="switch"
-                  checked={gs?.autostart ?? false}
-                  disabled={!gs}
-                  onChange={(e) => void patch({ autostart: e.target.checked })}
-                />
-              }
-            />
-            <SettingRow
-              icon={<IconMonitor size={16} />}
-              title={t("settings.startMinimized")}
-              desc={t("settings.startMinimizedDesc")}
-              control={
-                <input
-                  type="checkbox"
-                  className="switch"
-                  checked={gs?.startMinimized ?? true}
-                  disabled={!gs}
-                  onChange={(e) => void patch({ startMinimized: e.target.checked })}
-                />
-              }
-            />
-          </>
-        )}
 
-        <SettingRow
-          icon={<IconSun size={16} />}
-          title={t("settings.theme")}
-          desc={t("settings.themeDesc")}
-          control={
-            <Select<ThemeMode>
-              value={themeMode}
-              ariaLabel={t("settings.theme")}
-              options={[
-                { value: "system", label: t("theme.system") },
-                { value: "light", label: t("theme.light") },
-                { value: "dark", label: t("theme.dark") },
-              ]}
-              onChange={setThemeMode}
-            />
-          }
-        />
-
-        <SettingRow
-          icon={<IconMonitor size={16} />}
-          title={t("settings.language")}
-          desc={t("settings.languageDesc")}
-          control={
-            <Select<Lang>
-              value={lang}
-              ariaLabel={t("settings.language")}
-              options={[
-                { value: "zh", label: "简体中文" },
-                { value: "en", label: "English" },
-              ]}
-              onChange={(v) => void changeLang(v)}
-            />
-          }
-        />
-
-        {api.kind === "desktop" && (
-          <>
-            <SettingRow
-              icon={<IconLock size={16} />}
-              title={t("settings.lockOnEnd")}
-              desc={t("settings.lockOnEndDesc")}
-              control={
-                <input
-                  type="checkbox"
-                  className="switch"
-                  checked={gs?.lockOnEnd ?? false}
-                  disabled={!gs}
-                  onChange={(e) => void patch({ lockOnEnd: e.target.checked })}
-                />
-              }
-            />
-            {gs?.preventSleep !== null && gs?.preventSleep !== undefined && (
-              <SettingRow
-                icon={<IconMonitor size={16} />}
-                title={t("settings.preventSleep")}
-                desc={t("settings.preventSleepDesc")}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* Card 1: 常规与外观 */}
+        <Card title={t("settings.card.general")} padding="none">
+          {api.kind === "desktop" && (
+            <>
+              <BentoRow
+                icon={<Power size={14} strokeWidth={1.5} aria-hidden />}
+                title={t("settings.autostart")}
+                desc={t("settings.autostartDesc")}
                 control={
-                  <input
-                    type="checkbox"
-                    className="switch"
-                    checked={gs.preventSleep}
-                    onChange={(e) => void patch({ preventSleep: e.target.checked })}
+                  <Switch
+                    checked={gs?.autostart ?? false}
+                    disabled={!gs}
+                    onCheckedChange={(checked) => void patch({ autostart: checked })}
                   />
                 }
               />
-            )}
-            <SettingRow
-              icon={<IconClipboard size={16} />}
-              title={t("settings.clipboardSync")}
-              desc={t("settings.clipboardSyncDesc")}
-              control={
-                <input
-                  type="checkbox"
-                  className="switch"
-                  checked={gs?.clipboardSync ?? true}
-                  disabled={!gs}
-                  onChange={(e) => void patch({ clipboardSync: e.target.checked })}
-                />
-              }
-            />
-          </>
-        )}
-
-        <SettingRow
-          icon={<IconMouse size={16} />}
-          title={t("settings.defaultMouse")}
-          desc={t("settings.defaultMouseDesc")}
-          control={
-            <div className="segmented" role="group">
-              {MOUSE_MODES.map((m: MouseMode) => (
-                <button
-                  key={m}
-                  className={defaultMouseMode === m ? "active" : ""}
-                  onClick={() => store.setDefaultMouseMode(m)}
-                >
-                  {t(`mouse.${m}`)}
-                </button>
-              ))}
-            </div>
-          }
-        />
-
-        <div className="setting-row-collapse">
-          <button
-            type="button"
-            className={`setting-collapse-trigger ${shortcutsOpen ? "open" : ""}`}
-            aria-expanded={shortcutsOpen}
-            onClick={() => setShortcutsOpen((v) => !v)}
-          >
-            <div className="setting-row-left">
-              <div className="setting-icon">
-                <IconKeyboard size={16} />
-              </div>
-              <div>
-                <div className="setting-title">{t("settings.shortcutTitle")}</div>
-                <div className="setting-desc">{t("settings.comboNoteDesc")}</div>
-              </div>
-            </div>
-            <IconChevron size={15} className="am-chevron" />
-          </button>
-          {shortcutsOpen && (
-            <div className="setting-collapse-body">
-              <div className="am-keys">
-                <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
-                <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
-                <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
-                <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
-                <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
-              </div>
-            </div>
+              <BentoRow
+                icon={<Monitor size={14} strokeWidth={1.5} aria-hidden />}
+                title={t("settings.startMinimized")}
+                desc={t("settings.startMinimizedDesc")}
+                control={
+                  <Switch
+                    checked={gs?.startMinimized ?? true}
+                    disabled={!gs}
+                    onCheckedChange={(checked) => void patch({ startMinimized: checked })}
+                  />
+                }
+              />
+            </>
           )}
-        </div>
+          <BentoRow
+            icon={<Sun size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("settings.theme")}
+            desc={t("settings.themeDesc")}
+            control={
+              <Select<ThemeMode>
+                value={themeMode}
+                ariaLabel={t("settings.theme")}
+                options={[
+                  { value: "system", label: t("theme.system") },
+                  { value: "light", label: t("theme.light") },
+                  { value: "dark", label: t("theme.dark") },
+                ]}
+                onChange={setThemeMode}
+              />
+            }
+          />
+          <BentoRow
+            icon={<Monitor size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("settings.language")}
+            desc={t("settings.languageDesc")}
+            control={
+              <Select<Lang>
+                value={lang}
+                ariaLabel={t("settings.language")}
+                options={[
+                  { value: "zh", label: "简体中文" },
+                  { value: "en", label: "English" },
+                ]}
+                onChange={(v) => void changeLang(v)}
+              />
+            }
+          />
+        </Card>
+
+        {/* Card 2: 会话与系统行为 */}
+        <Card title={t("settings.card.sessionBehavior")} padding="none">
+          {api.kind === "desktop" && (
+            <>
+              <BentoRow
+                icon={<Lock size={14} strokeWidth={1.5} aria-hidden />}
+                title={t("settings.lockOnEnd")}
+                desc={t("settings.lockOnEndDesc")}
+                control={
+                  <Switch
+                    checked={gs?.lockOnEnd ?? false}
+                    disabled={!gs}
+                    onCheckedChange={(checked) => void patch({ lockOnEnd: checked })}
+                  />
+                }
+              />
+              {gs?.preventSleep !== null && gs?.preventSleep !== undefined && (
+                <BentoRow
+                  icon={<Monitor size={14} strokeWidth={1.5} aria-hidden />}
+                  title={t("settings.preventSleep")}
+                  desc={t("settings.preventSleepDesc")}
+                  control={
+                    <Switch
+                      checked={gs.preventSleep}
+                      onCheckedChange={(checked) => void patch({ preventSleep: checked })}
+                    />
+                  }
+                />
+              )}
+              <BentoRow
+                icon={<Clipboard size={14} strokeWidth={1.5} aria-hidden />}
+                title={t("settings.clipboardSync")}
+                desc={t("settings.clipboardSyncDesc")}
+                control={
+                  <Switch
+                    checked={gs?.clipboardSync ?? true}
+                    disabled={!gs}
+                    onCheckedChange={(checked) => void patch({ clipboardSync: checked })}
+                  />
+                }
+              />
+            </>
+          )}
+          <BentoRow
+            icon={<Mouse size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("settings.defaultMouse")}
+            desc={t("settings.defaultMouseDesc")}
+            control={
+              <SegmentedControl<MouseMode>
+                size="sm"
+                ariaLabel={t("settings.defaultMouse")}
+                value={defaultMouseMode}
+                options={MOUSE_MODES.map((m) => ({ value: m, label: t(`mouse.${m}`) }))}
+                onChange={(m) => store.setDefaultMouseMode(m)}
+              />
+            }
+          />
+          <div>
+            <button
+              type="button"
+              className={cn(
+                "flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-3)]",
+                shortcutsOpen && "border-b border-[var(--divider)]",
+              )}
+              aria-expanded={shortcutsOpen}
+              onClick={() => setShortcutsOpen((v) => !v)}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]">
+                  <Keyboard size={14} strokeWidth={1.5} aria-hidden />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-medium text-[var(--text)]">{t("settings.shortcutTitle")}</div>
+                  <div className="mt-0.5 text-[12px] leading-snug text-[var(--text-2)]">{t("settings.comboNoteDesc")}</div>
+                </div>
+              </div>
+              <ChevronDown
+                size={15}
+                strokeWidth={1.5}
+                className={cn("shrink-0 text-[var(--text-3)] transition-transform duration-150", shortcutsOpen && "rotate-180")}
+                aria-hidden
+              />
+            </button>
+            {shortcutsOpen && (
+              <div className="p-3.5">
+                <div className="am-keys m-0">
+                  <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
+                  <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
+                  <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
+                  <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
+                  <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -403,9 +410,9 @@ function SecuritySection() {
 
   if (api.kind !== "desktop") {
     return (
-      <div className="uu-card">
-        <div className="muted">{t("settings.desktopOnlyNotice")}</div>
-      </div>
+      <Card padding="md">
+        <div className="text-[13px] text-[var(--text-2)]">{t("settings.desktopOnlyNotice")}</div>
+      </Card>
     );
   }
 
@@ -419,118 +426,119 @@ function SecuritySection() {
   };
 
   return (
-    <>
+    <div className="flex flex-col gap-3">
       {err && (
         <div className="error-box left" role="alert">
-          <IconWarn size={15} />
+          <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
           <span>{err}</span>
         </div>
       )}
-      <div className="settings-list">
-        <SettingRow
-          icon={<IconShield size={16} />}
-          title={t("host.allowAssist")}
-          desc={t("host.statusTempConfirm")}
-          control={
-            <input
-              type="checkbox"
-              className="switch"
-              checked={host?.allowRemoteAssist ?? true}
-              disabled={!host}
-              onChange={(e) => void run(() => api.hostSetAllowRemoteAssist(e.target.checked))}
-            />
-          }
-        />
-        <SettingRow
-          icon={<IconShield size={16} />}
-          title={t("settings.requireLocalConfirm")}
-          desc={t("settings.requireLocalConfirmDesc")}
-          control={
-            <input
-              type="checkbox"
-              className="switch"
-              checked={host?.requireLocalConfirm ?? true}
-              disabled={!host}
-              onChange={(e) => void run(() => api.hostSetRequireLocalConfirm(e.target.checked))}
-            />
-          }
-        />
-        <SettingRow
-          icon={<IconLock size={16} />}
-          title={t("settings.lockOnCircuitBreak")}
-          desc={t("settings.lockOnCircuitBreakDesc")}
-          control={
-            <input
-              type="checkbox"
-              className="switch"
-              checked={gs?.lockOnCircuitBreak ?? false}
-              disabled={!gs}
-              onChange={(e) => void run(() => updateGeneralSettings({ lockOnCircuitBreak: e.target.checked }))}
-            />
-          }
-        />
-        <SettingRow
-          icon={<IconShield size={16} />}
-          title={t("host.authAndCode")}
-          desc={t(`host.refresh.${host?.refreshPolicy ?? "afterSession"}` as MsgKey)}
-          control={
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
-              <Select<AuthMode>
-                value={host?.authMode ?? "temporaryOnly"}
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card title={t("settings.card.hostAccess")} padding="none">
+          <BentoRow
+            icon={<Shield size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("host.allowAssist")}
+            desc={t("host.statusTempConfirm")}
+            control={
+              <Switch
+                checked={host?.allowRemoteAssist ?? true}
                 disabled={!host}
-                ariaLabel={t("host.authAndCode")}
-                options={[
-                  { value: "temporaryOnly", label: t("host.auth.temporaryOnly") },
-                  { value: "fixedOnly", label: t("host.auth.fixedOnly") },
-                  { value: "both", label: t("host.auth.both") },
-                ]}
-                onChange={(v) => void run(() => api.hostSetAuthMode(v))}
+                onCheckedChange={(checked) => void run(() => api.hostSetAllowRemoteAssist(checked))}
               />
-              <Select<RefreshPolicy>
-                value={host?.refreshPolicy ?? "afterSession"}
+            }
+          />
+          <BentoRow
+            icon={<Shield size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("settings.requireLocalConfirm")}
+            desc={t("settings.requireLocalConfirmDesc")}
+            control={
+              <Switch
+                checked={host?.requireLocalConfirm ?? true}
                 disabled={!host}
-                ariaLabel={t("host.authAndCode")}
-                options={[
-                  { value: "afterSession", label: t("host.refresh.afterSession") },
-                  { value: "hourly", label: t("host.refresh.hourly") },
-                  { value: "daily", label: t("host.refresh.daily") },
-                ]}
-                onChange={(v) => void run(() => api.hostSetRefreshPolicy(v))}
+                onCheckedChange={(checked) => void run(() => api.hostSetRequireLocalConfirm(checked))}
               />
-            </div>
-          }
-        />
-        <SettingRow
-          icon={<IconLock size={16} />}
-          title={t("host.fixed.title")}
-          desc={
-            !host?.fixedCode.configured
-              ? t("host.fixed.unset")
-              : host.fixedCode.expired
-                ? t("host.fixed.expired")
-                : host.fixedCode.permanent
-                  ? t("host.fixed.permanent")
-                  : t("host.fixed.days", { days: Math.max(0, host.fixedCode.remainingDays ?? 0) })
-          }
-          control={
-            <button className="ghost-btn" onClick={() => setFixedModal(true)}>
-              {t("host.fixed.manage")}
-            </button>
-          }
-        />
-        <SettingRow
-          icon={<IconShield size={16} />}
-          title={t("settings.privacyStatus")}
-          desc={t("settings.privacyStatusDesc")}
-          control={
-            <span className={`badge ${gs?.privacyMode ? "good" : ""}`}>
-              {t(gs?.privacyMode ? "settings.privacyOn" : "settings.privacyOff")}
-            </span>
-          }
-        />
+            }
+          />
+          <BentoRow
+            icon={<Lock size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("settings.lockOnCircuitBreak")}
+            desc={t("settings.lockOnCircuitBreakDesc")}
+            control={
+              <Switch
+                checked={gs?.lockOnCircuitBreak ?? false}
+                disabled={!gs}
+                onCheckedChange={(checked) => void run(() => updateGeneralSettings({ lockOnCircuitBreak: checked }))}
+              />
+            }
+          />
+        </Card>
+
+        <Card title={t("settings.card.security")} padding="none">
+          <BentoRow
+            icon={<Shield size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("host.authAndCode")}
+            desc={t(`host.refresh.${host?.refreshPolicy ?? "afterSession"}` as MsgKey)}
+            control={
+              <div className="flex flex-wrap justify-end gap-1.5">
+                <Select<AuthMode>
+                  value={host?.authMode ?? "temporaryOnly"}
+                  disabled={!host}
+                  ariaLabel={t("host.authAndCode")}
+                  options={[
+                    { value: "temporaryOnly", label: t("host.auth.temporaryOnly") },
+                    { value: "fixedOnly", label: t("host.auth.fixedOnly") },
+                    { value: "both", label: t("host.auth.both") },
+                  ]}
+                  onChange={(v) => void run(() => api.hostSetAuthMode(v))}
+                />
+                <Select<RefreshPolicy>
+                  value={host?.refreshPolicy ?? "afterSession"}
+                  disabled={!host}
+                  ariaLabel={t("host.authAndCode")}
+                  options={[
+                    { value: "afterSession", label: t("host.refresh.afterSession") },
+                    { value: "hourly", label: t("host.refresh.hourly") },
+                    { value: "daily", label: t("host.refresh.daily") },
+                  ]}
+                  onChange={(v) => void run(() => api.hostSetRefreshPolicy(v))}
+                />
+              </div>
+            }
+          />
+          <BentoRow
+            icon={<Lock size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("host.fixed.title")}
+            desc={
+              !host?.fixedCode.configured
+                ? t("host.fixed.unset")
+                : host.fixedCode.expired
+                  ? t("host.fixed.expired")
+                  : host.fixedCode.permanent
+                    ? t("host.fixed.permanent")
+                    : t("host.fixed.days", { days: Math.max(0, host.fixedCode.remainingDays ?? 0) })
+            }
+            control={
+              <Button variant="secondary" size="sm" onClick={() => setFixedModal(true)}>
+                {t("host.fixed.manage")}
+              </Button>
+            }
+          />
+          <BentoRow
+            icon={<Shield size={14} strokeWidth={1.5} aria-hidden />}
+            title={t("settings.privacyStatus")}
+            desc={t("settings.privacyStatusDesc")}
+            control={
+              <Badge variant={gs?.privacyMode ? "online" : "neutral"} dot={Boolean(gs?.privacyMode)}>
+                {t(gs?.privacyMode ? "settings.privacyOn" : "settings.privacyOff")}
+              </Badge>
+            }
+          />
+        </Card>
       </div>
+
       {fixedModal && <FixedCodeModal onClose={() => setFixedModal(false)} />}
-    </>
+    </div>
   );
 }
 
@@ -566,193 +574,202 @@ function NetworkSection() {
   };
 
   return (
-    <>
-      {api.serverSettings && (
-        <section className="uu-card">
-          <div className="uu-card-head">
-            <div className="uu-card-title">
-              <IconServer size={17} />
-              <h3>{t("server.address")}</h3>
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {/* 默认画质与编码（宽卡） */}
+      <Card
+        title={
+          <span className="inline-flex items-center gap-2">
+            <span>{t("settings.defaultQuality")}</span>
+            {preset === null && <Badge>{t("quality.custom")}</Badge>}
+          </span>
+        }
+        description={t("settings.defaultQualityDesc")}
+        className="lg:col-span-2"
+        padding="md"
+      >
+        <div className="flex flex-col gap-4">
+          <SegmentedControl
+            size="sm"
+            wrap
+            fullWidth
+            ariaLabel={t("quality.preset")}
+            value={preset ?? "__custom__"}
+            options={PRESETS.map((p) => ({
+              value: p.id,
+              label: presetName(p.id),
+              title: presetDesc(p.id),
+            }))}
+            onChange={(id) => {
+              const found = PRESETS.find((p) => p.id === id);
+              if (found) store.setDefaultQuality(presetSettings(found.id, q.codec));
+            }}
+          />
+
+          <div className="qp-grid">
+            <span className="qp-label">{t("quality.resolution")}</span>
+            <SegmentedControl
+              size="sm"
+              fullWidth
+              ariaLabel={t("quality.resolution")}
+              value={String(q.maxShort)}
+              options={RES_OPTIONS.map((r) => ({
+                value: String(r.v),
+                label: r.label ?? t("quality.native"),
+              }))}
+              onChange={(v) => patchQuality({ maxShort: Number(v) })}
+            />
+
+            <span className="qp-label">{t("quality.fps")}</span>
+            <SegmentedControl
+              size="sm"
+              fullWidth
+              ariaLabel={t("quality.fps")}
+              value={String(q.fps)}
+              options={FPS_OPTIONS.map((f) => ({ value: String(f), label: `${f}` }))}
+              onChange={(v) => patchQuality({ fps: Number(v) })}
+            />
+
+            <span className="qp-label">{t("quality.bitrate")}</span>
+            <div className="qp-bitrate">
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={0.5}
+                value={toSlider(q.bitrateKbps)}
+                aria-label={t("quality.bitrate")}
+                onChange={(e) => patchQuality({ bitrateKbps: fromSlider(Number(e.target.value)) })}
+              />
+              <span className="qp-value tabular-nums">{fmtKbps(q.bitrateKbps)}</span>
             </div>
+
+            <span className="qp-label">{t("quality.adaptive")}</span>
+            <div className="flex justify-end">
+              <Switch
+                checked={q.adaptive}
+                ariaLabel={t("quality.adaptive")}
+                onCheckedChange={(checked) => patchQuality({ adaptive: checked })}
+              />
+            </div>
+
+            <span className="qp-label">{t("quality.codec")}</span>
+            <SegmentedControl
+              size="sm"
+              fullWidth
+              ariaLabel={t("quality.codec")}
+              value={q.codec}
+              options={[
+                { value: "auto", label: t("codec.autoRecommended"), title: t("codec.hint.auto") },
+                ...CODEC_PRIORITY.map((c: Codec) => {
+                  const ok = decoders.includes(c);
+                  return {
+                    value: c,
+                    label: CODEC_LABEL[c],
+                    disabled: !ok,
+                    title: ok ? codecHint(c) : t("quality.noDecoder"),
+                  };
+                }),
+              ]}
+              onChange={(c) => patchQuality({ codec: c as DefaultQualitySettings["codec"] })}
+            />
           </div>
+
+          <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-2)] tabular-nums">
+            <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden />
+            <span>
+              {preset
+                ? presetDesc(preset)
+                : `${q.maxShort ? `${q.maxShort}p` : t("quality.native")} · ${q.fps}fps · ${fmtKbps(q.bitrateKbps)}`}
+            </span>
+          </div>
+        </div>
+      </Card>
+
+      {/* GPU 偏好卡片 */}
+      {api.kind === "desktop" && (
+        <Card
+          title={
+            <span className="inline-flex items-center gap-2">
+              <Cpu size={15} strokeWidth={1.5} aria-hidden />
+              <span>{t("settings.card.gpu")}</span>
+            </span>
+          }
+          padding="md"
+          className="flex flex-col gap-4"
+        >
+          <div className="flex flex-col gap-2">
+            <div>
+              <div className="text-[13.5px] font-medium text-[var(--text)]">{t("settings.encoderGpu")}</div>
+              <p className="mt-0.5 text-[12px] text-[var(--text-2)]">{t("settings.encoderGpuDesc")}</p>
+            </div>
+            {gpuErr && (
+              <div className="error-box left" role="alert">
+                <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
+                <span>{gpuErr}</span>
+              </div>
+            )}
+            <SegmentedControl<EncoderGpuPreference>
+              size="sm"
+              fullWidth
+              ariaLabel={t("settings.encoderGpu")}
+              value={gs?.encoderGpu ?? "auto"}
+              options={(["auto", "integrated", "discrete"] as const).map((pref) => ({
+                value: pref,
+                label: t(`settings.encoderGpu.${pref}`),
+                disabled: !gs,
+              }))}
+              onChange={(pref) => void setEncoderGpu(pref)}
+            />
+          </div>
+
+          {OS === "win" && (
+            <div className="flex flex-col gap-2 border-t border-[var(--divider)] pt-3.5">
+              <div>
+                <div className="text-[13.5px] font-medium text-[var(--text)]">{t("settings.virtualDisplayGpu")}</div>
+                <p className="mt-0.5 text-[12px] text-[var(--text-2)]">{t("settings.virtualDisplayGpuDesc")}</p>
+              </div>
+              {vddGpuErr && (
+                <div className="error-box left" role="alert">
+                  <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
+                  <span>{vddGpuErr}</span>
+                </div>
+              )}
+              <SegmentedControl<EncoderGpuPreference>
+                size="sm"
+                fullWidth
+                ariaLabel={t("settings.virtualDisplayGpu")}
+                value={gs?.virtualDisplayGpu ?? "auto"}
+                options={(["auto", "integrated", "discrete"] as const).map((pref) => ({
+                  value: pref,
+                  label: t(`settings.virtualDisplayGpu.${pref}`),
+                  disabled: !gs,
+                }))}
+                onChange={(pref) => void setVirtualDisplayGpu(pref)}
+              />
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* 中转服务器表单 */}
+      {api.serverSettings && (
+        <Card
+          title={
+            <span className="inline-flex items-center gap-2">
+              <Server size={15} strokeWidth={1.5} aria-hidden />
+              <span>{t("settings.card.server")}</span>
+            </span>
+          }
+          padding="md"
+        >
           <ServerForm
             onSaved={(_cfg, changed) => {
               if (changed) store.serverSwitched();
             }}
           />
-        </section>
+        </Card>
       )}
-
-      <section className="uu-card">
-        <div className="uu-card-head">
-          <div>
-            <div className="uu-card-title">
-              <h3>{t("settings.defaultQuality")}</h3>
-              {preset === null && <span className="badge info">{t("quality.custom")}</span>}
-            </div>
-            <p className="page-subtitle">{t("settings.defaultQualityDesc")}</p>
-          </div>
-        </div>
-
-        <div className="segmented wrap" role="group" aria-label={t("quality.preset")}>
-          {PRESETS.map((p) => (
-            <button
-              key={p.id}
-              className={preset === p.id ? "active" : ""}
-              title={presetDesc(p.id)}
-              onClick={() => store.setDefaultQuality(presetSettings(p.id, q.codec))}
-            >
-              {presetName(p.id)}
-            </button>
-          ))}
-        </div>
-
-        <div className="qp-grid">
-          <span className="qp-label">{t("quality.resolution")}</span>
-          <div className="segmented">
-            {RES_OPTIONS.map((r) => (
-              <button
-                key={r.v}
-                className={q.maxShort === r.v ? "active" : ""}
-                onClick={() => patchQuality({ maxShort: r.v })}
-              >
-                {r.label ?? t("quality.native")}
-              </button>
-            ))}
-          </div>
-
-          <span className="qp-label">{t("quality.fps")}</span>
-          <div className="segmented">
-            {FPS_OPTIONS.map((fps) => (
-              <button
-                key={fps}
-                className={q.fps === fps ? "active" : ""}
-                onClick={() => patchQuality({ fps })}
-              >
-                {fps}
-              </button>
-            ))}
-          </div>
-
-          <span className="qp-label">{t("quality.bitrate")}</span>
-          <div className="qp-bitrate">
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={0.5}
-              value={toSlider(q.bitrateKbps)}
-              aria-label={t("quality.bitrate")}
-              onChange={(e) => patchQuality({ bitrateKbps: fromSlider(Number(e.target.value)) })}
-            />
-            <span className="qp-value">{fmtKbps(q.bitrateKbps)}</span>
-          </div>
-
-          <span className="qp-label">{t("quality.adaptive")}</span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={q.adaptive}
-            onChange={(e) => patchQuality({ adaptive: e.target.checked })}
-          />
-
-          <span className="qp-label">{t("quality.codec")}</span>
-          <div className="segmented">
-            <button
-              className={q.codec === "auto" ? "active" : ""}
-              title={t("codec.hint.auto")}
-              onClick={() => patchQuality({ codec: "auto" })}
-            >
-              {t("codec.autoRecommended")}
-            </button>
-            {CODEC_PRIORITY.map((c: Codec) => {
-              const ok = decoders.includes(c);
-              return (
-                <button
-                  key={c}
-                  className={q.codec === c ? "active" : ""}
-                  disabled={!ok}
-                  title={ok ? codecHint(c) : t("quality.noDecoder")}
-                  onClick={() => patchQuality({ codec: c })}
-                >
-                  {CODEC_LABEL[c]}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="muted small" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <IconSliders size={14} />
-          <span>
-            {preset
-              ? presetDesc(preset)
-              : `${q.maxShort ? `${q.maxShort}p` : t("quality.native")} · ${q.fps}fps · ${fmtKbps(q.bitrateKbps)}`}
-          </span>
-        </div>
-      </section>
-
-      {api.kind === "desktop" && (
-        <section className="uu-card">
-          <div className="uu-card-head">
-            <div>
-              <div className="uu-card-title">
-                <h3>{t("settings.encoderGpu")}</h3>
-              </div>
-              <p className="page-subtitle">{t("settings.encoderGpuDesc")}</p>
-            </div>
-          </div>
-          {gpuErr && (
-            <div className="error-box left" role="alert">
-              <IconWarn size={15} />
-              <span>{gpuErr}</span>
-            </div>
-          )}
-          <div className="segmented" role="group" aria-label={t("settings.encoderGpu")}>
-            {(["auto", "integrated", "discrete"] as const).map((pref) => (
-              <button
-                key={pref}
-                className={(gs?.encoderGpu ?? "auto") === pref ? "active" : ""}
-                disabled={!gs}
-                onClick={() => void setEncoderGpu(pref)}
-              >
-                {t(`settings.encoderGpu.${pref}`)}
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-      {api.kind === "desktop" && OS === "win" && (
-        <section className="uu-card">
-          <div className="uu-card-head">
-            <div>
-              <div className="uu-card-title">
-                <h3>{t("settings.virtualDisplayGpu")}</h3>
-              </div>
-              <p className="page-subtitle">{t("settings.virtualDisplayGpuDesc")}</p>
-            </div>
-          </div>
-          {vddGpuErr && (
-            <div className="error-box left" role="alert">
-              <IconWarn size={15} />
-              <span>{vddGpuErr}</span>
-            </div>
-          )}
-          <div className="segmented" role="group" aria-label={t("settings.virtualDisplayGpu")}>
-            {(["auto", "integrated", "discrete"] as const).map((pref) => (
-              <button
-                key={pref}
-                className={(gs?.virtualDisplayGpu ?? "auto") === pref ? "active" : ""}
-                disabled={!gs}
-                onClick={() => void setVirtualDisplayGpu(pref)}
-              >
-                {t(`settings.virtualDisplayGpu.${pref}`)}
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-    </>
+    </div>
   );
 }
 
@@ -762,18 +779,18 @@ function AboutSection() {
   const web = api.kind === "web";
 
   return (
-    <div className="uu-card">
-      <div className="am-head" style={{ padding: 0 }}>
-        <Logo size={38} />
-        <div className="am-head-text">
-          <div className="am-name">Airhand</div>
-          <div className="muted small">
+    <Card padding="md" className="flex flex-col gap-4">
+      <div className="flex items-center gap-3">
+        <Logo size={36} />
+        <div>
+          <div className="text-[15px] font-bold text-[var(--text)]">Airhand</div>
+          <div className="text-[12px] text-[var(--text-2)] tabular-nums">
             {t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? "—" })}
           </div>
         </div>
       </div>
 
-      <div className="am-group" style={{ margin: 0 }}>
+      <div className="am-group m-0">
         <div className="am-row">
           <span className="am-label">{t("menu.name")}</span>
           <span className="am-value" title={web ? t("menu.nameHintWeb") : (app?.hostname ?? undefined)}>
@@ -784,12 +801,12 @@ function AboutSection() {
           <div className="am-row am-stack" title={t("menu.configHint")}>
             <div className="am-row-line">
               <span className="am-label">{t("menu.config")}</span>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div className="flex items-center gap-1.5">
                 <CopyButton text={app.configPath} />
                 {api.openConfigDir && (
-                  <button className="chip-btn" onClick={() => void api.openConfigDir?.()}>
+                  <Button variant="secondary" size="sm" className="h-7 px-2.5 text-[12px]" onClick={() => void api.openConfigDir?.()}>
                     {t("settings.openDir")}
-                  </button>
+                  </Button>
                 )}
               </div>
             </div>
@@ -799,6 +816,6 @@ function AboutSection() {
       </div>
 
       <UpdateGroup />
-    </div>
+    </Card>
   );
 }

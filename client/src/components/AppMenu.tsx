@@ -1,19 +1,21 @@
-// 标签栏右侧的两个按钮：
-// * 服务器状态（ServerIndicator）：一直写着在线 / 连接中 / 离线，点开是服务器的详情，弹出层就在它下面。
-//   桌面版在这里改服务器地址和证书指纹（ServerForm）：连不上服务器时用户首先会点开的就是它；
-// * 设置（SettingsButton）：本机名称、语言、配置文件、更新（桌面版）、快捷键说明。
-//   找到了新版本时齿轮上有个小点。
-//
-// 以前主菜单在最左边的 Logo 上：macOS 上和系统的红绿灯按钮挤在一起，点服务器状态也会在最左边弹出菜单。
+// 侧边栏底部的服务器状态胶囊 & 设置/更新公共组件：
+// * 服务器状态（ServerIndicator）：低调胶囊（状态圆点 + 在线状态/地址），点击打开服务器配置与详情浮层（ServerPanel / ServerForm）；
+// * 自动更新（UpdateGroup）、语言切换（LangSwitch）、路径复制（CopyButton）、快捷键列表（Keys）。
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { AlertTriangle, Check, Copy, Pencil, RefreshCw, Server } from "lucide-react";
 import { api, toProblem, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { focusActive } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
 import { serverStatus, store, useStore } from "../lib/store";
-import { IconCheck, IconCopy, IconPencil, IconRefresh, IconServer, IconWarn } from "./Icons";
-import { Popover } from "./Popover";
+import { Popover, type PopoverPlacement } from "./Popover";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { cn } from "./ui/cn";
+import { Input, Textarea } from "./ui/Input";
+import { SegmentedControl } from "./ui/SegmentedControl";
+import { Switch } from "./ui/Switch";
 
 /** 弹出层的开关：关掉后键盘回到远程画面 */
 function useMenu() {
@@ -52,7 +54,7 @@ export function UpdateGroup() {
         </div>
         <div className={`am-update ${u.state}`} role={u.state === "failed" ? "alert" : undefined}>
           <span>{updateStateText(u)}</span>
-          {release?.prerelease && <span className="badge warn">{t("update.prereleaseBadge")}</span>}
+          {release?.prerelease && <Badge variant="warning">{t("update.prereleaseBadge")}</Badge>}
           {release && (
             <button className="am-link" onClick={() => void updates.openPage()}>
               {t("update.notes")}
@@ -70,31 +72,27 @@ export function UpdateGroup() {
       <div className="am-row am-stack">
         <div className="am-row-line">
           <span className="am-label">{t("update.channel")}</span>
-          <div className="segmented lang-switch" role="group" aria-label={t("update.channel")}>
-            {CHANNELS.map((c) => (
-              <button
-                key={c}
-                className={u.channel === c ? "active" : ""}
-                aria-pressed={u.channel === c}
-                onClick={() => void updates.setChannel(c)}
-              >
-                {t(`update.channel.${c}` as const)}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            size="sm"
+            ariaLabel={t("update.channel")}
+            value={u.channel}
+            options={CHANNELS.map((c) => ({
+              value: c,
+              label: t(`update.channel.${c}` as const),
+            }))}
+            onChange={(c) => void updates.setChannel(c)}
+          />
         </div>
         <div className="am-hint">{t(`update.channelHint.${u.channel}` as const)}</div>
       </div>
       <div className="am-row" title={t("update.autoHint")}>
-        <label className="am-label" htmlFor={autoId}>
+        <label className="am-label cursor-pointer" htmlFor={autoId}>
           {t("update.auto")}
         </label>
-        <input
+        <Switch
           id={autoId}
-          type="checkbox"
-          className="switch"
           checked={u.autoCheck}
-          onChange={(e) => void updates.setAutoCheck(e.target.checked)}
+          onCheckedChange={(checked) => void updates.setAutoCheck(checked)}
         />
       </div>
     </div>
@@ -137,16 +135,22 @@ function UpdateButton({ u }: { u: UpdateStatus }) {
   if (release) {
     const label = manual ? t("update.download") : t(u.state === "failed" ? "update.retry" : "update.install");
     return (
-      <button className="chip-btn accent" onClick={() => void updates.install()}>
+      <Button variant="primary" size="sm" className="h-7 px-2.5 text-[12px]" onClick={() => void updates.install()}>
         {label}
-      </button>
+      </Button>
     );
   }
   return (
-    <button className="chip-btn" disabled={u.state === "checking"} onClick={() => void updates.check()}>
-      <IconRefresh size={13} className={u.state === "checking" ? "spin" : undefined} />
+    <Button
+      variant="secondary"
+      size="sm"
+      className="h-7 px-2.5 text-[12px]"
+      disabled={u.state === "checking"}
+      onClick={() => void updates.check()}
+    >
+      <RefreshCw size={12} strokeWidth={1.5} className={u.state === "checking" ? "animate-spin" : undefined} aria-hidden />
       <span>{t("update.check")}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -170,8 +174,10 @@ export function CopyButton({ text }: { text: string }) {
     return () => clearTimeout(timer);
   }, [done]);
   return (
-    <button
-      className={`chip-btn ${done ? "done" : ""}`}
+    <Button
+      variant="secondary"
+      size="sm"
+      className={cn("h-7 px-2.5 text-[12px]", done && "text-[var(--emerald)]")}
       onClick={() =>
         void navigator.clipboard?.writeText(text).then(
           () => setDone(true),
@@ -179,9 +185,9 @@ export function CopyButton({ text }: { text: string }) {
         )
       }
     >
-      {done ? <IconCheck size={13} /> : <IconCopy size={13} />}
+      {done ? <Check size={12} strokeWidth={1.5} aria-hidden /> : <Copy size={12} strokeWidth={1.5} aria-hidden />}
       <span>{t(done ? "menu.copied" : "menu.copy")}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -212,43 +218,54 @@ export function LangSwitch() {
     void api.setLanguage(l);
   };
   return (
-    <div className="segmented lang-switch" role="group" aria-label="Language / 语言" title="Language / 语言">
-      {LANGS.map((l) => (
-        <button key={l.id} className={lang === l.id ? "active" : ""} aria-pressed={lang === l.id} onClick={() => choose(l.id)}>
-          {l.label}
-        </button>
-      ))}
-    </div>
+    <SegmentedControl
+      size="sm"
+      ariaLabel="Language / 语言"
+      value={lang}
+      options={LANGS.map((l) => ({ value: l.id, label: l.label }))}
+      onChange={choose}
+    />
   );
 }
 
 // ───────────────────────── 服务器状态 ─────────────────────────
 
-/** 标签栏右侧的服务器状态：一直写着是什么状态；点一下在它下面打开服务器的详情 */
-export function ServerIndicator() {
+/** 侧边栏底部的服务器状态胶囊：状态圆点 + 在线状态/地址，点击打开服务器详情与配置浮层 */
+export function ServerIndicator({ placement = "sidebar" }: { placement?: "sidebar" | "topbar" }) {
   const t = useT();
   const status = useStore(serverStatus);
   const server = useStore((s) => s.server);
   const app = useStore((s) => s.app);
   const { open, close, toggle } = useMenu();
   const label = t(`server.${server.state}`);
+  const popoverPlacement: PopoverPlacement = placement === "sidebar" ? "top-left" : "bottom-right";
+
   return (
     <div className="menu-anchor">
       <button
-        className={`server-ind ${status} ${server.state === "connecting" ? "trying" : ""} ${open ? "on" : ""}`}
-        title={`${t("server.title")} · ${label}${app && server.state === "connected" ? ` · ${app.server}` : ""}`}
+        type="button"
+        className={cn(
+          "server-pill",
+          status,
+          server.state === "connecting" && "trying",
+          open && "on",
+        )}
+        title={`${t("server.title")} · ${label}${app?.server ? ` · ${app.server}` : ""}`}
         aria-expanded={open}
         onClick={toggle}
       >
-        <span className="dot" />
-        <span className="server-ind-text">{t(`server.short.${status}`)}</span>
+        <span className="dot" aria-hidden />
+        <span className="server-pill-body">
+          <span className="server-pill-state ellipsis">{t(`server.short.${status}`)}</span>
+          {app?.server && <span className="server-pill-addr ellipsis">{app.server}</span>}
+        </span>
       </button>
-      {open && <ServerPanel onClose={close} />}
+      {open && <ServerPanel placement={popoverPlacement} onClose={close} />}
     </div>
   );
 }
 
-function ServerPanel({ onClose }: { onClose: () => void }) {
+function ServerPanel({ placement, onClose }: { placement: PopoverPlacement; onClose: () => void }) {
   const t = useT();
   const status = useStore(serverStatus);
   const server = useStore((s) => s.server);
@@ -259,15 +276,15 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
   // 刚换了服务器设置、和控制端服务断开的那一下也写"正在连接"
   const state = switching && server.state === "disconnected" ? "connecting" : server.state;
   return (
-    <Popover className="server-panel" onClose={onClose}>
+    <Popover className="server-panel" placement={placement} onClose={onClose}>
       <div className="sp-head">
         <span className={`sp-icon ${status}`}>
-          <IconServer size={18} />
+          <Server size={17} strokeWidth={1.5} aria-hidden />
         </span>
         <div className="sp-head-text">
           <div className="pop-title">{t("server.title")}</div>
           <div className={`sp-state ${status}`}>
-            <span className="dot" />
+            <span className="dot" aria-hidden />
             {t(`server.${state}`)}
           </div>
         </div>
@@ -275,7 +292,7 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
 
       {problem && status !== "connected" && (
         <div className="error-box left" role="alert">
-          <IconWarn size={15} />
+          <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
           <span>
             {problemText(problem)}
             <span className="block sp-retry">{t(server.state === "connecting" ? "server.retrying" : "server.retryLater")}</span>
@@ -299,19 +316,25 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
               <span className="am-label">{t("server.address")}</span>
               <span className="sp-tools">
                 {!app.pinned && (
-                  <span className="badge warn" title={t("server.unpinnedHint")}>
+                  <Badge variant="warning" title={t("server.unpinnedHint")}>
                     {t("server.unpinned")}
-                  </span>
+                  </Badge>
                 )}
                 {api.serverSettings && (
-                  <button className="chip-btn" title={t("server.editHint")} onClick={() => setEditing(true)}>
-                    <IconPencil size={12} />
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="h-6 px-2 text-[11.5px] rounded-full"
+                    title={t("server.editHint")}
+                    onClick={() => setEditing(true)}
+                  >
+                    <Pencil size={11} strokeWidth={1.5} aria-hidden />
                     <span>{t("server.edit")}</span>
-                  </button>
+                  </Button>
                 )}
               </span>
             </div>
-            <div className="sp-addr mono">{app.server}</div>
+            <div className="sp-addr mono tabular-nums">{app.server}</div>
           </div>
         )
       )}
@@ -355,7 +378,7 @@ export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSav
   if (!cfg) {
     return error ? (
       <div className="error-box left" role="alert">
-        <IconWarn size={15} />
+        <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
         <span>{problemText(error)}</span>
       </div>
     ) : (
@@ -398,9 +421,10 @@ export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSav
         <label className="am-label" htmlFor={addressId}>
           {t("server.address")}
         </label>
-        <input
+        <Input
           id={addressId}
-          className={`sp-input mono ${address.trim() && !addressOk ? "invalid" : ""}`}
+          mono
+          invalid={Boolean(address.trim() && !addressOk)}
           value={address}
           placeholder={cfg.defaultServer}
           spellCheck={false}
@@ -417,9 +441,10 @@ export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSav
         <label className="am-label" htmlFor={fpId}>
           {t("server.fingerprint")} <span className="sp-optional">{t("server.optional")}</span>
         </label>
-        <textarea
+        <Textarea
           id={fpId}
-          className={`sp-input mono ${fp === null ? "invalid" : ""}`}
+          mono
+          invalid={fp === null}
           rows={2}
           value={fingerprint}
           placeholder={t("server.fingerprintPlaceholder")}
@@ -449,7 +474,7 @@ export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSav
                 {t("server.pinRemembered")}
               </button>
             </div>
-            <div className="mono">{remembered}</div>
+            <div className="mono tabular-nums">{remembered}</div>
           </div>
         )}
       </div>
@@ -458,7 +483,7 @@ export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSav
 
       {error && (
         <div className="error-box left" role="alert">
-          <IconWarn size={15} />
+          <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
           <span>{problemText(error)}</span>
         </div>
       )}
@@ -480,14 +505,13 @@ export function ServerForm({ onCancel, onSaved }: { onCancel?: () => void; onSav
         )}
         <span className="sp-spacer" />
         {onCancel && (
-          <button type="button" className="ghost-btn small" disabled={busy} onClick={onCancel}>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
             {t("confirm.cancel")}
-          </button>
+          </Button>
         )}
-        <button type="submit" className="primary-btn small" disabled={!canSave}>
-          {busy && <span className="spinner tiny" />}
+        <Button type="submit" variant="primary" size="sm" loading={busy} disabled={!canSave}>
           {t("server.save")}
-        </button>
+        </Button>
       </div>
     </form>
   );

@@ -56,7 +56,7 @@ import { bestCodec, codecUsable } from "./codec";
 import type { MediaView } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
-import { store } from "./store";
+import { store, type SessionTabKind } from "./store";
 import { fitSize, viewMaxShort } from "./fit";
 import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
@@ -122,6 +122,7 @@ let nextId = 1;
 
 export class RemoteSession {
   readonly id = `s${nextId++}`;
+  readonly kind: SessionTabKind = "desktop";
   readonly code: string;
   /** 画面：包着每一路画面的 canvas（只看一个显示器时只有一个）。键盘焦点、鼠标事件、锁定指针都在它上面 */
   readonly screen: HTMLDivElement;

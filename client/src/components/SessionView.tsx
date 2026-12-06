@@ -1,4 +1,30 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  ChevronDown,
+  Clipboard,
+  Cpu,
+  Gamepad2,
+  Keyboard,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Monitor,
+  Mouse,
+  MousePointer,
+  Power,
+  RefreshCw,
+  Scan,
+  Shield,
+  ShieldOff,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
@@ -9,33 +35,13 @@ import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, type ToolbarDock, useSession, useSessionTitle, useStore } from "../lib/store";
-import {
-  IconChevron,
-  IconClipboard,
-  IconCpu,
-  IconExpand,
-  IconFit,
-  IconGamepad,
-  IconKeyboard,
-  IconMic,
-  IconMicOff,
-  IconMonitor,
-  IconMouse,
-  IconPointer,
-  IconPopIn,
-  IconPopOut,
-  IconPower,
-  IconRefresh,
-  IconShield,
-  IconShieldOff,
-  IconShrink,
-  IconSliders,
-  IconVolume,
-  IconVolumeOff,
-  IconWarn,
-} from "./Icons";
 import { Popover } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { FluidTooltipAnchor, FluidTooltipGroup } from "./ui/FluidTooltip";
+import { Switch } from "./ui/Switch";
+import { TelemetryStack, type TelemetryMetric } from "./ui/TelemetryStack";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -104,7 +110,7 @@ const combosFor = (platform: Platform | null, os: string) => {
 type Menu = null | "stats" | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
-const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
+const MOUSE_ICONS: Record<MouseMode, typeof Mouse> = { auto: Mouse, desktop: MousePointer, game: Gamepad2 };
 
 /** 顶端热区的高度（和 .hot-edge 一致） */
 const HOT_EDGE = 6;
@@ -237,7 +243,84 @@ export function SessionView({ s }: { s: RemoteSession }) {
   // 同时看着好几个显示器（多屏）
   const showingAll = s.allDisplays && s.shown.length > 1;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
-  const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
+
+  const telemetryMetrics = useMemo<TelemetryMetric[]>(() => {
+    if (!live) return [];
+    const targetFps = s.settings.fps;
+    const lowFps = st.fps > 0 && st.fps < Math.max(12, Math.floor(targetFps * 0.5));
+    const list: TelemetryMetric[] = [
+      {
+        id: "rtt",
+        label: "RTT",
+        value: rtt != null ? `${rtt} ms` : "— ms",
+        severity: rtt != null && rtt > 150 ? "danger" : rtt != null && rtt > 80 ? "warning" : "normal",
+        title: t("stats.rtt"),
+      },
+      {
+        id: "fps",
+        label: "FPS",
+        value: `${Math.round(st.fps)}`,
+        severity: lowFps ? "warning" : "normal",
+        title: t("stats.fps"),
+      },
+      {
+        id: "bitrate",
+        label: st.direct ? t("session.direct") : t("session.relayed"),
+        value: fmtKbps(st.kbps),
+        severity: "normal",
+        title: t("session.pathTitle"),
+      },
+      {
+        id: "stall",
+        label: t("stats.stallShort"),
+        value: `${st.stallPct.toFixed(1)}%`,
+        severity: st.stallPct > 3 ? "danger" : st.stallPct > 1 ? "warning" : "normal",
+        title: t("stats.stall"),
+      },
+    ];
+    if (s.encoder) {
+      list.push({
+        id: "encoder",
+        label: CODEC_LABEL[s.encoder.codec],
+        value: s.encoder.hardware ? t("session.hwShort") : t("session.swShort"),
+        severity: !s.encoder.hardware ? "warning" : "normal",
+        title: s.encoder.name,
+        icon: <Cpu size={11.5} strokeWidth={1.5} aria-hidden />,
+      });
+    }
+    if (st.width > 0) {
+      list.push({
+        id: "res",
+        label: "RES",
+        value: `${st.width}×${st.height}`,
+        severity: "normal",
+        title: t("stats.resolution"),
+      });
+    }
+    if (s.syncActive && s.syncStats.videoDelayMs >= 5) {
+      list.push({
+        id: "sync",
+        label: "SYNC",
+        value: `+${Math.round(s.syncStats.videoDelayMs)} ms`,
+        severity: "normal",
+        title: t("session.syncTitle"),
+      });
+    }
+    return list;
+  }, [
+    live,
+    rtt,
+    s.encoder,
+    s.settings.fps,
+    s.syncActive,
+    s.syncStats.videoDelayMs,
+    st.direct,
+    st.fps,
+    st.height,
+    st.kbps,
+    st.stallPct,
+    st.width,
+  ]);
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
@@ -268,7 +351,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               >
                 <span className={`dot ${s.state}`} />
                 <span className="host">{title}</span>
-                <IconChevron size={14} />
+                <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
               </button>
               {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
             </div>
@@ -287,30 +370,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
           <div className="menu-anchor addr-stats-anchor">
             {live ? (
-              <button
-                className={`addr-stats addr-stats-btn ${menu === "stats" ? "on" : ""}`}
+              <TelemetryStack
+                metrics={telemetryMetrics}
+                ariaExpanded={menu === "stats"}
+                ariaLabel={t("session.statsHint")}
                 title={t("session.statsHint")}
                 onClick={() => toggleMenu("stats")}
-              >
-                <span>{Math.round(st.fps)} fps</span>
-                <span>{fmtKbps(st.kbps)}</span>
-                <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
-                {st.width > 0 && (
-                  <span className="muted" title={t("session.pathTitle")}>
-                    {st.direct ? t("session.direct") : t("session.relayed")}
-                  </span>
-                )}
-                {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
-                  <span className="muted" title={t("session.syncTitle")}>
-                    {t("session.sync", { ms: Math.round(s.syncStats.videoDelayMs) })}
-                  </span>
-                )}
-                {st.width > 0 && (
-                  <span className="muted stat-res">
-                    {st.width}×{st.height}
-                  </span>
-                )}
-              </button>
+              />
             ) : (
               <div className="addr-stats">
                 <span className="muted">{sessionStateText(s)}</span>
@@ -318,25 +384,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
             )}
             {menu === "stats" && live && <StatsPopover s={s} onClose={closeMenu} />}
           </div>
-          {s.encoder && live && (
-            <span className={`tag ${s.encoder.hardware ? "hw" : ""}`} title={s.encoder.name}>
-              <IconCpu size={13} />
-              <span className="tag-text">
-                {CODEC_LABEL[s.encoder.codec]} · {s.encoder.hardware ? t("session.hwEncoding") : t("session.swEncoding")}
-              </span>
-            </span>
-          )}
         </div>
 
-        <div className="tb-right">
+        <FluidTooltipGroup
+          placement={toolbarDock === "bottom" ? "top" : "bottom"}
+          suppressed={menu !== null}
+          className="tb-right"
+        >
           {s.displays.length > 1 && (
             <div className="menu-anchor">
               <button className="tb-btn" onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
-                <IconMonitor size={17} />
+                <Monitor size={16} strokeWidth={1.5} aria-hidden />
                 <span>
                   {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
                 </span>
-                <IconChevron size={14} />
+                <ChevronDown size={13} strokeWidth={1.5} aria-hidden />
               </button>
               {menu === "display" && (
                 <Dropdown onClose={closeMenu} className="display-menu">
@@ -363,7 +425,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                             {d.primary ? t("session.primary") : ""}
                             {popped && <span className="muted small block">{t("session.inWindow")}</span>}
                           </span>
-                          <span className="muted small">
+                          <span className="muted small tabular-nums">
                             {d.width}×{d.height}
                           </span>
                         </button>
@@ -382,7 +444,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                               }
                             }}
                           >
-                            {popped ? <IconPopIn size={16} /> : <IconPopOut size={16} />}
+                            {popped ? <ArrowDownLeft size={15} strokeWidth={1.5} aria-hidden /> : <ArrowUpRight size={15} strokeWidth={1.5} aria-hidden />}
                           </button>
                         )}
                       </div>
@@ -399,12 +461,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
                             <span className="muted small block">{t("session.showAllLimit", { n: s.maxStreams })}</span>
                           )}
                         </span>
-                        <input
-                          type="checkbox"
-                          className="switch"
+                        <Switch
                           checked={s.allDisplays}
-                          onChange={(e) => {
-                            s.setAllDisplays(e.target.checked);
+                          onCheckedChange={(checked) => {
+                            s.setAllDisplays(checked);
                             s.focus();
                           }}
                         />
@@ -419,16 +479,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
           <div className="menu-anchor">
             <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} onClick={() => toggleMenu("quality")}>
-              <IconSliders size={17} />
+              <SlidersHorizontal size={16} strokeWidth={1.5} aria-hidden />
               <span>{t("session.quality")}</span>
             </button>
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
           <div className="menu-anchor">
-            <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
-              <IconKeyboard size={17} />
-            </button>
+            <FluidTooltipAnchor id="keys" label={t("session.shortcuts")}>
+              <button
+                type="button"
+                className={`tb-btn icon ${menu === "keys" ? "on" : ""}`}
+                aria-label={t("session.shortcuts")}
+                onClick={() => toggleMenu("keys")}
+              >
+                <Keyboard size={16} strokeWidth={1.5} aria-hidden />
+              </button>
+            </FluidTooltipAnchor>
             {menu === "keys" && (
               <Dropdown onClose={closeMenu}>
                 {s.hostActions.length > 0
@@ -464,12 +531,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     <div className="dd-sep" />
                     <label className="dd-item toggle">
                       <span>{t("session.swapCtrlCommand")}</span>
-                      <input
-                        type="checkbox"
-                        className="switch"
+                      <Switch
                         checked={s.swapCtrlCommand}
-                        onChange={(e) => {
-                          s.setSwapCtrlCommand(e.target.checked);
+                        onCheckedChange={(checked) => {
+                          s.setSwapCtrlCommand(checked);
                           closeMenu();
                           s.focus();
                         }}
@@ -482,14 +547,17 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
 
           <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "clipboard" ? "on" : ""}`}
-              title={t("session.clipboard")}
-              onClick={() => toggleMenu("clipboard")}
-            >
-              <IconClipboard size={17} />
-              {s.clipboardSync && <span className="tb-dot" />}
-            </button>
+            <FluidTooltipAnchor id="clipboard" label={t("session.clipboard")}>
+              <button
+                type="button"
+                className={`tb-btn icon ${menu === "clipboard" ? "on" : ""}`}
+                aria-label={t("session.clipboard")}
+                onClick={() => toggleMenu("clipboard")}
+              >
+                <Clipboard size={16} strokeWidth={1.5} aria-hidden />
+                {s.clipboardSync && <span className="tb-dot" />}
+              </button>
+            </FluidTooltipAnchor>
             {menu === "clipboard" && (
               <Dropdown onClose={closeMenu}>
                 <label className="dd-item toggle">
@@ -502,11 +570,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       {t(api.kind === "web" ? "session.clipFilesHintWeb" : "session.clipFilesHint")}
                     </span>
                   </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
+                  <Switch
                     checked={s.clipboardSync}
-                    onChange={(e) => s.setClipboardSync(e.target.checked)}
+                    onCheckedChange={(checked) => s.setClipboardSync(checked)}
                   />
                 </label>
                 <button
@@ -525,18 +591,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
             )}
           </div>
           <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
-              title={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
-              onClick={() => toggleMenu("audio")}
-            >
-              {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
-              {s.audioEnabled && s.audioError !== null ? (
-                <span className="tb-dot warn" />
-              ) : (
-                s.audioEnabled && s.avSync && <span className="tb-dot" />
-              )}
-            </button>
+            <FluidTooltipAnchor id="audio" label={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}>
+              <button
+                type="button"
+                className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
+                aria-label={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
+                onClick={() => toggleMenu("audio")}
+              >
+                {s.audioEnabled ? <Volume2 size={16} strokeWidth={1.5} aria-hidden /> : <VolumeX size={16} strokeWidth={1.5} aria-hidden />}
+                {s.audioEnabled && s.audioError !== null ? (
+                  <span className="tb-dot warn" />
+                ) : (
+                  s.audioEnabled && s.avSync && <span className="tb-dot" />
+                )}
+              </button>
+            </FluidTooltipAnchor>
             {menu === "audio" && (
               <Dropdown onClose={closeMenu} className="audio-menu">
                 <label className="dd-item toggle">
@@ -544,11 +613,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     {t("session.playSound")}
                     <span className="muted small block">{audioHint(s)}</span>
                   </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
+                  <Switch
                     checked={s.audioEnabled}
-                    onChange={(e) => s.setAudioEnabled(e.target.checked)}
+                    onCheckedChange={(checked) => s.setAudioEnabled(checked)}
                   />
                 </label>
                 <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
@@ -557,12 +624,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     <span className="muted small block">{t("session.avSyncHint")}</span>
                     <span className="muted small block">{syncHint(s)}</span>
                   </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
+                  <Switch
                     checked={s.avSync}
                     disabled={!s.audioEnabled}
-                    onChange={(e) => s.setAvSync(e.target.checked)}
+                    onCheckedChange={(checked) => s.setAvSync(checked)}
                   />
                 </label>
               </Dropdown>
@@ -571,14 +636,17 @@ export function SessionView({ s }: { s: RemoteSession }) {
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "mic" ? "on" : ""}`}
-                title={s.micLive ? t("session.micOn") : t("session.mic")}
-                onClick={() => toggleMenu("mic")}
-              >
-                {s.micEnabled ? <IconMic size={17} /> : <IconMicOff size={17} />}
-                {micProblem(s) ? <span className="tb-dot warn" /> : s.micLive && <span className="tb-dot" />}
-              </button>
+              <FluidTooltipAnchor id="mic" label={s.micLive ? t("session.micOn") : t("session.mic")}>
+                <button
+                  type="button"
+                  className={`tb-btn icon ${menu === "mic" ? "on" : ""}`}
+                  aria-label={s.micLive ? t("session.micOn") : t("session.mic")}
+                  onClick={() => toggleMenu("mic")}
+                >
+                  {s.micEnabled ? <Mic size={16} strokeWidth={1.5} aria-hidden /> : <MicOff size={16} strokeWidth={1.5} aria-hidden />}
+                  {micProblem(s) ? <span className="tb-dot warn" /> : s.micLive && <span className="tb-dot" />}
+                </button>
+              </FluidTooltipAnchor>
               {menu === "mic" && (
                 <Dropdown onClose={closeMenu} className="audio-menu">
                   <label className="dd-item toggle">
@@ -586,11 +654,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       {t("mic.send")}
                       <span className="muted small block">{micHint(s)}</span>
                     </span>
-                    <input
-                      type="checkbox"
-                      className="switch"
+                    <Switch
                       checked={s.micEnabled}
-                      onChange={(e) => s.setMicEnabled(e.target.checked)}
+                      onCheckedChange={(checked) => s.setMicEnabled(checked)}
                     />
                   </label>
                 </Dropdown>
@@ -600,18 +666,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
           {s.privacyState !== null && (
             // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
             <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "privacy" || privacyActive(s) ? "on" : ""}`}
-                title={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
-                onClick={() => toggleMenu("privacy")}
-              >
-                {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
-                {s.privacyState === "failed" ? (
-                  <span className="tb-dot warn" />
-                ) : (
-                  s.privacyState === "on" && <span className="tb-dot" />
-                )}
-              </button>
+              <FluidTooltipAnchor id="privacy" label={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}>
+                <button
+                  type="button"
+                  className={`tb-btn icon ${menu === "privacy" || privacyActive(s) ? "on" : ""}`}
+                  aria-label={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
+                  onClick={() => toggleMenu("privacy")}
+                >
+                  {privacyActive(s) ? <Shield size={16} strokeWidth={1.5} aria-hidden /> : <ShieldOff size={16} strokeWidth={1.5} aria-hidden />}
+                  {s.privacyState === "failed" ? (
+                    <span className="tb-dot warn" />
+                  ) : (
+                    s.privacyState === "on" && <span className="tb-dot" />
+                  )}
+                </button>
+              </FluidTooltipAnchor>
               {menu === "privacy" && (
                 <Dropdown onClose={closeMenu} className="audio-menu">
                   <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`}>
@@ -619,12 +688,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       {t("privacy.toggle")}
                       <span className="muted small block">{privacyHint(s)}</span>
                     </span>
-                    <input
-                      type="checkbox"
-                      className="switch"
+                    <Switch
                       checked={privacyActive(s)}
                       disabled={!privacyUsable(s)}
-                      onChange={(e) => s.setPrivacy(e.target.checked)}
+                      onCheckedChange={(checked) => s.setPrivacy(checked)}
                     />
                   </label>
                   {privacyUsable(s) && (
@@ -640,55 +707,74 @@ export function SessionView({ s }: { s: RemoteSession }) {
           {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
             // 鼠标：自动 / 桌面 / 游戏（见 input.ts），还有画面里有光标时显不显示本机光标。手机是点触屏的，没有这些
             <div className="menu-anchor">
-              <button
-                className={`tb-btn icon ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`}
-                title={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}
-                onClick={() => toggleMenu("mouse")}
-              >
-                <MouseIcon size={17} />
-              </button>
+              <FluidTooltipAnchor id="mouse" label={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}>
+                <button
+                  type="button"
+                  className={`tb-btn icon ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`}
+                  aria-label={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}
+                  onClick={() => toggleMenu("mouse")}
+                >
+                  <MouseIcon size={16} strokeWidth={1.5} aria-hidden />
+                </button>
+              </FluidTooltipAnchor>
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
           <div className="menu-anchor">
-            <button
-              className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
-              title={t("scale.title")}
-              onClick={() => toggleMenu("scale")}
-            >
-              <IconFit size={17} />
-            </button>
+            <FluidTooltipAnchor id="scale" label={t("scale.title")}>
+              <button
+                type="button"
+                className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
+                aria-label={t("scale.title")}
+                onClick={() => toggleMenu("scale")}
+              >
+                <Scan size={16} strokeWidth={1.5} aria-hidden />
+              </button>
+            </FluidTooltipAnchor>
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>
           {!s.canControl && (
             <>
-              <span className="watch-pill">{t("session.watchOnlyBadge")}</span>
-              <button className="chip-btn" onClick={() => s.requestControlUpgrade()}>
+              <Badge>{t("session.watchOnlyBadge")}</Badge>
+              <Button variant="secondary" size="sm" className="h-7 px-2.5 text-[12px]" onClick={() => s.requestControlUpgrade()}>
                 {t("session.requestUpgrade")}
-              </button>
+              </Button>
             </>
           )}
           {immersive && (
-            <button
-              className="chip-btn"
-              title={t(toolbarDock === "top" ? "toolbar.dockBottom" : "toolbar.dockTop")}
-              onClick={() => store.setToolbarDock(toolbarDock === "top" ? "bottom" : "top")}
-            >
-              {toolbarDock === "top" ? "↓" : "↑"}
-            </button>
+            <FluidTooltipAnchor id="dock" label={t(toolbarDock === "top" ? "toolbar.dockBottom" : "toolbar.dockTop")}>
+              <button
+                type="button"
+                className="chip-btn"
+                aria-label={t(toolbarDock === "top" ? "toolbar.dockBottom" : "toolbar.dockTop")}
+                onClick={() => store.setToolbarDock(toolbarDock === "top" ? "bottom" : "top")}
+              >
+                {toolbarDock === "top" ? "↓" : "↑"}
+              </button>
+            </FluidTooltipAnchor>
           )}
-          <button
-            className={`tb-btn icon ${immersive ? "on" : ""}`}
-            title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
-            onClick={fullscreen}
-          >
-            {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
-          </button>
+          <FluidTooltipAnchor id="fullscreen" label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}>
+            <button
+              type="button"
+              className={`tb-btn icon ${immersive ? "on" : ""}`}
+              aria-label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
+              onClick={fullscreen}
+            >
+              {immersive ? <Minimize2 size={16} strokeWidth={1.5} aria-hidden /> : <Maximize2 size={16} strokeWidth={1.5} aria-hidden />}
+            </button>
+          </FluidTooltipAnchor>
           <span className="tb-sep" />
-          <button className="tb-btn icon danger" title={t("session.disconnect")} onClick={() => closeTab(s.id)}>
-            <IconPower size={17} />
-          </button>
-        </div>
+          <FluidTooltipAnchor id="disconnect" label={t("session.disconnect")}>
+            <button
+              type="button"
+              className="tb-btn icon danger"
+              aria-label={t("session.disconnect")}
+              onClick={() => closeTab(s.id)}
+            >
+              <Power size={16} strokeWidth={1.5} aria-hidden />
+            </button>
+          </FluidTooltipAnchor>
+        </FluidTooltipGroup>
       </header>
 
       <div
@@ -718,7 +804,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <div className="stage-overlay">
             {s.state === "closed" ? (
               <div className="overlay-card">
-                <IconWarn size={28} />
+                <AlertTriangle size={26} strokeWidth={1.5} aria-hidden />
                 <div className="overlay-title">{s.retries > 0 ? t("session.reconnectFailed") : t("session.lost")}</div>
                 <div className="muted">{s.closedReason ? problemText(s.closedReason) : t("session.ended")}</div>
                 {needsPairing && (
@@ -738,23 +824,24 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 )}
                 <div className="overlay-actions">
                   {needsPairing ? (
-                    <button
-                      className="primary-btn small"
+                    <Button
+                      variant="primary"
+                      size="sm"
                       disabled={!isValidPairingInput(pairing)}
                       onClick={() => s.pairWith(pairing)}
                     >
-                      <IconRefresh size={16} />
-                      {t("session.pairAndReconnect")}
-                    </button>
+                      <RefreshCw size={14} strokeWidth={1.5} aria-hidden />
+                      <span>{t("session.pairAndReconnect")}</span>
+                    </Button>
                   ) : (
-                    <button className="primary-btn small" onClick={() => s.reconnect()}>
-                      <IconRefresh size={16} />
-                      {t("session.reconnect")}
-                    </button>
+                    <Button variant="primary" size="sm" onClick={() => s.reconnect()}>
+                      <RefreshCw size={14} strokeWidth={1.5} aria-hidden />
+                      <span>{t("session.reconnect")}</span>
+                    </Button>
                   )}
-                  <button className="ghost-btn" onClick={() => closeTab(s.id)}>
+                  <Button variant="ghost" size="sm" onClick={() => closeTab(s.id)}>
                     {t("session.close")}
-                  </button>
+                  </Button>
                 </div>
               </div>
             ) : s.state === "waiting" ? (
@@ -763,9 +850,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 <div className="overlay-title">{t("session.waiting")}</div>
                 <div className="muted small">{t("session.waitingHint")}</div>
                 <div className="overlay-actions">
-                  <button className="ghost-btn" onClick={() => closeTab(s.id)}>
+                  <Button variant="ghost" size="sm" onClick={() => closeTab(s.id)}>
                     {t("session.close")}
-                  </button>
+                  </Button>
                 </div>
               </div>
             ) : (
@@ -783,7 +870,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
         {s.notice && (
           <div className="notice" onClick={() => s.dismissNotice()}>
-            <IconWarn size={16} />
+            <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
             <span>{noticeText(s.notice)}</span>
           </div>
         )}
@@ -804,12 +891,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       .concat(s.remoteFiles.items.length > 3 ? "…" : ""),
                   })}
             </span>
-            <button className="primary-btn small" disabled={s.download !== null} onClick={() => void s.downloadRemoteFiles()}>
+            <Button variant="primary" size="sm" disabled={s.download !== null} onClick={() => void s.downloadRemoteFiles()}>
               {t("session.download")}
-            </button>
-            <button className="ghost-btn small" disabled={s.download !== null} onClick={() => s.dismissRemoteFiles()}>
-              ✕
-            </button>
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7" disabled={s.download !== null} onClick={() => s.dismissRemoteFiles()}>
+              <X size={13} strokeWidth={1.5} aria-hidden />
+            </Button>
           </div>
         )}
         {toast && <div className="toast">{toast}</div>}
@@ -851,12 +938,10 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
           {t("mouse.localCursor")}
           <span className="muted small block">{t(game ? "mouse.localCursor.game" : "mouse.localCursor.hint")}</span>
         </span>
-        <input
-          type="checkbox"
-          className="switch"
+        <Switch
           checked={localCursor}
           disabled={game}
-          onChange={(e) => store.setLocalCursor(e.target.checked)}
+          onCheckedChange={(checked) => store.setLocalCursor(checked)}
         />
       </label>
       <div className="dd-sep" />

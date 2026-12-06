@@ -95,7 +95,7 @@ function Console() {
     };
     window.addEventListener("keydown", onKey);
     const noMenu = (e: MouseEvent) => {
-      if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+      if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
     };
     window.addEventListener("contextmenu", noMenu);
     // 网页版：关闭或刷新标签页会断开所有会话，先让浏览器确认一下
@@ -142,8 +142,12 @@ function Console() {
       <main className="main">
         {view === "grid" && sessions.length > 0 ? (
           <GridView />
-        ) : active ? (
+        ) : active && (active.kind ?? "desktop") === "desktop" ? (
           <SessionView key={active.id} s={active} />
+        ) : active ? (
+          <div className="console-content flex items-center justify-center text-[var(--text-2)] text-sm">
+            {active.kind}
+          </div>
         ) : (
           <div className="console-shell">
             <Sidebar />

@@ -25,6 +25,8 @@ export type View = "new" | "grid" | string;
 export type NavSection = "assist" | "devices" | "paired" | "settings";
 export type SettingsTab = "general" | "security" | "network" | "about";
 export type ToolbarDock = "top" | "bottom";
+/** Phase 3 多类型标签预留（当前仅实现 desktop） */
+export type SessionTabKind = "desktop" | "terminal" | "files";
 
 /** 远控伙伴连接表单状态 */
 export interface Draft {
@@ -41,6 +43,7 @@ export interface Recent {
   code: string;
   name: string;
   settings: QualitySettings;
+  kind?: SessionTabKind;
 }
 
 /** 等用户确认的操作：关闭控制台会断开所有会话 */

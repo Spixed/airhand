@@ -1,4 +1,22 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  Laptop,
+  Monitor,
+  Play,
+  RefreshCw,
+  Smartphone,
+  Star,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   clearRecentDevices,
   openSession,
@@ -11,6 +29,7 @@ import {
   type ControllerInfo,
   type HostStateSnapshot,
   type RefreshPolicy,
+  type SessionMode,
   type SessionPermissions,
 } from "../lib/api";
 import { deviceTitle, fmtCode } from "../lib/devices";
@@ -26,17 +45,14 @@ import { errorText, problemText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { store, useStore } from "../lib/store";
 import { FixedCodeModal } from "./FixedCodeModal";
-import {
-  IconCheck,
-  IconClose,
-  IconCopy,
-  IconEye,
-  IconEyeOff,
-  IconRefresh,
-  IconStar,
-  IconWarn,
-} from "./Icons";
 import { Select } from "./Select";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { cn } from "./ui/cn";
+import { Input } from "./ui/Input";
+import { SegmentedControl } from "./ui/SegmentedControl";
+import { Switch } from "./ui/Switch";
 
 function hostSubtitle(host: HostStateSnapshot, t: ReturnType<typeof useT>): string {
   if (!host.allowRemoteAssist) return t("host.statusOff");
@@ -51,12 +67,24 @@ function hostSubtitle(host: HostStateSnapshot, t: ReturnType<typeof useT>): stri
   }
 }
 
+function PlatformIcon({ os }: { os: string }) {
+  const lower = os.toLowerCase();
+  if (lower.includes("android") || lower.includes("ios") || lower.includes("iphone") || lower.includes("ipad")) {
+    return <Smartphone size={15} strokeWidth={1.5} aria-hidden />;
+  }
+  if (lower.includes("mac")) {
+    return <Laptop size={15} strokeWidth={1.5} aria-hidden />;
+  }
+  return <Monitor size={15} strokeWidth={1.5} aria-hidden />;
+}
+
 export function ConnectView() {
   const hostState = useStore((s) => s.hostState);
   return (
-    <div className="console-container">
+    <div className="mx-auto flex w-full max-w-[960px] flex-col gap-4">
       {api.kind === "desktop" && <ThisDeviceCard host={hostState} />}
       <PartnerConnectCard />
+      <SavedDevicesGrid />
     </div>
   );
 }
@@ -69,17 +97,24 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
   const [fixedModal, setFixedModal] = useState(false);
   const [permTarget, setPermTarget] = useState<ControllerInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const idTimer = useRef<number | undefined>(undefined);
+  const shareTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(idTimer.current);
+      clearTimeout(shareTimer.current);
+    };
+  }, []);
 
   if (!host) {
     return (
-      <section className="uu-card">
-        <div className="uu-card-head">
-          <div className="uu-card-title">
-            <h2>{t("host.title")}</h2>
-            <span className="spinner tiny" />
-          </div>
+      <Card padding="md">
+        <div className="flex items-center gap-2.5">
+          <h2 className="text-[15px] font-semibold">{t("host.title")}</h2>
+          <span className="spinner tiny" />
         </div>
-      </section>
+      </Card>
     );
   }
 
@@ -103,7 +138,8 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
     if (!host.formattedControlCode) return;
     await navigator.clipboard?.writeText(host.formattedControlCode).catch(() => {});
     setCopiedId(true);
-    setTimeout(() => setCopiedId(false), 1800);
+    clearTimeout(idTimer.current);
+    idTimer.current = window.setTimeout(() => setCopiedId(false), 1500);
   };
 
   const copyShare = async () => {
@@ -111,7 +147,8 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
     const text = formatShareInvite(host.formattedControlCode, host.formattedTempPairingCode);
     await navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedShare(true);
-    setTimeout(() => setCopiedShare(false), 1800);
+    clearTimeout(shareTimer.current);
+    shareTimer.current = window.setTimeout(() => setCopiedShare(false), 1500);
   };
 
   const fixedStatusText = !host.fixedCode.configured
@@ -122,133 +159,181 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
         ? t("host.fixed.permanent")
         : t("host.fixed.days", { days: Math.max(0, host.fixedCode.remainingDays ?? 0) });
 
-  const fixedBadgeClass = !host.fixedCode.configured
-    ? ""
+  const fixedBadgeVariant = !host.fixedCode.configured
+    ? "neutral"
     : host.fixedCode.expired
-      ? "bad"
+      ? "danger"
       : host.fixedCode.permanent
-        ? "warn"
-        : "good";
+        ? "warning"
+        : "online";
 
   return (
-    <section className="uu-card">
-      <div className="uu-card-head">
-        <div className="uu-card-title">
-          <h2>{t("host.title")}</h2>
-          <span className="uu-status-sub">{hostSubtitle(host, t)}</span>
+    <Card padding="md" className="flex flex-col gap-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-baseline gap-2.5">
+          <h2 className="text-[15px] font-semibold text-[var(--text)]">{t("host.title")}</h2>
+          <span className="text-[12.5px] text-[var(--text-2)]">{hostSubtitle(host, t)}</span>
         </div>
-        <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", fontSize: 13 }}>
-          <span>{t("host.allowAssist")}</span>
-          <input
-            type="checkbox"
-            className="switch"
+
+        <div className="flex items-center gap-2.5">
+          <span className="text-[12.5px] text-[var(--text-2)]">{t("host.allowAssist")}</span>
+          <Switch
             checked={host.allowRemoteAssist}
-            onChange={(e) => void run(() => api.hostSetAllowRemoteAssist(e.target.checked))}
+            ariaLabel={t("host.allowAssist")}
+            onCheckedChange={(checked) => void run(() => api.hostSetAllowRemoteAssist(checked))}
           />
-        </label>
+        </div>
       </div>
 
       {host.pairingLocked && (
         <div className="uu-banner-warn" role="alert">
-          <IconWarn size={16} />
+          <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
           <span>{t("host.pairingLocked")}</span>
         </div>
       )}
 
       {err && (
         <div className="error-box left" role="alert">
-          <IconWarn size={15} />
+          <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
           <span>{err}</span>
         </div>
       )}
 
-      <div className="host-grid">
-        <div className="host-col">
-          <span className="host-col-label">{t("host.deviceId")}</span>
-          <div className="host-id-row">
-            <span className="host-big-id">{formattedId}</span>
-            {host.formattedControlCode && (
-              <button
-                className="icon-btn"
-                title={copiedId ? t("host.copied") : t("host.deviceId")}
-                onClick={() => void copyId()}
-              >
-                {copiedId ? <IconCheck size={15} /> : <IconCopy size={15} />}
-              </button>
-            )}
+      {/* 紧凑横向本机名片条 */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--divider)] pt-3.5">
+        <div className="flex flex-wrap items-center gap-5 min-w-0">
+          {/* 大号等宽设备 ID（点击即复制并原位 morph） */}
+          <div className="flex flex-col gap-1">
+            <span className="text-[11.5px] font-medium text-[var(--text-3)]">{t("host.deviceId")}</span>
+            <button
+              type="button"
+              disabled={!host.formattedControlCode}
+              onClick={() => void copyId()}
+              title={copiedId ? t("host.copied") : t("host.deviceId")}
+              className="group inline-flex items-center gap-2 rounded-[8px] py-0.5 text-left transition-colors"
+            >
+              <span className="font-mono text-[26px] font-bold tracking-[0.04em] leading-none text-[var(--text)] tabular-nums select-text">
+                {formattedId}
+              </span>
+              {host.formattedControlCode && (
+                <span
+                  className={cn(
+                    "inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-transparent transition-colors",
+                    copiedId
+                      ? "text-[var(--emerald)] bg-[var(--emerald-soft)] border-[var(--emerald-border)]"
+                      : "text-[var(--text-3)] group-hover:bg-[var(--surface-3)] group-hover:text-[var(--text)]",
+                  )}
+                >
+                  {copiedId ? (
+                    <Check size={14} strokeWidth={1.75} aria-hidden />
+                  ) : (
+                    <Copy size={14} strokeWidth={1.5} aria-hidden />
+                  )}
+                </span>
+              )}
+            </button>
           </div>
-        </div>
 
-        <div className="host-col">
-          <span className="host-col-label">{t("host.authAndCode")}</span>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <Select<AuthMode>
-              value={host.authMode}
-              align="left"
-              ariaLabel={t("host.authAndCode")}
-              options={[
-                { value: "temporaryOnly", label: t("host.auth.temporaryOnly") },
-                { value: "fixedOnly", label: t("host.auth.fixedOnly") },
-                { value: "both", label: t("host.auth.both") },
-              ]}
-              onChange={(v) => void run(() => api.hostSetAuthMode(v))}
-            />
-            {host.authMode !== "fixedOnly" && (
-              <Select<RefreshPolicy>
-                value={host.refreshPolicy}
+          <div className="hidden sm:block h-10 w-px bg-[var(--divider)]" aria-hidden />
+
+          {/* 验证方式、刷新周期与验证码 */}
+          <div className="flex flex-col gap-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select<AuthMode>
+                value={host.authMode}
                 align="left"
                 ariaLabel={t("host.authAndCode")}
                 options={[
-                  { value: "afterSession", label: t("host.refresh.afterSession") },
-                  { value: "hourly", label: t("host.refresh.hourly") },
-                  { value: "daily", label: t("host.refresh.daily") },
+                  { value: "temporaryOnly", label: t("host.auth.temporaryOnly") },
+                  { value: "fixedOnly", label: t("host.auth.fixedOnly") },
+                  { value: "both", label: t("host.auth.both") },
                 ]}
-                onChange={(v) => void run(() => api.hostSetRefreshPolicy(v))}
+                onChange={(v) => void run(() => api.hostSetAuthMode(v))}
               />
-            )}
+              {host.authMode !== "fixedOnly" && (
+                <Select<RefreshPolicy>
+                  value={host.refreshPolicy}
+                  align="left"
+                  ariaLabel={t("host.authAndCode")}
+                  options={[
+                    { value: "afterSession", label: t("host.refresh.afterSession") },
+                    { value: "hourly", label: t("host.refresh.hourly") },
+                    { value: "daily", label: t("host.refresh.daily") },
+                  ]}
+                  onChange={(v) => void run(() => api.hostSetRefreshPolicy(v))}
+                />
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {host.authMode !== "fixedOnly" && (
+                <div className="inline-flex items-center gap-1">
+                  <span className="font-mono text-[15px] font-semibold tracking-[0.04em] text-[var(--text)] tabular-nums select-text">
+                    {tempDisplay}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6"
+                    title={revealCode ? t("host.codeMask") : t("host.codeReveal")}
+                    disabled={!host.formattedTempPairingCode}
+                    onClick={() => setRevealCode((v) => !v)}
+                  >
+                    {revealCode ? (
+                      <EyeOff size={13} strokeWidth={1.5} aria-hidden />
+                    ) : (
+                      <Eye size={13} strokeWidth={1.5} aria-hidden />
+                    )}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6"
+                    title={t("host.codeRefresh")}
+                    disabled={!host.allowRemoteAssist}
+                    onClick={() => void run(() => api.hostRefreshPairingCode())}
+                  >
+                    <RefreshCw size={13} strokeWidth={1.5} aria-hidden />
+                  </Button>
+                </div>
+              )}
+
+              {host.authMode !== "temporaryOnly" && (
+                <div className="inline-flex items-center gap-2">
+                  <Badge variant={fixedBadgeVariant}>{fixedStatusText}</Badge>
+                  <button
+                    type="button"
+                    className="text-[12px] font-medium text-[var(--text-2)] hover:text-[var(--text)] hover:underline"
+                    onClick={() => setFixedModal(true)}
+                  >
+                    {t("host.fixed.manage")}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-
-          {host.authMode !== "fixedOnly" && (
-            <div className="host-pair-row">
-              <span className="host-pair-code">{tempDisplay}</span>
-              <button
-                className="icon-btn"
-                title={revealCode ? t("host.codeMask") : t("host.codeReveal")}
-                disabled={!host.formattedTempPairingCode}
-                onClick={() => setRevealCode((v) => !v)}
-              >
-                {revealCode ? <IconEyeOff size={15} /> : <IconEye size={15} />}
-              </button>
-              <button
-                className="icon-btn"
-                title={t("host.codeRefresh")}
-                disabled={!host.allowRemoteAssist}
-                onClick={() => void run(() => api.hostRefreshPairingCode())}
-              >
-                <IconRefresh size={15} />
-              </button>
-            </div>
-          )}
-
-          {host.authMode !== "temporaryOnly" && (
-            <div className="host-fixed-row">
-              <span className={`badge ${fixedBadgeClass}`}>{fixedStatusText}</span>
-              <button className="text-btn" onClick={() => setFixedModal(true)}>
-                {t("host.fixed.manage")}
-              </button>
-            </div>
-          )}
         </div>
 
-        <div className="host-col" style={{ alignItems: "flex-end" }}>
-          <button
-            className="primary-btn small"
+        {/* 右侧一键复制并分享（原位 morph 为翡翠绿 已复制 ✓） */}
+        <div className="flex shrink-0 items-center">
+          <Button
+            variant={copiedShare ? "secondary" : "primary"}
+            size="md"
             disabled={!host.allowRemoteAssist || !host.formattedControlCode}
             onClick={() => void copyShare()}
+            className={cn(
+              "min-w-[120px] transition-all duration-150",
+              copiedShare &&
+                "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald)] hover:bg-[var(--emerald-soft)]",
+            )}
           >
-            {copiedShare ? <IconCheck size={15} /> : <IconCopy size={15} />}
+            {copiedShare ? (
+              <Check size={14} strokeWidth={1.75} aria-hidden />
+            ) : (
+              <Copy size={14} strokeWidth={1.5} aria-hidden />
+            )}
             <span>{copiedShare ? t("host.copied") : t("host.copyShare")}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -259,56 +344,61 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
             <div key={c.sessionId} className="controller-row">
               <div className="controller-info">
                 <strong>{c.peer.name || "Controller"}</strong>
-                <span className="badge mono">{c.safety}</span>
-                <span className={`badge ${c.mode === "control" ? "good" : ""}`}>
+                <Badge className="font-mono tabular-nums">{c.safety}</Badge>
+                <Badge variant={c.mode === "control" ? "online" : "neutral"}>
                   {t(c.mode === "control" ? "host.mode.control" : "host.mode.watch")}
-                </span>
+                </Badge>
                 {c.pendingApproval && (
-                  <span className="badge warn">{t("host.approvalPending", { safety: c.safety })}</span>
+                  <Badge variant="warning">{t("host.approvalPending", { safety: c.safety })}</Badge>
                 )}
-                {c.upgradeRequested && <span className="badge warn">{t("host.upgradePending")}</span>}
+                {c.upgradeRequested && <Badge variant="warning">{t("host.upgradePending")}</Badge>}
               </div>
               <div className="controller-actions">
                 {(c.pendingApproval || c.upgradeRequested) && (
                   <>
-                    <button
-                      className="primary-btn small"
+                    <Button
+                      variant="primary"
+                      size="sm"
                       onClick={() => void run(() => api.hostSessionDecision(c.sessionId, "allowControl"))}
                     >
                       {t("host.action.allow")}
-                    </button>
-                    <button
-                      className="ghost-btn"
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => void run(() => api.hostSessionDecision(c.sessionId, "allowWatch"))}
                     >
                       {t("host.action.watch")}
-                    </button>
-                    <button
-                      className="ghost-btn"
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
                       onClick={() => void run(() => api.hostSessionDecision(c.sessionId, "reject"))}
                     >
                       {t("host.action.reject")}
-                    </button>
+                    </Button>
                   </>
                 )}
                 {!c.pendingApproval && c.mode === "control" && (
-                  <button
-                    className="ghost-btn"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={() => void run(() => api.hostSessionDowngradeWatch(c.sessionId))}
                   >
                     {t("host.action.downgrade")}
-                  </button>
+                  </Button>
                 )}
-                <button className="ghost-btn" onClick={() => setPermTarget(c)}>
+                <Button variant="secondary" size="sm" onClick={() => setPermTarget(c)}>
                   {t("host.action.permissions")}
-                </button>
-                <button
-                  className="ghost-btn"
-                  style={{ color: "var(--bad)" }}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-[var(--danger)] hover:text-[var(--danger)]"
                   onClick={() => void run(() => api.hostSessionDisconnect(c.sessionId))}
                 >
                   {t("host.action.disconnect")}
-                </button>
+                </Button>
               </div>
             </div>
           ))}
@@ -323,7 +413,7 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
           onSave={(perms) => run(() => api.hostSessionGrantPermissions(permTarget.sessionId, perms))}
         />
       )}
-    </section>
+    </Card>
   );
 }
 
@@ -343,56 +433,96 @@ function ControllerPermissionsModal({
   const keys: (keyof SessionPermissions)[] = OS === "win"
     ? ["watch", "control", "clipboard", "files", "terminal", "privacy", "adminUac"]
     : ["watch", "control", "clipboard", "files", "terminal", "privacy"];
+
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
-        <h3>{controller.peer.name} · {t("host.action.permissions")}</h3>
-        <div className="perm-grid" style={{ marginTop: 14 }}>
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.14, ease: "easeOut" }}
+      className="modal-backdrop"
+      data-tauri-drag-region="false"
+      onMouseDown={() => !busy && onClose()}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.97 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ duration: 0.14, ease: "easeOut" }}
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <h3>
+          {controller.peer.name} · {t("host.action.permissions")}
+        </h3>
+        <div className="perm-grid mt-3.5">
           {keys.map((k) => (
-            <label key={k} className="perm-item">
+            <div key={k} className="perm-item">
               <span>{t(`paired.perm.${k}` as MsgKey)}</span>
-              <input
-                type="checkbox"
-                className="switch"
+              <Switch
                 checked={perms[k]}
-                onChange={(e) => setPerms((p) => ({ ...p, [k]: e.target.checked }))}
+                disabled={busy}
+                onCheckedChange={(checked) => setPerms((p) => ({ ...p, [k]: checked }))}
               />
-            </label>
+            </div>
           ))}
         </div>
         {OS === "win" && perms.adminUac && (
-          <div className="uu-banner-warn" style={{ marginTop: 12 }}>
-            <IconWarn size={15} />
+          <div className="uu-banner-warn mt-3">
+            <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
             <span>{t("paired.uacWarning")}</span>
           </div>
         )}
         <div className="modal-actions">
-          <button className="ghost-btn" disabled={busy} onClick={onClose}>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>
             {t("confirm.cancel")}
-          </button>
-          <button
-            className="primary-btn small"
-            disabled={busy}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            loading={busy}
             onClick={() => {
               setBusy(true);
               void onSave(perms).finally(() => onClose());
             }}
           >
             {t("devices.saveMeta")}
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 
 function PartnerConnectCard() {
   const t = useT();
   const draft = useStore((s) => s.draft);
-  const devices = useStore((s) => s.devices);
   const server = useStore((s) => s.server);
   const [invite, setInvite] = useState<ParsedInvite | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [shakeCount, setShakeCount] = useState(0);
+  const [invalidFlash, setInvalidFlash] = useState(false);
+  const [connectSuccess, setConnectSuccess] = useState(false);
+  const flashTimer = useRef<number | undefined>(undefined);
+  const prevErrorRef = useRef<unknown>(null);
+
+  const triggerShake = useCallback(() => {
+    setShakeCount((c) => c + 1);
+    setInvalidFlash(true);
+    clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => setInvalidFlash(false), 650);
+  }, []);
+
+  useEffect(() => {
+    return () => clearTimeout(flashTimer.current);
+  }, []);
+
+  // 连接报错时触发轻量横向抖动与红框提示
+  useEffect(() => {
+    if (draft?.error && draft.error !== prevErrorRef.current) {
+      triggerShake();
+    }
+    prevErrorRef.current = draft?.error ?? null;
+  }, [draft?.error, triggerShake]);
 
   const checkClipboard = useCallback(async () => {
     try {
@@ -425,79 +555,120 @@ function PartnerConnectCard() {
     draft.error?.kind === "pairingUnavailable" ||
     draft.error?.kind === "hostKeyChanged";
 
-  const submit = (e?: React.FormEvent) => {
+  const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!validCode || draft.busy) return;
-    void openSession(codeDigits, undefined, {
+    if (draft.busy) return;
+    if (!validCode) {
+      triggerShake();
+      return;
+    }
+    await openSession(codeDigits, undefined, {
       pairing: draft.pairing.trim() || null,
       mode: draft.mode,
     });
+    if (!store.get().draft?.error) {
+      setConnectSuccess(true);
+      window.setTimeout(() => setConnectSuccess(false), 1200);
+    }
   };
 
   return (
-    <section className="uu-card">
-      <div className="uu-card-head">
-        <h2>{t("partner.title")}</h2>
-        <div className="segmented" role="group">
-          <button
-            type="button"
-            className={draft.mode === "control" ? "active" : ""}
-            onClick={() => store.patchDraft({ mode: "control" })}
-          >
-            {t("partner.modeControl")}
-          </button>
-          <button
-            type="button"
-            className={draft.mode === "watch" ? "active" : ""}
-            onClick={() => store.patchDraft({ mode: "watch" })}
-          >
-            {t("partner.modeWatch")}
-          </button>
-        </div>
+    <Card padding="md" className="flex flex-col gap-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-[15px] font-semibold text-[var(--text)]">{t("partner.title")}</h2>
+        <SegmentedControl<SessionMode>
+          size="sm"
+          ariaLabel={t("partner.title")}
+          value={draft.mode}
+          options={[
+            { value: "control", label: t("partner.modeControl") },
+            { value: "watch", label: t("partner.modeWatch") },
+          ]}
+          onChange={(mode) => store.patchDraft({ mode })}
+        />
       </div>
 
-      <form className="partner-form" onSubmit={submit}>
-        <label className="host-col">
-          <span className="host-col-label">{t("partner.idLabel")}</span>
-          <input
-            className="uu-input mono"
+      <motion.form
+        key={shakeCount}
+        initial={shakeCount > 0 ? { x: 0 } : false}
+        animate={shakeCount > 0 ? { x: [0, -5, 5, -4, 4, -2, 0] } : undefined}
+        transition={{ duration: 0.32, ease: "easeOut" }}
+        className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(180px,1fr)_minmax(200px,1fr)_auto] md:items-end"
+        onSubmit={(e) => void submit(e)}
+      >
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12px] font-medium text-[var(--text-2)]">{t("partner.idLabel")}</span>
+          <Input
+            mono
+            invalid={invalidFlash && !validCode}
             value={draft.code}
             placeholder={t("partner.idPlaceholder")}
             disabled={draft.busy}
             autoComplete="off"
-            onChange={(e) => store.patchDraft({ code: normalizeCodeDigits(e.target.value), error: null })}
+            onPaste={(e) => {
+              const txt = e.clipboardData?.getData("text");
+              if (!txt) return;
+              const parsed = parseInviteText(txt);
+              if (parsed) {
+                e.preventDefault();
+                store.patchDraft({
+                  code: parsed.code,
+                  ...(parsed.pairing ? { pairing: parsed.pairing } : {}),
+                  error: null,
+                });
+                setInvite(null);
+              }
+            }}
+            onChange={(e) => {
+              setInvalidFlash(false);
+              store.patchDraft({ code: normalizeCodeDigits(e.target.value), error: null });
+            }}
           />
         </label>
 
-        <label className="host-col">
-          <span className="host-col-label">{t("partner.codeLabel")}</span>
-          <input
-            className={`uu-input ${needsPairing ? "invalid" : ""}`}
+        <label className="flex flex-col gap-1.5">
+          <span className="text-[12px] font-medium text-[var(--text-2)]">{t("partner.codeLabel")}</span>
+          <Input
+            invalid={needsPairing || (invalidFlash && validCode)}
             value={draft.pairing}
             placeholder={t("partner.codePlaceholder")}
             maxLength={64}
             disabled={draft.busy}
             autoComplete="off"
-            onChange={(e) => store.patchDraft({ pairing: e.target.value, error: null })}
+            onChange={(e) => {
+              setInvalidFlash(false);
+              store.patchDraft({ pairing: e.target.value, error: null });
+            }}
           />
         </label>
 
-        <button className="primary-btn" type="submit" disabled={!validCode || draft.busy}>
-          {draft.busy && <span className="spinner" />}
+        <Button
+          type="submit"
+          variant={connectSuccess ? "secondary" : "primary"}
+          size="md"
+          disabled={draft.busy}
+          loading={draft.busy}
+          className={cn(
+            "min-w-[104px] h-9",
+            connectSuccess && "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald)]",
+          )}
+        >
+          {connectSuccess && <Check size={14} strokeWidth={1.75} aria-hidden />}
           <span>
             {draft.busy
               ? t(server.state === "connected" ? "connect.busy" : "connect.waitServer")
               : t("connect.go")}
           </span>
-        </button>
-      </form>
+        </Button>
+      </motion.form>
 
       {invite && (
         <div className="uu-banner-info">
-          <span>{t("partner.clipboardDetected", { code: fmtCode(invite.code) })}</span>
-          <button
-            type="button"
-            className="primary-btn small"
+          <span className="text-[12.5px]">{t("partner.clipboardDetected", { code: fmtCode(invite.code) })}</span>
+          <Button
+            variant="primary"
+            size="sm"
+            className="h-7 px-2.5 text-[12px]"
             onClick={() => {
               store.patchDraft({
                 code: invite.code,
@@ -508,79 +679,209 @@ function PartnerConnectCard() {
             }}
           >
             {t("partner.fill")}
-          </button>
+          </Button>
         </div>
       )}
 
       {draft.error && (
         <div className="error-box left" role="alert">
-          <IconWarn size={15} />
+          <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
           <span>{problemText(draft.error)}</span>
         </div>
       )}
+    </Card>
+  );
+}
 
-      {devices.length > 0 && (
-        <div className="recent-section">
-          <div className="recent-head">
-            <span className="host-col-label">{t("partner.recent")}</span>
-            <button type="button" className="text-btn" onClick={() => setConfirmClear(true)}>
-              {t("partner.clearRecent")}
-            </button>
-          </div>
-          <div className="recent-pills">
-            {devices.map((d) => (
-              <div key={d.code} className="recent-pill">
-                <button
-                  type="button"
-                  className={`pill-star ${d.starred ? "on" : ""}`}
-                  title={t(d.starred ? "partner.starRemove" : "partner.starAdd")}
-                  onClick={() => void starDevice(d.code, !d.starred)}
-                >
-                  <IconStar size={13} filled={Boolean(d.starred)} />
-                </button>
-                <button
-                  type="button"
-                  className="pill-main"
-                  onClick={() => void openSession(d.code, d.quality ?? undefined, { mode: draft.mode })}
-                >
-                  {deviceTitle(d)}
-                </button>
-                <button
-                  type="button"
-                  className="pill-remove"
-                  title={t("devices.forget")}
-                  onClick={() => void removeRecentDevice(d.code)}
-                >
-                  <IconClose size={12} />
-                </button>
+function SavedDevicesGrid() {
+  const t = useT();
+  const devices = useStore((s) => s.devices);
+  const sessions = useStore((s) => s.sessions);
+  const draft = useStore((s) => s.draft);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  // 按设备控制码去重，保留最近一条记录
+  const deduped = useMemo(() => {
+    const seen = new Set<string>();
+    return devices.filter((d) => {
+      if (seen.has(d.code)) return false;
+      seen.add(d.code);
+      return true;
+    });
+  }, [devices]);
+
+  if (deduped.length === 0) return null;
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <div className="flex items-center gap-2">
+          <h2 className="text-[13.5px] font-semibold text-[var(--text)]">{t("devices.title")}</h2>
+          <Badge className="px-2 py-0 text-[11px]">{deduped.length}</Badge>
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 px-2 text-[12px] text-[var(--text-3)] hover:text-[var(--danger)]"
+          onClick={() => setConfirmClear(true)}
+        >
+          <Trash2 size={13} strokeWidth={1.5} aria-hidden />
+          <span>{t("partner.clearRecent")}</span>
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {deduped.map((d) => {
+          const live = sessions.some((s) => s.code === d.code && s.state === "live");
+          return (
+            <Card
+              key={d.code}
+              padding="sm"
+              className="flex flex-col justify-between gap-3 transition-colors duration-150 hover:border-[var(--border-strong)]"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]">
+                    <PlatformIcon os={d.os} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 shrink-0 rounded-full",
+                          live ? "bg-[var(--emerald)]" : "bg-[var(--text-3)]",
+                        )}
+                        title={t(live ? "devices.statusOnline" : "devices.statusOffline")}
+                      />
+                      <span className="truncate text-[13.5px] font-semibold text-[var(--text)]">
+                        {deviceTitle(d)}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11.5px] text-[var(--text-3)] tabular-nums truncate">
+                      {fmtCode(d.code)}
+                      {d.os ? ` · ${d.os}` : ""}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={cn("h-7 w-7", d.starred && "text-amber-500 hover:text-amber-500")}
+                    title={t(d.starred ? "partner.starRemove" : "partner.starAdd")}
+                    onClick={() => void starDevice(d.code, !d.starred)}
+                  >
+                    <Star
+                      size={13.5}
+                      strokeWidth={1.5}
+                      fill={d.starred ? "currentColor" : "none"}
+                      aria-hidden
+                    />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 text-[var(--text-3)] hover:text-[var(--danger)]"
+                    title={t("devices.forget")}
+                    onClick={() => void removeRecentDevice(d.code)}
+                  >
+                    <X size={13.5} strokeWidth={1.5} aria-hidden />
+                  </Button>
+                </div>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {confirmClear && (
-        <div className="modal-backdrop" onMouseDown={() => setConfirmClear(false)}>
-          <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
-            <h3>{t("partner.clearRecent")}</h3>
-            <p>{t("partner.clearRecentConfirm")}</p>
-            <div className="modal-actions">
-              <button className="ghost-btn" onClick={() => setConfirmClear(false)}>
-                {t("confirm.cancel")}
-              </button>
-              <button
-                className="danger-btn"
-                onClick={() => {
-                  setConfirmClear(false);
-                  void clearRecentDevices();
-                }}
-              >
-                {t("partner.clearRecent")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              <div className="flex items-center gap-1.5 border-t border-[var(--divider)] pt-2.5">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="h-7 flex-1 px-2.5 text-[12px]"
+                  disabled={Boolean(draft?.busy)}
+                  onClick={() => void openSession(d.code, d.quality ?? undefined, { mode: "control" })}
+                >
+                  <Play size={12} strokeWidth={1.5} aria-hidden />
+                  <span>{t("devices.actionControl")}</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="h-7 px-2.5 text-[12px]"
+                  disabled={Boolean(draft?.busy)}
+                  onClick={() => void openSession(d.code, d.quality ?? undefined, { mode: "watch" })}
+                >
+                  <Eye size={12} strokeWidth={1.5} aria-hidden />
+                  <span>{t("devices.actionWatch")}</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  disabled
+                  className="h-7 w-7 text-[var(--text-3)]"
+                  title={`${t("devices.filesAction")} · ${t("devices.comingSoon")}`}
+                  aria-label={`${t("devices.filesAction")} (${t("devices.comingSoon")})`}
+                >
+                  <FolderOpen size={13} strokeWidth={1.5} aria-hidden />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  disabled
+                  className="h-7 w-7 text-[var(--text-3)]"
+                  title={`${t("devices.terminalAction")} · ${t("devices.comingSoon")}`}
+                  aria-label={`${t("devices.terminalAction")} (${t("devices.comingSoon")})`}
+                >
+                  <Terminal size={13} strokeWidth={1.5} aria-hidden />
+                </Button>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+
+      <AnimatePresence>
+        {confirmClear && (
+          <motion.div
+            key="clear-recent-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14, ease: "easeOut" }}
+            className="modal-backdrop"
+            data-tauri-drag-region="false"
+            onMouseDown={() => setConfirmClear(false)}
+          >
+            <motion.div
+              key="clear-recent-modal"
+              initial={{ opacity: 0, scale: 0.97 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.97 }}
+              transition={{ duration: 0.14, ease: "easeOut" }}
+              className="modal"
+              role="dialog"
+              aria-modal="true"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <h3>{t("partner.clearRecent")}</h3>
+              <p>{t("partner.clearRecentConfirm")}</p>
+              <div className="modal-actions">
+                <Button variant="ghost" size="sm" onClick={() => setConfirmClear(false)}>
+                  {t("confirm.cancel")}
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => {
+                    setConfirmClear(false);
+                    void clearRecentDevices();
+                  }}
+                >
+                  {t("partner.clearRecent")}
+                </Button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 }

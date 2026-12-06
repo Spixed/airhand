@@ -7,45 +7,42 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: rgba(255, 255, 255, 0.84);
+      --bg: rgba(250, 250, 249, 0.86);
       --bg-hover: rgba(255, 255, 255, 0.96);
-      --surface: rgba(249, 250, 251, 0.9);
-      --surface-hover: #eef2f6;
-      --border: rgba(229, 231, 235, 0.9);
-      --border-strong: #d1d5db;
-      --text: #111827;
-      --muted: #6b7280;
-      --accent: #2563eb;
-      --accent-soft: #eff6ff;
-      --accent-text: #1d4ed8;
-      --warn: #d97706;
-      --warn-soft: #fffbeb;
-      --warn-border: #fcd34d;
-      --danger: #dc2626;
-      --danger-soft: #fef2f2;
-      --danger-border: #fca5a5;
-      --ok: #16a34a;
+      --surface: #f5f5f4;
+      --surface-hover: #e7e5e4;
+      --border: rgba(231, 229, 228, 0.95);
+      --border-strong: #d6d3d1;
+      --divider: #e7e5e4;
+      --text: #18181b;
+      --muted: #71717a;
+      --cta-bg: #18181b;
+      --cta-fg: #ffffff;
+      --cta-hover: #27272a;
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --emerald-border: rgba(16, 185, 129, 0.35);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.12);
+      --warn-border: rgba(245, 158, 11, 0.35);
+      --danger: #ef4444;
+      --danger-soft: rgba(239, 68, 68, 0.12);
+      --danger-border: rgba(239, 68, 68, 0.35);
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: rgba(30, 34, 40, 0.78);
-        --bg-hover: rgba(30, 34, 40, 0.94);
-        --surface: rgba(38, 43, 51, 0.88);
-        --surface-hover: #303640;
-        --border: rgba(45, 51, 59, 0.9);
-        --border-strong: #3b434e;
-        --text: #f3f4f6;
-        --muted: #9ca3af;
-        --accent: #2563eb;
-        --accent-soft: rgba(37, 99, 235, 0.22);
-        --accent-text: #dbeafe;
-        --warn: #f59e0b;
-        --warn-soft: rgba(245, 158, 11, 0.14);
-        --warn-border: rgba(245, 158, 11, 0.45);
-        --danger: #dc2626;
-        --danger-soft: rgba(220, 38, 38, 0.18);
-        --danger-border: rgba(220, 38, 38, 0.55);
-        --ok: #16a34a;
+        --bg: rgba(24, 24, 27, 0.82);
+        --bg-hover: rgba(29, 29, 32, 0.94);
+        --surface: #26262a;
+        --surface-hover: #303036;
+        --border: rgba(63, 63, 70, 0.85);
+        --border-strong: #52525b;
+        --divider: #27272a;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --cta-bg: #fafafa;
+        --cta-fg: #111113;
+        --cta-hover: #e4e4e7;
       }
     }
     * { box-sizing: border-box; user-select: none; }
@@ -57,30 +54,162 @@
       color: var(--text);
       overflow: hidden;
     }
+
     .card {
       width: 344px;
       margin: 0;
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 16px;
       padding: 10px 12px;
-      box-shadow: none;
-      transition: background 0.14s ease;
+      transition:
+        width 0.5s cubic-bezier(.34,1.35,.45,1),
+        border-radius 0.5s cubic-bezier(.34,1.35,.45,1),
+        padding 0.5s cubic-bezier(.34,1.35,.45,1),
+        background 0.14s ease;
     }
     .card:hover {
       background: var(--bg-hover);
     }
     .card.collapsed {
-      width: max-content;
-      min-width: 196px;
-      padding: 6px 10px;
+      width: fit-content;
+      min-width: 210px;
+      max-width: 344px;
+      padding: 5px 7px 5px 11px;
       border-radius: 999px;
-      background: var(--bg);
-      box-shadow: none;
+      transition:
+        width 0.35s cubic-bezier(.32,.72,0,1),
+        border-radius 0.35s cubic-bezier(.32,.72,0,1),
+        padding 0.35s cubic-bezier(.32,.72,0,1),
+        background 0.14s ease;
     }
-    .card.collapsed:hover {
-      background: var(--bg-hover);
+
+    /* 收起态胶囊行 */
+    .capsule {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      max-height: 0;
+      opacity: 0;
+      overflow: hidden;
+      pointer-events: none;
+      transform: translateY(-8px);
+      cursor: grab;
+      transition:
+        opacity 0.15s ease-out,
+        transform 0.15s ease-out,
+        max-height 0.22s ease-out;
     }
+    .capsule:active { cursor: grabbing; }
+    .card.collapsed .capsule {
+      max-height: 36px;
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+      transition:
+        opacity 0.25s ease-out 0.08s,
+        transform 0.35s cubic-bezier(.32,.72,0,1) 0.05s,
+        max-height 0.35s cubic-bezier(.32,.72,0,1);
+    }
+    .capsule-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+    }
+    .capsule-text {
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--text);
+    }
+    .capsule-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    /* 胶囊图标按钮（hover 滑出短文本标签） */
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 26px;
+      padding: 0 6px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition:
+        background 0.14s ease,
+        color 0.14s ease,
+        border-color 0.14s ease;
+    }
+    .pill-btn:hover,
+    .pill-btn:focus-visible {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--text);
+      outline: none;
+    }
+    .pill-btn.emerald:hover,
+    .pill-btn.emerald:focus-visible {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: var(--emerald);
+    }
+    .pill-btn.danger:hover,
+    .pill-btn.danger:focus-visible {
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+    .pill-btn svg {
+      flex-shrink: 0;
+      display: block;
+    }
+    .pill-label {
+      display: inline-block;
+      max-width: 0;
+      opacity: 0;
+      overflow: hidden;
+      padding-left: 0;
+      transition:
+        max-width 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 0.16s ease,
+        padding-left 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .pill-btn:hover .pill-label,
+    .pill-btn:focus-visible .pill-label {
+      max-width: 72px;
+      opacity: 1;
+      padding-left: 4px;
+    }
+
+    /* 展开态网格容器 */
+    .drawer {
+      display: grid;
+      grid-template-rows: 1fr;
+      transition: grid-template-rows 0.5s cubic-bezier(.34,1.35,.45,1);
+    }
+    .card.collapsed .drawer {
+      grid-template-rows: 0fr;
+      transition: grid-template-rows 0.35s cubic-bezier(.32,.72,0,1);
+    }
+    .drawer-inner {
+      overflow: hidden;
+      min-height: 0;
+    }
+
     .header {
       display: flex;
       align-items: center;
@@ -89,12 +218,19 @@
       cursor: grab;
       padding-bottom: 8px;
       margin-bottom: 8px;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid var(--divider);
+      opacity: 1;
+      transform: translateY(0);
+      transition:
+        opacity 0.3s ease-out 0.1s,
+        transform 0.5s cubic-bezier(.34,1.35,.45,1) 0.1s;
     }
-    .card.collapsed .header,
-    .card.collapsed #sessions,
-    .card.collapsed #err {
-      display: none;
+    .card.collapsed .header {
+      opacity: 0;
+      transform: translateY(8px);
+      transition:
+        opacity 0.15s ease-out,
+        transform 0.25s ease-out;
     }
     .header:active { cursor: grabbing; }
     .header-right {
@@ -104,31 +240,30 @@
       flex-shrink: 0;
     }
     .icon-btn {
-      width: 22px;
-      height: 22px;
+      width: 24px;
+      height: 24px;
       padding: 0;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      border-radius: 6px;
-      font-size: 14px;
-      line-height: 1;
-      flex-shrink: 0;
-    }
-    .capsule {
-      display: none;
-      align-items: center;
-      gap: 8px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
       cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
     }
-    .card.collapsed .capsule {
-      display: flex;
-    }
-    .capsule-text {
-      font-size: 12px;
-      font-weight: 600;
-      white-space: nowrap;
+    .icon-btn:hover {
+      background: var(--surface);
+      border-color: var(--border);
       color: var(--text);
+    }
+    .chevron {
+      transition: transform 0.35s cubic-bezier(.32,.72,0,1);
+    }
+    .card:not(.collapsed) .chevron.flip {
+      transform: rotate(180deg);
     }
     .title {
       font-size: 12.5px;
@@ -139,17 +274,19 @@
       pointer-events: none;
     }
     .dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      background: var(--ok);
+      background: var(--emerald);
       flex-shrink: 0;
     }
-    .dot.watch { background: var(--accent); }
+    .dot.watch { background: var(--muted); }
     .dot.pending { background: var(--warn); }
+
     .safety {
       font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
       background: var(--surface);
       border: 1px solid var(--border);
       color: var(--text);
@@ -158,10 +295,23 @@
       letter-spacing: 0.4px;
       pointer-events: none;
     }
+
     .session {
-      border-top: 1px solid var(--border);
+      border-top: 1px solid var(--divider);
       padding-top: 8px;
       margin-top: 8px;
+      opacity: 1;
+      transform: translateY(0);
+      transition:
+        opacity 0.28s ease-out calc(var(--row-i, 0) * 40ms + 100ms),
+        transform 0.5s cubic-bezier(.34,1.35,.45,1) calc(var(--row-i, 0) * 40ms + 100ms);
+    }
+    .card.collapsed .session {
+      opacity: 0;
+      transform: translateY(8px);
+      transition:
+        opacity 0.14s ease-out,
+        transform 0.25s ease-out;
     }
     .session:first-of-type {
       border-top: none;
@@ -181,15 +331,17 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 225px;
+      max-width: 220px;
+      font-variant-numeric: tabular-nums;
     }
     .badge {
       font-size: 11px;
       font-weight: 500;
-      padding: 2px 7px;
+      padding: 2px 8px;
       border-radius: 999px;
-      background: var(--accent-soft);
-      color: var(--accent-text);
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      color: var(--emerald);
       flex-shrink: 0;
     }
     .badge.watch {
@@ -197,44 +349,54 @@
       border: 1px solid var(--border);
       color: var(--muted);
     }
+    .badge.pending {
+      background: var(--warn-soft);
+      border: 1px solid var(--warn-border);
+      color: var(--warn);
+    }
+
     .toggles {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(3, 1fr);
       gap: 6px;
       margin: 6px 0;
     }
     .toggles.no-uac {
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(2, 1fr);
     }
-    button {
+
+    button.act-btn {
       border: 1px solid var(--border-strong);
       background: var(--surface);
       color: var(--text);
       font-size: 11.5px;
       font-weight: 500;
       padding: 6px 8px;
-      border-radius: 7px;
+      border-radius: 8px;
       cursor: pointer;
       transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
-    button:hover { background: var(--surface-hover); }
-    button.on {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
+    button.act-btn:hover { background: var(--surface-hover); }
+    button.act-btn.cta {
+      background: var(--cta-bg);
+      border-color: transparent;
+      color: var(--cta-fg);
+      font-weight: 600;
     }
-    button.on:hover { opacity: 0.92; }
-    button.warn {
-      background: var(--warn-soft);
-      border-color: var(--warn-border);
-      color: var(--warn);
+    button.act-btn.cta:hover { background: var(--cta-hover); }
+    button.act-btn.on {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: var(--emerald);
+      font-weight: 600;
     }
-    button.danger {
+    button.act-btn.danger {
       background: var(--danger);
       border-color: var(--danger);
       color: #ffffff;
     }
-    button.danger:hover { opacity: 0.92; }
+    button.act-btn.danger:hover { filter: brightness(1.08); }
+
     .actions {
       display: flex;
       gap: 6px;
@@ -253,32 +415,46 @@
       margin-top: 6px;
       line-height: 1.35;
       overflow-wrap: anywhere;
-      min-height: 14px;
     }
-    .err:empty {
-      display: none;
+    .err:empty { display: none; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .card, .card.collapsed, .capsule, .drawer, .header, .session, .chevron, .pill-label {
+        transition: none !important;
+      }
     }
   </style>
 </head>
 <body>
   <div class="card" id="card">
-    <div class="header" id="dragHeader" data-tauri-drag-region>
-      <div class="title" data-tauri-drag-region>
-        <span class="dot" id="dot" data-tauri-drag-region></span>
-        <span data-tauri-drag-region>Airhand 安全浮窗</span>
-      </div>
-      <div class="header-right">
-        <span class="safety" id="headerSafety" data-tauri-drag-region>--- ---</span>
-        <button type="button" class="icon-btn" id="collapseBtn" title="收起" aria-label="收起">−</button>
-      </div>
-    </div>
     <div class="capsule" id="capsuleBar">
-      <span class="dot" id="capsuleDot"></span>
-      <span class="capsule-text" id="capsuleText">Airhand · 控制中</span>
-      <button type="button" class="icon-btn" id="expandBtn" title="展开" aria-label="展开">+</button>
+      <div class="capsule-left">
+        <span class="dot" id="capsuleDot"></span>
+        <span class="capsule-text" id="capsuleText">Airhand</span>
+      </div>
+      <div class="capsule-actions" id="capsuleActions"></div>
     </div>
-    <div id="sessions"></div>
-    <div class="err" id="err"></div>
+
+    <div class="drawer" id="drawer">
+      <div class="drawer-inner" id="drawerInner">
+        <div class="header" id="dragHeader" data-tauri-drag-region>
+          <div class="title" data-tauri-drag-region>
+            <span class="dot" id="dot" data-tauri-drag-region></span>
+            <span data-tauri-drag-region>Airhand</span>
+          </div>
+          <div class="header-right">
+            <span class="safety" id="headerSafety" data-tauri-drag-region>--- ---</span>
+            <button type="button" class="icon-btn" id="collapseBtn" title="收起" aria-label="收起">
+              <svg class="chevron flip" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div id="sessions"></div>
+        <div class="err" id="err"></div>
+      </div>
+    </div>
   </div>
   <script src="/host-popup.js"></script>
 </body>

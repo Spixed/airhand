@@ -1,7 +1,8 @@
+import { LayoutGrid, Monitor, Settings, ShieldCheck } from "lucide-react";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { store, useStore, type NavSection } from "../lib/store";
-import { IconDesktop, IconGrid, IconSettings, IconShield } from "./Icons";
+import { ServerIndicator } from "./AppMenu";
 
 export function Sidebar() {
   const t = useT();
@@ -12,28 +13,45 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar" aria-label="Primary navigation">
-      <div className="sb-group">
-        <button className={`sb-item ${nav === "assist" ? "active" : ""}`} onClick={() => pick("assist")}>
-          <IconDesktop size={16} />
-          <span>{t("nav.startAssist")}</span>
-        </button>
-        <button className={`sb-item ${nav === "devices" ? "active" : ""}`} onClick={() => pick("devices")}>
-          <IconGrid size={16} />
-          <span>{t("nav.myDevices")}</span>
-        </button>
-        {api.kind === "desktop" && (
-          <button className={`sb-item ${nav === "paired" ? "active" : ""}`} onClick={() => pick("paired")}>
-            <IconShield size={16} />
-            <span>{t("nav.pairedDevices")}</span>
+      <div className="sb-nav">
+        <div className="sb-group">
+          <button
+            type="button"
+            className={`sb-item ${nav === "assist" ? "active" : ""}`}
+            onClick={() => pick("assist")}
+          >
+            <Monitor size={16} strokeWidth={1.5} aria-hidden />
+            <span>{t("nav.startAssist")}</span>
           </button>
-        )}
+          <button
+            type="button"
+            className={`sb-item ${nav === "devices" ? "active" : ""}`}
+            onClick={() => pick("devices")}
+          >
+            <LayoutGrid size={16} strokeWidth={1.5} aria-hidden />
+            <span>{t("nav.allDevices")}</span>
+          </button>
+          {api.kind === "desktop" && (
+            <button
+              type="button"
+              className={`sb-item ${nav === "paired" ? "active" : ""}`}
+              onClick={() => pick("paired")}
+            >
+              <ShieldCheck size={16} strokeWidth={1.5} aria-hidden />
+              <span>{t("nav.pairedDevices")}</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="sb-spacer" />
-
       <div className="sb-footer">
-        <button className={`sb-item ${nav === "settings" ? "active" : ""}`} onClick={() => pick("settings")}>
-          <IconSettings size={16} />
+        <ServerIndicator placement="sidebar" />
+        <button
+          type="button"
+          className={`sb-item ${nav === "settings" ? "active" : ""}`}
+          onClick={() => pick("settings")}
+        >
+          <Settings size={16} strokeWidth={1.5} aria-hidden />
           <span>{t("nav.settings")}</span>
           {updateAvailable && <span className="sb-dot" aria-label={t("update.title")} />}
         </button>
