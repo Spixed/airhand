@@ -13,7 +13,7 @@ Airhand is a **fast, lightweight, self-hosted** remote desktop: video is hardwar
 One app acts as both the **host** and the **controller**. Run a tiny **relay server** on your own machine (one Docker / Podman command), enter the host's 6-digit **control code**, and connect.
 
 > [!NOTE]
-> **Current release: v0.5.0 (protocol v11).** Build or update the relay server, clients, and web console together on protocol v11; earlier v10 builds cannot be mixed. See [Changelog](CHANGELOG.md) and [Protocol versions](docs/development.md#protocol-versions).
+> **Current release: v0.5.1 (protocol v11).** Build or update the relay server, clients, and web console together on protocol v11; earlier v10 builds cannot be mixed. See [Changelog](CHANGELOG.md) and [Protocol versions](docs/development.md#protocol-versions).
 > Evolved from [sqlpxc/airhand](https://github.com/sqlpxc/airhand) under the MIT license, with expanded permission controls, cross-platform self-protection, high-refresh virtual displays, and mobile enhancements.
 
 ## Why it feels fast

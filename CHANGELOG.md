@@ -2,6 +2,17 @@
 
 All notable changes to `Spixed/airhand` (evolved from [sqlpxc/airhand](https://github.com/sqlpxc/airhand) under the MIT license) are documented here.
 
+## [Unreleased]
+
+### Desktop & Web UI Craft (Phase 1C-1 & 1C-2)
+
+- **Minimalist Black & White + Emerald design system**: Migrated the desktop/web frontend to Tailwind CSS v4, `@base-ui/react`, `motion`, `lucide-react`, and `morphicons` (real SVG stroke morphing), using solid 3-tier surfaces with restrained `#10b981` emerald accents and zero `backdrop-filter` blur.
+- **Workbench & 2-column Bento Settings**: Redesigned the home page into a compact Workbench (tabular Host Card, unified Spotlight quick-connect bar with share-text auto-parsing, deduplicated Frequent Devices grid) and 2-column Bento Settings with 3-state theme switching (`system` / `light` / `dark`).
+- **Floating 4-edge auto-docking toolbar & auto window fit**: Replaced the fixed session bar with a collapsible, drag-to-snap 4-edge floating capsule (`auto` defaults to `top` for landscape and `right` for portrait with dual-orientation memory), and added automatic desktop window aspect-ratio fitting on connect with restore on exit.
+- **Telemetry & FluidTooltip**: Added a moving-crop `FluidTooltip` and `TelemetryStack` (short-edge resolution display, RTT/stall-only anomaly pinning, horizontal in-place `stacked-metadata` expansion, vertical deck rotation, and click-to-pin draggable semi-transparent HUD).
+- **React HostPopup & persistence**: Ported the Windows host security popup to React (`HostPopup.tsx`) with a fixed transparent frame + hit-rect `WS_EX_TRANSPARENT` passthrough (zero resize flicker) and streamlined permissions (`Control ↔ Watch` primary toggle + Files/Clipboard/UAC drawer). Persisted desktop console preferences (`defaultQuality`, `defaultMouseMode`, `toolbarDock`, `theme`) into `config.toml` so they survive ephemeral WebView2 cleanup, and gated UAC/autostart toggles outside installed service mode.
+- **Debug workflow**: Added debug-only single-instance mutex (`Local\Airhand.SingleInstance.Dev`) to coexist with an installed service and compile-time-gated `AIRHAND_DEV_UI_TEST=1` for remote debug UI testing.
+
 ## [0.5.1] - 2026-12-05
 
 ### Security Hardening
