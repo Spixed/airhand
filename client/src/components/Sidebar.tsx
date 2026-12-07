@@ -47,16 +47,8 @@ export function Sidebar() {
   const updateAvailable = useStore((s) => Boolean(s.update?.enabled && s.update.state === "available"));
   const { reduced } = useReducedMotionSpring();
 
-  const navOrder: readonly NavSection[] =
-    api.kind === "desktop"
-      ? ["assist", "devices", "paired", "settings"]
-      : ["assist", "devices", "settings"];
-
   const prevNavRef = useRef<NavSection>(nav);
-  const prevIdx = navOrder.indexOf(prevNavRef.current);
-  const nextIdx = navOrder.indexOf(nav);
-  const steps = prevIdx >= 0 && nextIdx >= 0 ? Math.abs(nextIdx - prevIdx) : 1;
-  const transition = sidebarGlideTransition(steps, reduced);
+  const transition = sidebarGlideTransition(prevNavRef.current, nav, reduced);
 
   useEffect(() => {
     prevNavRef.current = nav;

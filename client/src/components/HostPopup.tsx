@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   Check as CheckData,
-  ChevronDown as ChevronDownData,
   ChevronUp as ChevronUpData,
   Eye as EyeData,
   Monitor as MonitorData,
@@ -12,7 +11,7 @@ import {
 } from "lucide";
 import { animate, motion, useMotionValue, type Transition } from "motion/react";
 import type { ControllerInfo, HostStateSnapshot, SessionDecision, SessionPermissions } from "../lib/api";
-import { SPRING_MORPH, SPRING_SNAPPY, useReducedMotionSpring } from "../lib/motion-physics";
+import { useReducedMotionSpring } from "../lib/motion-physics";
 import "../lib/theme";
 import { Button } from "./ui/Button";
 import { MorphIcon, type MorphIconProps } from "./ui/MorphIcon";
@@ -27,20 +26,16 @@ declare global {
 const OUTER_WIDTH = 376;
 const BASE_OUTER_HEIGHT = 440;
 const EXPANDED_CARD_WIDTH = 344;
-const CAPSULE_MIN_WIDTH = 210;
-const CAPSULE_MAX_WIDTH = 360;
-const CAPSULE_ROW_HEIGHT = 28;
 const PILL_LEAVE_GRACE_MS = 80;
 const DRAG_THRESHOLD_PX = 4;
 
 const IS_WINDOWS =
   typeof navigator !== "undefined" && /Win/.test(navigator.platform || navigator.userAgent || "");
 
-const COLLAPSE_SPRING: Transition = {
+const HOST_POPUP_CARD_SPRING: Transition = {
   type: "spring",
-  stiffness: 420,
-  damping: 30,
-  mass: 0.85,
+  visualDuration: 0.24,
+  bounce: 0.22,
 };
 
 type PillTone = "neutral" | "emerald" | "danger";
@@ -121,15 +116,15 @@ export function HostPopup() {
   const [openPillId, setOpenPillId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState("");
   const [drawerHeight, setDrawerHeight] = useState(140);
-  const [baseCapsuleWidth, setBaseCapsuleWidth] = useState(230);
   const [labelWidths, setLabelWidths] = useState<Record<string, number>>({});
 
-  const { reduced, morph, snappy } = useReducedMotionSpring();
+  const { reduced, snappy } = useReducedMotionSpring();
   const cardScaleMv = useMotionValue(1);
+  const cardSinkX = useMotionValue(0);
+  const cardSinkY = useMotionValue(0);
 
   const cardRef = useRef<HTMLDivElement>(null);
   const drawerInnerRef = useRef<HTMLDivElement>(null);
-  const baseCapsuleMeasureRef = useRef<HTMLDivElement>(null);
   const labelMeasureRefs = useRef(new Map<string, HTMLSpanElement>());
   const capsuleActionsRef = useRef<HTMLDivElement>(null);
   const capsuleBtnRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -296,13 +291,6 @@ export function HostPopup() {
             }
           },
         },
-        {
-          id: "expand",
-          label: "展开",
-          icon: ChevronUpData,
-          tone: "neutral",
-          onClick: () => setCollapsed(false),
-        },
       ];
     }
 
@@ -329,31 +317,19 @@ export function HostPopup() {
         tone: "danger",
         onClick: () => void runCommand("host_session_disconnect", { sessionId: sid }),
       },
-      {
-        id: "expand",
-        label: "展开",
-        icon: ChevronUpData,
-        tone: "neutral",
-        onClick: () => setCollapsed(false),
-      },
     ];
   }, [decideWithPreset, first, runCommand]);
 
-  // 测量收起态胶囊基础宽度与每个按钮标签的自然宽度（不强制等宽）
-  const capsuleMeasureKey = `${capsuleSummary}|${capsuleActions.map((a) => `${a.id}:${a.label}`).join("|")}`;
+  // 测量各胶囊按钮标签自然宽度（包含常驻展开/收起按钮），避免把所有按钮拉成同宽
+  const capsuleMeasureKey = capsuleActions.map((a) => `${a.id}:${a.label}`).join("|");
   useLayoutEffect(() => {
-    if (baseCapsuleMeasureRef.current) {
-      const measured = Math.ceil(baseCapsuleMeasureRef.current.getBoundingClientRect().width);
-      if (measured > 0) {
-        const clamped = Math.min(CAPSULE_MAX_WIDTH, Math.max(CAPSULE_MIN_WIDTH, measured));
-        setBaseCapsuleWidth((prev) => (prev === clamped ? prev : clamped));
-      }
-    }
     const nextWidths: Record<string, number> = {};
     for (const act of capsuleActions) {
       const el = labelMeasureRefs.current.get(act.id);
       if (el) nextWidths[act.id] = Math.ceil(el.getBoundingClientRect().width);
     }
+    const expandEl = labelMeasureRefs.current.get("expand");
+    if (expandEl) nextWidths.expand = Math.ceil(expandEl.getBoundingClientRect().width);
     setLabelWidths((prev) => {
       const keys = Object.keys(nextWidths);
       if (keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === nextWidths[k])) {
@@ -398,7 +374,7 @@ export function HostPopup() {
     return () => ro.disconnect();
   }, [reportHitRect]);
 
-  // 展开/收起时触发 glisse/menu 风格的右下角锚定 scale 微弹（0.92 -> 1）
+  // 展开触发右下角微弹（0.92 -> 1）；收起不做多余形变，改为向右下角轻沉 3px 后按 SPRING_MORPH 弹性回位
   useEffect(() => {
     const wasCollapsed = prevCollapsedRef.current;
     prevCollapsedRef.current = collapsed;
@@ -411,18 +387,45 @@ export function HostPopup() {
 
     if (reduced) {
       cardScaleMv.jump(1);
+      cardSinkX.jump(0);
+      cardSinkY.jump(0);
       return;
     }
 
     if (wasCollapsed && !collapsed) {
+      cardSinkX.jump(0);
+      cardSinkY.jump(0);
       cardScaleMv.jump(0.92);
-      const controls = animate(cardScaleMv, 1, SPRING_MORPH);
+      const controls = animate(cardScaleMv, 1, HOST_POPUP_CARD_SPRING);
       return () => controls.stop();
     }
-    cardScaleMv.jump(1.02);
-    const controls = animate(cardScaleMv, 1, SPRING_SNAPPY);
-    return () => controls.stop();
-  }, [cardScaleMv, collapsed, reduced]);
+
+    cardScaleMv.jump(1);
+    let stopped = false;
+    let retX: ReturnType<typeof animate> | null = null;
+    let retY: ReturnType<typeof animate> | null = null;
+    const sinkXCtrl = animate(cardSinkX, 3, {
+      duration: 0.08,
+      ease: "easeOut",
+      onComplete: () => {
+        if (!stopped) retX = animate(cardSinkX, 0, HOST_POPUP_CARD_SPRING);
+      },
+    });
+    const sinkYCtrl = animate(cardSinkY, 3, {
+      duration: 0.08,
+      ease: "easeOut",
+      onComplete: () => {
+        if (!stopped) retY = animate(cardSinkY, 0, HOST_POPUP_CARD_SPRING);
+      },
+    });
+    return () => {
+      stopped = true;
+      sinkXCtrl.stop();
+      sinkYCtrl.stop();
+      retX?.stop();
+      retY?.stop();
+    };
+  }, [cardScaleMv, cardSinkX, cardSinkY, collapsed, reduced]);
 
   const openPill = useCallback((id: string) => {
     window.clearTimeout(leaveTimerRef.current);
@@ -498,12 +501,12 @@ export function HostPopup() {
   const handleCapsuleActionsPointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.target !== capsuleActionsRef.current) return;
-      for (const act of capsuleActions) {
-        const btn = capsuleBtnRefs.current.get(act.id);
+      for (const id of [...capsuleActions.map((a) => a.id), "expand"]) {
+        const btn = capsuleBtnRefs.current.get(id);
         if (!btn) continue;
         const r = btn.getBoundingClientRect();
         if (e.clientX >= r.left - 2 && e.clientX <= r.right + 2) {
-          openPill(act.id);
+          openPill(id);
           return;
         }
       }
@@ -517,39 +520,18 @@ export function HostPopup() {
     void invoke("plugin:window|start_dragging").catch(() => {});
   }, []);
 
-  const activeExtraLabelW = openPillId ? (labelWidths[openPillId] ?? 0) : 0;
-  const collapsedWidth = Math.min(CAPSULE_MAX_WIDTH, Math.max(CAPSULE_MIN_WIDTH, baseCapsuleWidth + activeExtraLabelW));
-
-  const cardTransition: Transition = reduced
-    ? { duration: 0 }
-    : collapsed
-      ? COLLAPSE_SPRING
-      : morph;
-
+  const cardTransition: Transition = reduced ? { duration: 0 } : HOST_POPUP_CARD_SPRING;
   const pillHoverTransition: Transition = reduced ? { duration: 0 } : snappy;
-  const containerTransition: Transition =
-    collapsed && prevCollapsedRef.current === collapsed ? pillHoverTransition : cardTransition;
+  const arrowRotateTransition: Transition = reduced
+    ? { duration: 0 }
+    : { ...snappy, delay: collapsed ? 0.2 : 0.28 };
+  const expandLabelOpen = collapsed && openPillId === "expand";
+  const expandLabelW = labelWidths.expand ?? 0;
 
   return (
     <div className="h-screen w-screen bg-transparent">
-      {/* 离屏测量收起胶囊自然宽度与各按钮标签自然宽度（避免把所有按钮拉成同宽） */}
+      {/* 离屏测量各胶囊按钮标签自然宽度（避免把所有按钮拉成同宽） */}
       <div className="pointer-events-none fixed -top-[9999px] left-0 opacity-0" aria-hidden>
-        <div
-          ref={baseCapsuleMeasureRef}
-          className="inline-flex items-center justify-between gap-2 border py-[5px] pr-[7px] pl-[11px]"
-        >
-          <div className="flex min-w-0 items-center gap-[7px]">
-            <span className="h-[7px] w-[7px] shrink-0 rounded-full" />
-            <span className="max-w-[165px] truncate text-[12px] font-semibold">{capsuleSummary}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-[2px]">
-            {capsuleActions.map((act) => (
-              <span key={act.id} className="inline-flex h-7 items-center justify-center px-1.5">
-                <span className="h-[14px] w-[14px]" />
-              </span>
-            ))}
-          </div>
-        </div>
         {capsuleActions.map((act) => (
           <span
             key={act.id}
@@ -562,6 +544,15 @@ export function HostPopup() {
             {act.label}
           </span>
         ))}
+        <span
+          ref={(el) => {
+            if (el) labelMeasureRefs.current.set("expand", el);
+            else labelMeasureRefs.current.delete("expand");
+          }}
+          className="inline-block pl-1 text-[11px] font-medium whitespace-nowrap"
+        >
+          展开
+        </span>
       </div>
 
       <motion.div
@@ -569,97 +560,177 @@ export function HostPopup() {
         id="card"
         initial={false}
         animate={{
-          width: collapsed ? collapsedWidth : EXPANDED_CARD_WIDTH,
+          width: collapsed ? "auto" : EXPANDED_CARD_WIDTH,
           borderRadius: collapsed ? 22 : 16,
           paddingTop: collapsed ? 5 : 10,
           paddingBottom: collapsed ? 5 : 10,
           paddingLeft: collapsed ? 11 : 12,
           paddingRight: collapsed ? 7 : 12,
         }}
-        transition={containerTransition}
+        transition={cardTransition}
         onUpdate={reportHitRect}
         onAnimationComplete={reportHitRect}
+        onPointerDown={collapsed ? handleCapsulePointerDown : undefined}
+        onClickCapture={collapsed ? handleCapsuleClickCapture : undefined}
         style={{
           transformOrigin: "bottom right",
           scale: cardScaleMv,
+          x: cardSinkX,
+          y: cardSinkY,
         }}
         className={cn(
           "fixed right-2 bottom-2 border border-[var(--border-strong)] bg-[var(--surface-1)] text-[var(--text)] shadow-[var(--shadow)] select-none",
           "transition-colors duration-150 hover:bg-[var(--surface-2)]",
+          collapsed && "min-w-[210px] max-w-[360px]",
         )}
       >
-        {/* 收起态紧凑胶囊（全区拖动 + 共享 80ms hover 宽限期三图标按钮） */}
-        <motion.div
-          initial={false}
-          animate={{
-            height: collapsed ? CAPSULE_ROW_HEIGHT : 0,
-            opacity: collapsed ? 1 : 0,
-            y: collapsed ? 0 : -4,
-          }}
-          transition={cardTransition}
-          style={{ pointerEvents: collapsed ? "auto" : "none" }}
-          onPointerDown={handleCapsulePointerDown}
-          onClickCapture={handleCapsuleClickCapture}
-          className="flex items-center justify-between gap-2 overflow-hidden cursor-grab active:cursor-grabbing"
+        {/* 统一顶栏：收起态为胶囊行（三按钮同一水平中轴对齐），展开态为头部栏；箭头按钮常驻不卸载重建 */}
+        <div
+          data-tauri-drag-region={!collapsed || undefined}
+          onPointerDown={collapsed ? undefined : handleHeaderPointerDown}
+          className={cn(
+            "flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing",
+            collapsed ? "h-7" : "mb-2 border-b border-[var(--divider)] pb-2",
+          )}
         >
-          <div className="flex min-w-0 flex-1 items-center gap-[7px]">
-            <span className={cn("h-[7px] w-[7px] shrink-0 rounded-full", dotToneClass(hasPending, anyControl))} />
-            <span className="max-w-[165px] truncate text-[12px] font-semibold text-[var(--text)]">
-              {capsuleSummary}
+          <div
+            data-tauri-drag-region={!collapsed || undefined}
+            className="pointer-events-none flex min-w-0 flex-1 items-center gap-[7px]"
+          >
+            <span
+              data-tauri-drag-region={!collapsed || undefined}
+              className={cn("h-[7px] w-[7px] shrink-0 rounded-full", dotToneClass(hasPending, anyControl))}
+            />
+            <span
+              data-tauri-drag-region={!collapsed || undefined}
+              className={cn(
+                "truncate font-semibold text-[var(--text)]",
+                collapsed ? "max-w-[165px] text-[12px]" : "text-[12.5px]",
+              )}
+            >
+              {collapsed ? capsuleSummary : "Airhand"}
             </span>
           </div>
 
           <div
             ref={capsuleActionsRef}
-            onPointerMove={handleCapsuleActionsPointerMove}
-            className="flex shrink-0 items-center gap-[2px]"
+            onPointerMove={collapsed ? handleCapsuleActionsPointerMove : undefined}
+            className={cn("flex shrink-0 items-center", collapsed ? "gap-[2px]" : "gap-1.5")}
           >
-            {capsuleActions.map((act) => {
-              const isOpen = openPillId === act.id;
-              const labelW = labelWidths[act.id] ?? 0;
-              return (
-                <Button
-                  key={act.id}
-                  ref={(el) => {
-                    if (el) capsuleBtnRefs.current.set(act.id, el);
-                    else capsuleBtnRefs.current.delete(act.id);
-                  }}
-                  variant="ghost"
-                  size="sm"
-                  aria-label={act.label}
-                  title={act.label}
-                  onPointerEnter={() => openPill(act.id)}
-                  onPointerLeave={() => scheduleClosePill(act.id)}
-                  onFocus={() => openPill(act.id)}
-                  onBlur={() => scheduleClosePill(act.id)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    act.onClick();
-                  }}
-                  className={cn(
-                    "h-7 gap-0 rounded-full border px-1.5 text-[11px] font-medium",
-                    pillToneClasses(act.tone, isOpen),
-                  )}
-                >
-                  <MorphIcon icon={act.icon} size={14} strokeWidth={1.6} className="shrink-0" />
-                  <motion.span
-                    initial={false}
-                    animate={{
-                      width: isOpen ? labelW : 0,
-                      opacity: isOpen ? 1 : 0,
+            {collapsed ? (
+              capsuleActions.map((act) => {
+                const isOpen = openPillId === act.id;
+                const labelW = labelWidths[act.id] ?? 0;
+                return (
+                  <Button
+                    key={act.id}
+                    ref={(el) => {
+                      if (el) capsuleBtnRefs.current.set(act.id, el);
+                      else capsuleBtnRefs.current.delete(act.id);
                     }}
-                    transition={pillHoverTransition}
-                    className="inline-block overflow-hidden whitespace-nowrap text-left"
+                    variant="ghost"
+                    size="sm"
+                    aria-label={act.label}
+                    title={act.label}
+                    onPointerEnter={() => openPill(act.id)}
+                    onPointerLeave={() => scheduleClosePill(act.id)}
+                    onFocus={() => openPill(act.id)}
+                    onBlur={() => scheduleClosePill(act.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      act.onClick();
+                    }}
+                    className={cn(
+                      "h-7 gap-0 rounded-full border px-1.5 text-[11px] font-medium",
+                      pillToneClasses(act.tone, isOpen),
+                    )}
                   >
-                    <span className="inline-block pl-1">{act.label}</span>
-                  </motion.span>
-                </Button>
-              );
-            })}
-          </div>
-        </motion.div>
+                    <MorphIcon icon={act.icon} size={14} strokeWidth={1.6} className="shrink-0" />
+                    <motion.span
+                      initial={false}
+                      animate={{
+                        width: isOpen ? labelW : 0,
+                        opacity: isOpen ? 1 : 0,
+                      }}
+                      transition={pillHoverTransition}
+                      className="inline-block overflow-hidden whitespace-nowrap text-left"
+                    >
+                      <span className="inline-block pl-1">{act.label}</span>
+                    </motion.span>
+                  </Button>
+                );
+              })
+            ) : (
+              <span
+                data-tauri-drag-region
+                className="pointer-events-none rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] px-[7px] py-[2px] font-mono text-[11px] tracking-[0.4px] text-[var(--text)] tabular-nums"
+              >
+                {first?.safety || "---"}
+              </span>
+            )}
 
-        {/* 展开态抽屉（glisse/menu 裁剪显现） */}
+            {/* 常驻展开/收起箭头：与前两颗按钮同一 flex 行居中对齐，停稳前滞后旋转 0° ↔ 180° */}
+            <Button
+              ref={(el) => {
+                if (el) capsuleBtnRefs.current.set("expand", el);
+                else capsuleBtnRefs.current.delete("expand");
+              }}
+              variant="ghost"
+              size="sm"
+              title={collapsed ? "展开" : "收起"}
+              aria-label={collapsed ? "展开" : "收起"}
+              onPointerEnter={() => {
+                if (collapsed) openPill("expand");
+              }}
+              onPointerLeave={() => {
+                if (collapsed) scheduleClosePill("expand");
+              }}
+              onFocus={() => {
+                if (collapsed) openPill("expand");
+              }}
+              onBlur={() => {
+                if (collapsed) scheduleClosePill("expand");
+              }}
+              onPointerDown={(e) => {
+                if (!collapsed) e.stopPropagation();
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCollapsed((v) => !v);
+              }}
+              className={cn(
+                "gap-0 border text-[11px] font-medium",
+                collapsed
+                  ? cn("h-7 rounded-full px-1.5", pillToneClasses("neutral", expandLabelOpen))
+                  : "h-6 w-6 rounded-[7px] border-transparent p-0 text-[var(--text-3)] hover:border-[var(--border)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]",
+              )}
+            >
+              <motion.span
+                initial={false}
+                animate={{ rotate: collapsed ? 0 : 180 }}
+                transition={arrowRotateTransition}
+                className="inline-flex shrink-0 items-center justify-center"
+              >
+                <MorphIcon icon={ChevronUpData} size={14} strokeWidth={1.6} />
+              </motion.span>
+              {collapsed && (
+                <motion.span
+                  initial={false}
+                  animate={{
+                    width: expandLabelOpen ? expandLabelW : 0,
+                    opacity: expandLabelOpen ? 1 : 0,
+                  }}
+                  transition={pillHoverTransition}
+                  className="inline-block overflow-hidden whitespace-nowrap text-left"
+                >
+                  <span className="inline-block pl-1">展开</span>
+                </motion.span>
+              )}
+            </Button>
+          </div>
+        </div>
+
+        {/* 展开态内容抽屉：收起瞬间置 width: 0 避免支撑外框宽度导致左标题二次跳动 */}
         <motion.div
           initial={false}
           animate={{
@@ -667,45 +738,13 @@ export function HostPopup() {
             opacity: collapsed ? 0 : 1,
           }}
           transition={cardTransition}
-          style={{ pointerEvents: collapsed ? "none" : "auto" }}
+          style={{
+            pointerEvents: collapsed ? "none" : "auto",
+            width: collapsed ? 0 : "100%",
+          }}
           className="overflow-hidden"
         >
           <div ref={drawerInnerRef} className="min-h-0">
-            <div
-              data-tauri-drag-region
-              onPointerDown={handleHeaderPointerDown}
-              className="mb-2 flex cursor-grab items-center justify-between gap-2 border-b border-[var(--divider)] pb-2 active:cursor-grabbing"
-            >
-              <div data-tauri-drag-region className="pointer-events-none flex items-center gap-[7px] text-[12.5px] font-semibold">
-                <span
-                  data-tauri-drag-region
-                  className={cn("h-[7px] w-[7px] shrink-0 rounded-full", dotToneClass(hasPending, anyControl))}
-                />
-                <span data-tauri-drag-region>Airhand</span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <span
-                  data-tauri-drag-region
-                  className="pointer-events-none rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] px-[7px] py-[2px] font-mono text-[11px] tracking-[0.4px] text-[var(--text)] tabular-nums"
-                >
-                  {first?.safety || "---"}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  title="收起"
-                  aria-label="收起"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCollapsed(true);
-                  }}
-                  className="h-6 w-6 rounded-[7px] text-[var(--text-3)] hover:border-[var(--border)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-                >
-                  <MorphIcon icon={ChevronDownData} size={14} strokeWidth={1.6} />
-                </Button>
-              </div>
-            </div>
 
             <div className="flex flex-col">
               {list.map((c, idx) => {

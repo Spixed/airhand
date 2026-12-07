@@ -50,7 +50,7 @@ import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore } from "../lib/store";
-import { SPRING_TOOLBAR, useReducedMotionSpring } from "../lib/motion-physics";
+import { SPRING_TELEMETRY, SPRING_TOOLBAR, useReducedMotionSpring } from "../lib/motion-physics";
 import { inwardPlacement, isVerticalDock, nearestToolbarDock, resolveToolbarDock } from "../lib/toolbar-dock";
 import { Popover, PopoverDockProvider } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
@@ -66,6 +66,11 @@ const COMPACT_CODEC_LABEL: Record<Codec, string> = {
   h265: "HEVC",
   av1: "AV1",
 };
+
+function fmtCompactKbps(kbps: number): string {
+  if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)}M`;
+  return `${Math.round(kbps)}k`;
+}
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -326,7 +331,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
     s.focus();
   }, [s]);
   const toggleMenu = (m: Menu) => {
-    setTelemetryPinned(false);
     setMenu((cur) => (cur === m ? null : m));
   };
 
@@ -471,7 +475,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       {
         id: "rtt",
         label: "RTT",
-        value: rtt != null ? `${rtt} ms` : "— ms",
+        value: rtt != null ? `${rtt}ms` : "—",
         compactValue: rtt != null ? `${rtt}ms` : "—",
         severity: rtt != null && rtt > 200 ? "danger" : rtt != null && rtt > 100 ? "warning" : "normal",
         title: t("stats.rtt"),
@@ -489,9 +493,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
       {
         id: "bitrate",
         label: st.direct ? t("session.direct") : t("session.relayed"),
-        value: fmtKbps(st.kbps),
+        value: fmtCompactKbps(st.kbps),
         severity: "normal",
-        title: t("session.pathTitle"),
+        title: `${t("stats.bitrate")} (${fmtKbps(st.kbps)})`,
         icon: <ArrowUpDown size={11} strokeWidth={1.7} aria-hidden />,
       },
       {
@@ -529,7 +533,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       list.push({
         id: "sync",
         label: "SYNC",
-        value: `+${Math.round(s.syncStats.videoDelayMs)} ms`,
+        value: `+${Math.round(s.syncStats.videoDelayMs)}ms`,
         severity: "normal",
         title: t("session.syncTitle"),
         icon: <Clock size={11} strokeWidth={1.7} aria-hidden />,
@@ -834,39 +838,47 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 )}
 
                 {/* 像浏览器的地址栏：连的是哪台、现在怎么样（纵栏时绿点已并入顶部把手旁） */}
-                <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="addr">
+                <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="addr relative">
                   {!verticalDock && (
-                    immersive && multi ? (
-                      // 全屏时看不到标签栏：在这里切换到其它连接
-                      <div className="menu-anchor addr-switch">
-                        <button
-                          type="button"
-                          className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
-                          title={t("session.switchSession")}
-                          onClick={() => toggleMenu("sessions")}
-                        >
+                    <motion.div
+                      initial={false}
+                      animate={{ opacity: telemetryHoverExpanded ? 0 : 1 }}
+                      transition={reducedMotion ? { duration: 0 } : SPRING_TELEMETRY}
+                      style={{ pointerEvents: telemetryHoverExpanded ? "none" : "auto" }}
+                      className="flex min-w-0 items-center gap-[8px]"
+                    >
+                      {immersive && multi ? (
+                        // 全屏时看不到标签栏：在这里切换到其它连接
+                        <div className="menu-anchor addr-switch">
+                          <button
+                            type="button"
+                            className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
+                            title={t("session.switchSession")}
+                            onClick={() => toggleMenu("sessions")}
+                          >
+                            <span className={`dot ${s.state}`} />
+                            <span className="host">{title}</span>
+                            <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
+                          </button>
+                          <AnimatePresence>
+                            {menu === "sessions" && <SessionSwitcher key="sessions" current={s} onClose={closeMenu} />}
+                          </AnimatePresence>
+                        </div>
+                      ) : (
+                        <div className="addr-title">
                           <span className={`dot ${s.state}`} />
                           <span className="host">{title}</span>
-                          <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
-                        </button>
-                        <AnimatePresence>
-                          {menu === "sessions" && <SessionSwitcher key="sessions" current={s} onClose={closeMenu} />}
-                        </AnimatePresence>
-                      </div>
-                    ) : (
-                      <div className="addr-title">
-                        <span className={`dot ${s.state}`} />
-                        <span className="host">{title}</span>
-                      </div>
-                    )
-                  )}
-                  {!verticalDock && !compactHorizontal && (
-                    <span
-                      className="addr-code"
-                      title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}
-                    >
-                      {fmtCode(s.code)}
-                    </span>
+                        </div>
+                      )}
+                      {!compactHorizontal && (
+                        <span
+                          className="addr-code"
+                          title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}
+                        >
+                          {fmtCode(s.code)}
+                        </span>
+                      )}
+                    </motion.div>
                   )}
 
                 <div className="addr-stats-anchor">
@@ -880,11 +892,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       onPinnedChange={(next) => {
                         if (next) setMenu(null);
                         setTelemetryPinned(next);
+                        if (!next) s.focus();
                       }}
                       onExpandedChange={setTelemetryHoverExpanded}
+                      onDragEnd={() => s.focus()}
                       suppressed={dragState !== null || effectiveCollapsed}
                       ariaLabel={t("session.statsHint")}
-                      title={t("session.statsHint")}
                       closeLabel={t("session.close")}
                     />
                   ) : (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useRef, useState, type KeyboardEvent } from "react";
 import { motion } from "motion/react";
 import { useReducedMotionSpring } from "../../lib/motion-physics";
 import { cn } from "./cn";
@@ -31,7 +31,7 @@ function snapToStep(v: number, min: number, max: number, step: number): number {
 /**
  * 极简黑白 60fps 连续液态滑块：
  * - 拖动期间使用原始连续比例 `dragRatio` 实时渲染，松手弹簧吸附到最近刻度；
- * - 轨道静息 4px / 拖动增粗 6px；圆点保持等比正圆仅做 1 → 1.24 抬起；超界对整条轨道施加 ±3px 橡皮筋微位移。
+ * - 轨道静息 4px / 拖动增粗 6px；圆点始终保持正圆仅做 1 → 1.2 等比抬起；拖过 0% / 100% 两端向指针方向产生 ±3px 渐近微位移。
  */
 export function Slider({
   value,
@@ -46,25 +46,14 @@ export function Slider({
   const trackRef = useRef<HTMLDivElement>(null);
   const dragSessionRef = useRef<{
     startX: number;
-    lastX: number;
-    lastMs: number;
     moved: boolean;
   } | null>(null);
-  const settleTimerRef = useRef<number | undefined>(undefined);
 
   const [dragging, setDragging] = useState(false);
   const [dragMoved, setDragMoved] = useState(false);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
-  const [overshootPx, setOvershootPx] = useState(0);
-  const [dragBiasX, setDragBiasX] = useState(0);
-  const [dragStretch, setDragStretch] = useState(0);
+  const [endPullX, setEndPullX] = useState(0);
   const { reduced, snappy } = useReducedMotionSpring();
-
-  useEffect(() => {
-    return () => {
-      window.clearTimeout(settleTimerRef.current);
-    };
-  }, []);
 
   const span = Math.max(1e-6, max - min);
   const clampedValue = clamp(value, min, max);
@@ -76,19 +65,19 @@ export function Slider({
     (clientX: number) => {
       const rect = trackRef.current?.getBoundingClientRect();
       if (!rect || rect.width <= 0) {
-        return { ratio: committedRatio, overshoot: 0, snapped: clampedValue };
+        return { ratio: committedRatio, endPull: 0, snapped: clampedValue };
       }
       const relX = clientX - rect.left;
       const ratio = clamp(relX / rect.width, 0, 1);
-      // 拖过 0% 或 100% 两端时对整条轨道施加极克制的 ±3px 水平橡皮筋微位移
-      const overshoot =
+      // 仅当拖过 0% 或 100% 两端时，圆点向指针方向产生 ±3px 渐近微位移
+      const endPull =
         relX < 0
-          ? Math.max(-3, relX * 0.15)
+          ? 3 * Math.tanh(relX / 24)
           : relX > rect.width
-            ? Math.min(3, (relX - rect.width) * 0.15)
+            ? 3 * Math.tanh((relX - rect.width) / 24)
             : 0;
       const snapped = snapToStep(min + ratio * span, min, max, step);
-      return { ratio, overshoot, snapped };
+      return { ratio, endPull, snapped };
     },
     [clampedValue, committedRatio, max, min, span, step],
   );
@@ -101,19 +90,14 @@ export function Slider({
 
     dragSessionRef.current = {
       startX: e.clientX,
-      lastX: e.clientX,
-      lastMs: performance.now(),
       moved: false,
     };
-    window.clearTimeout(settleTimerRef.current);
     setDragging(true);
     setDragMoved(false);
-    setDragBiasX(0);
-    setDragStretch(0);
 
-    const { ratio, overshoot, snapped } = samplePointer(e.clientX);
+    const { ratio, endPull, snapped } = samplePointer(e.clientX);
     setDragRatio(ratio);
-    setOvershootPx(overshoot);
+    setEndPullX(endPull);
     if (snapped !== clampedValue) onChange(snapped);
   };
 
@@ -126,44 +110,22 @@ export function Slider({
       setDragMoved(true);
     }
 
-    const now = performance.now();
-    const dt = Math.max(4, now - sess.lastMs);
-    const dx = e.clientX - sess.lastX;
-    sess.lastX = e.clientX;
-    sess.lastMs = now;
-
-    if (!reduced) {
-      const vxPxPerSec = (dx / dt) * 1000;
-      const bias = 2 * Math.tanh(vxPxPerSec / 900);
-      const stretch = Math.min(0.04, (Math.abs(bias) / 2) * 0.04);
-      setDragBiasX(bias);
-      setDragStretch(stretch);
-      window.clearTimeout(settleTimerRef.current);
-      settleTimerRef.current = window.setTimeout(() => {
-        setDragBiasX(0);
-        setDragStretch(0);
-      }, 80);
-    }
-
-    const { ratio, overshoot, snapped } = samplePointer(e.clientX);
+    const { ratio, endPull, snapped } = samplePointer(e.clientX);
     setDragRatio(ratio);
-    setOvershootPx(overshoot);
+    setEndPullX(endPull);
     if (snapped !== clampedValue) onChange(snapped);
   };
 
   const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragSessionRef.current && !dragging) return;
     dragSessionRef.current = null;
-    window.clearTimeout(settleTimerRef.current);
     if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     setDragging(false);
     setDragMoved(false);
     setDragRatio(null);
-    setOvershootPx(0);
-    setDragBiasX(0);
-    setDragStretch(0);
+    setEndPullX(0);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -188,10 +150,7 @@ export function Slider({
     }
   };
 
-  const thumbScale = dragging && !reduced ? 1.24 : 1;
-  const activeStretch = dragging && !reduced ? dragStretch : 0;
-  const thumbScaleX = thumbScale * (1 + activeStretch);
-  const thumbScaleY = thumbScale / (1 + activeStretch);
+  const thumbScale = dragging && !reduced ? 1.2 : 1;
   const liveFollowTransition = dragMoved && !reduced ? { duration: 0 } : snappy;
 
   return (
@@ -216,13 +175,7 @@ export function Slider({
         className,
       )}
     >
-      {/* 整条轨道 + 正圆滑块一起承载极克制的 ±3px 超界橡皮筋位移，禁止圆点非等比变形 */}
-      <motion.div
-        initial={false}
-        animate={{ x: reduced ? 0 : overshootPx }}
-        transition={dragMoved && !reduced ? { duration: 0 } : snappy}
-        className="relative flex w-full items-center"
-      >
+      <div className="relative flex h-4 w-full items-center">
         <motion.div
           initial={false}
           animate={{ height: dragging && !reduced ? 6 : 4 }}
@@ -239,24 +192,22 @@ export function Slider({
 
         <motion.div
           initial={false}
-          animate={{ left: `${displayPct}%`, x: dragging && !reduced ? dragBiasX : 0 }}
+          animate={{ left: `${displayPct}%`, x: dragging && !reduced ? endPullX : 0 }}
           transition={{ left: liveFollowTransition, x: reduced ? { duration: 0 } : snappy }}
-          style={{ top: "50%", marginTop: -7, marginLeft: -7 }}
-          className="pointer-events-none absolute"
+          style={{ marginLeft: -8 }}
+          className="pointer-events-none absolute top-0 bottom-0 flex items-center leading-none"
         >
           <motion.span
             initial={false}
-            animate={{ scaleX: thumbScaleX, scaleY: thumbScaleY }}
+            animate={{ scale: thumbScale }}
             transition={snappy}
             className={cn(
-              "block h-3.5 w-3.5 rounded-full border bg-white",
-              dragging
-                ? "border-[var(--text)] shadow-[0_3px_10px_rgba(0,0,0,0.28)]"
-                : "border-[var(--border-strong)] shadow-[0_1px_3px_rgba(0,0,0,0.2)]",
+              "block h-4 w-4 shrink-0 rounded-full border bg-white shadow-[0_0_4px_rgba(0,0,0,0.32)]",
+              dragging ? "border-[var(--text)]" : "border-[var(--border-strong)]",
             )}
           />
         </motion.div>
-      </motion.div>
+      </div>
     </div>
   );
 }

@@ -2,57 +2,42 @@ import { useSyncExternalStore } from "react";
 import type { Transition } from "motion/react";
 
 /**
- * 全站 Liquid 物理弹簧预设（适度欠阻尼，纯 GPU 合成属性 transform / opacity，零空闲 rAF）。
+ * 全站 Liquid 物理弹簧预设（Apple visualDuration + bounce 黄金区间，纯 GPU 合成属性 transform / opacity，零空闲 rAF）。
  *
- * - SPRING_SNAPPY: Switch 拉长拖拽、Slider 抬起、图标形变
- * - SPRING_GLIDE: 侧边栏高亮条、SegmentedControl 滑块、SettingsView 吸顶 Tab 下划线（轻盈弹性且不弹飞出界）
- * - SPRING_MORPH: Popover / Select / Modal 从触发源弹性生长与收回、主视图切换、卡片形变
- * - SPRING_SETTLE: 通用拖拽松手落位
- * - SPRING_TOOLBAR: 悬浮工具栏形变/吸附（收紧阻尼，干脆落位防晃眼）
- * - SPRING_TELEMETRY: 遥测牌堆推牌/归位（收紧阻尼，久看不累眼）
- * - SPRING_REDUCED: prefers-reduced-motion: reduce 时的无过冲高阻尼降级过渡
+ * - SPRING_SNAPPY: 开关、按钮、滑块微反馈
+ * - SPRING_GLIDE: 侧边栏上三项、SegmentedControl、Tab 下划线
+ * - SPRING_MORPH: Popover / Select / Modal / 浮窗
+ * - SPRING_SETTLE: 悬浮工具栏吸附、遥测推牌（克制耐看、久看不累眼）
+ * - SPRING_TOOLBAR / SPRING_TELEMETRY: 对齐 SPRING_SETTLE
+ * - SPRING_REDUCED: prefers-reduced-motion: reduce 时的无过冲降级过渡
  */
 export const SPRING_SNAPPY: Transition = {
   type: "spring",
-  stiffness: 480,
-  damping: 28,
-  mass: 0.78,
+  visualDuration: 0.16,
+  bounce: 0.14,
 };
 
 export const SPRING_GLIDE: Transition = {
   type: "spring",
-  stiffness: 420,
-  damping: 29,
-  mass: 0.85,
+  visualDuration: 0.22,
+  bounce: 0.16,
 };
 
 export const SPRING_MORPH: Transition = {
   type: "spring",
-  stiffness: 360,
-  damping: 22,
-  mass: 0.9,
+  visualDuration: 0.26,
+  bounce: 0.14,
 };
 
 export const SPRING_SETTLE: Transition = {
   type: "spring",
-  stiffness: 280,
-  damping: 20,
-  mass: 1.0,
+  visualDuration: 0.28,
+  bounce: 0.06,
 };
 
-export const SPRING_TOOLBAR: Transition = {
-  type: "spring",
-  stiffness: 380,
-  damping: 31,
-  mass: 0.88,
-};
+export const SPRING_TOOLBAR: Transition = SPRING_SETTLE;
 
-export const SPRING_TELEMETRY: Transition = {
-  type: "spring",
-  stiffness: 360,
-  damping: 30,
-  mass: 0.85,
-};
+export const SPRING_TELEMETRY: Transition = SPRING_SETTLE;
 
 export const SPRING_REDUCED: Transition = {
   type: "spring",
@@ -62,20 +47,23 @@ export const SPRING_REDUCED: Transition = {
 };
 
 /**
- * 侧边栏高亮指示器非线性上凸阻尼映射：
- * - 近距离切换（steps = 1）使用轻快阻尼（stiffness: 380, damping: 23）呈现微过冲；
- * - 跨多格跳转（如直达底部「设置」）按 sqrt(steps) 上凸递增至 31，防止高亮框弹飞出窗口边缘。
+ * 侧边栏高亮指示器分段弹性映射：
+ * - 上三项（assist / devices / paired）互切：{ visualDuration: 0.18, bounce: 0.24 }，清脆灵动；
+ * - 只要起点或终点包含 "settings"（跨底部大留白区）：{ visualDuration: 0.20, bounce: 0.14 }，提速干脆且不飞出窗口。
  */
-export function sidebarGlideTransition(steps: number, reduced = false): Transition {
+export function sidebarGlideTransition(fromNav: string, toNav: string, reduced = false): Transition {
   if (reduced) return SPRING_REDUCED;
-  const clamped = Math.max(1, Math.min(3, Math.abs(steps)));
-  const norm = Math.min(1, Math.max(0, (Math.sqrt(clamped) - 1) / (Math.sqrt(3) - 1)));
-  const damping = Math.round((23 + norm * 8) * 10) / 10;
+  if (fromNav === "settings" || toNav === "settings") {
+    return {
+      type: "spring",
+      visualDuration: 0.2,
+      bounce: 0.14,
+    };
+  }
   return {
     type: "spring",
-    stiffness: 380,
-    damping,
-    mass: 0.85,
+    visualDuration: 0.18,
+    bounce: 0.24,
   };
 }
 

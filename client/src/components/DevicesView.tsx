@@ -177,13 +177,13 @@ export function DevicesView() {
           )}
         </Card>
       ) : (
-        <AnimatePresence mode="wait" initial={false}>
+        <AnimatePresence mode="popLayout" initial={false}>
           {viewMode === "grid" ? (
             <motion.div
               key="grid"
               initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.12 } }}
               transition={morph}
               className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
             >
@@ -282,7 +282,7 @@ export function DevicesView() {
               key="list"
               initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.12 } }}
               transition={morph}
             >
               <Card padding="none" className="divide-y divide-[var(--divider)]">

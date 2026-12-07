@@ -1,7 +1,7 @@
 // 侧边栏底部的服务器状态胶囊 & 设置/更新公共组件：
 // * 服务器状态（ServerIndicator）：低调胶囊（状态圆点 + 在线状态/地址），点击打开服务器配置与详情浮层（ServerPanel / ServerForm）；
 // * 自动更新（UpdateGroup）、语言切换（LangSwitch）、路径复制（CopyButton）、快捷键列表（Keys）。
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Pencil, RefreshCw, Server } from "lucide-react";
 import { Check as CheckData, Copy as CopyData } from "lucide";
 import { AnimatePresence, motion } from "motion/react";
@@ -280,8 +280,26 @@ function ServerPanel({ placement, onClose }: { placement: PopoverPlacement; onCl
   const app = useStore((s) => s.app);
   const [editing, setEditing] = useState(false);
   const { reduced, morph } = useReducedMotionSpring();
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [contentHeight, setContentHeight] = useState<number | null>(null);
+
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    const sync = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) setContentHeight((prev) => (prev === h ? prev : h));
+    };
+    sync();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [app, editing]);
+
   // 刚换了服务器设置、和控制端服务断开的那一下也写"正在连接"
   const state = switching && server.state === "disconnected" ? "connecting" : server.state;
+  const quickExit = { duration: reduced ? 0 : 0.12 };
+
   return (
     <Popover className="server-panel" placement={placement} onClose={onClose}>
       <div className="sp-head">
@@ -308,63 +326,72 @@ function ServerPanel({ placement, onClose }: { placement: PopoverPlacement; onCl
       )}
 
       {app && (
-        <AnimatePresence mode="wait" initial={false}>
-          {editing && api.serverSettings ? (
-            <motion.div
-              key="server-form"
-              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 4 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -4 }}
-              transition={morph}
-            >
-              <ServerForm
-                autoFocus
-                onCancel={() => setEditing(false)}
-                onSaved={(cfg, changed) => {
-                  setEditing(false);
-                  if (changed) store.serverSwitched();
-                  store.setApp({ ...app, server: cfg.server, pinned: cfg.fingerprint !== "" });
-                }}
-              />
-            </motion.div>
-          ) : (
-            <motion.div
-              key="server-summary"
-              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -4 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 4 }}
-              transition={morph}
-              className="flex flex-col gap-2.5"
-            >
-              <div className="sp-field">
-                <div className="am-row-line">
-                  <span className="am-label">{t("server.address")}</span>
-                  <span className="sp-tools">
-                    {!app.pinned && (
-                      <Badge variant="warning" title={t("server.unpinnedHint")}>
-                        {t("server.unpinned")}
-                      </Badge>
-                    )}
-                    {api.serverSettings && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="h-6 px-2 text-[11.5px] rounded-full"
-                        title={t("server.editHint")}
-                        onClick={() => setEditing(true)}
-                      >
-                        <Pencil size={11} strokeWidth={1.5} aria-hidden />
-                        <span>{t("server.edit")}</span>
-                      </Button>
-                    )}
-                  </span>
-                </div>
-                <div className="sp-addr mono tabular-nums">{app.server}</div>
-              </div>
-              <p className="sp-hint">{t("server.hint")}</p>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <motion.div
+          initial={false}
+          animate={contentHeight !== null ? { height: contentHeight } : undefined}
+          transition={reduced ? { duration: 0 } : morph}
+          className="relative overflow-hidden"
+        >
+          <div ref={contentRef} className="relative">
+            <AnimatePresence mode="popLayout" initial={false}>
+              {editing && api.serverSettings ? (
+                <motion.div
+                  key="server-form"
+                  initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, transition: quickExit }}
+                  transition={reduced ? { duration: 0 } : morph}
+                >
+                  <ServerForm
+                    autoFocus
+                    onCancel={() => setEditing(false)}
+                    onSaved={(cfg, changed) => {
+                      setEditing(false);
+                      if (changed) store.serverSwitched();
+                      store.setApp({ ...app, server: cfg.server, pinned: cfg.fingerprint !== "" });
+                    }}
+                  />
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="server-summary"
+                  initial={reduced ? { opacity: 0 } : { opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, transition: quickExit }}
+                  transition={reduced ? { duration: 0 } : morph}
+                  className="flex flex-col gap-2.5"
+                >
+                  <div className="sp-field">
+                    <div className="am-row-line">
+                      <span className="am-label">{t("server.address")}</span>
+                      <span className="sp-tools">
+                        {!app.pinned && (
+                          <Badge variant="warning" title={t("server.unpinnedHint")}>
+                            {t("server.unpinned")}
+                          </Badge>
+                        )}
+                        {api.serverSettings && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="h-6 px-2 text-[11.5px] rounded-full"
+                            title={t("server.editHint")}
+                            onClick={() => setEditing(true)}
+                          >
+                            <Pencil size={11} strokeWidth={1.5} aria-hidden />
+                            <span>{t("server.edit")}</span>
+                          </Button>
+                        )}
+                      </span>
+                    </div>
+                    <div className="sp-addr mono tabular-nums">{app.server}</div>
+                  </div>
+                  <p className="sp-hint">{t("server.hint")}</p>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </motion.div>
       )}
     </Popover>
   );

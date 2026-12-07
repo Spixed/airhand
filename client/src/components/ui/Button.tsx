@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, type ReactNode, type Ref } from "react";
 import { motion, useMotionValue, useSpring, type HTMLMotionProps } from "motion/react";
-import { useReducedMotionSpring } from "../../lib/motion-physics";
+import { SPRING_SNAPPY, useReducedMotionSpring } from "../../lib/motion-physics";
 import { cn } from "./cn";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -29,8 +29,8 @@ const SIZE_CLASSES: Record<ButtonSize, string> = {
   icon: "h-8 w-8 p-0 rounded-[8px]",
 };
 
-const BTN_SPRING = { stiffness: 400, damping: 26, mass: 0.78 } as const;
-const BASE_PRESS_SCALE = 0.95;
+const BTN_SPRING = SPRING_SNAPPY;
+const BASE_PRESS_SCALE = 0.96;
 
 export function Button({
   variant = "secondary",
@@ -105,11 +105,11 @@ export function Button({
     const onMove = (ev: PointerEvent) => {
       const orig = originRef.current;
       if (!orig) return;
-      const dx = 3.5 * Math.tanh((ev.clientX - orig.x) / 34);
-      const dy = 3.5 * Math.tanh((ev.clientY - orig.y) / 34);
-      const nx = dx / 3.5;
-      const ny = dy / 3.5;
-      const axisDelta = (Math.abs(nx) - Math.abs(ny)) * 0.03;
+      const dx = 1.2 * Math.tanh((ev.clientX - orig.x) / 36);
+      const dy = 1.2 * Math.tanh((ev.clientY - orig.y) / 36);
+      const nx = dx / 1.2;
+      const ny = dy / 1.2;
+      const axisDelta = (Math.abs(nx) - Math.abs(ny)) * 0.012;
       const stretchX = 1 + axisDelta;
       const stretchY = 1 / stretchX;
 

@@ -1,6 +1,6 @@
 export type TelemetrySeverity = "normal" | "warning" | "danger";
 
-export const TELEMETRY_HORIZONTAL_SLOT_WIDTH = 108;
+export const TELEMETRY_HORIZONTAL_SLOT_WIDTH = 124;
 
 export interface TelemetryMetricLike {
   id: string;

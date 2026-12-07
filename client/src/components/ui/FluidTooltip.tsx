@@ -180,13 +180,17 @@ export function FluidTooltipGroup({
       const btnRect = entry.el.getBoundingClientRect();
       if (btnRect.width === 0 && btnRect.height === 0) continue;
       const labelEl = labelRefs.current.get(id);
-      if (labelEl) labelEl.style.width = "";
-      const measuredW = labelEl ? Math.ceil(labelEl.offsetWidth) + 2 : Math.max(44, entry.label.length * 10 + 22);
+      const innerTextW =
+        (labelEl?.firstElementChild as HTMLElement | null)?.getBoundingClientRect().width ?? 0;
+      const measuredW =
+        innerTextW > 0
+          ? Math.ceil(innerTextW) + 20
+          : Math.max(44, entry.label.length * 10 + 20);
       const box = computeCapsuleBox(btnRect, Math.max(28, measuredW), PILL_HEIGHT_PX, curPlacement);
       nextBoxes.set(id, box);
       if (labelEl) {
         labelEl.style.transform = `translate3d(${box.x}px, ${box.y}px, 0)`;
-        labelEl.style.width = `${Math.max(24, box.width - 2)}px`;
+        labelEl.style.width = `${box.width}px`;
       }
     }
     boxesRef.current = nextBoxes;
@@ -445,7 +449,7 @@ export function FluidTooltipGroup({
                     if (el) labelRefs.current.set(item.id, el);
                     else labelRefs.current.delete(item.id);
                   }}
-                  className="pointer-events-none absolute top-0 left-0 flex h-full w-max items-center justify-center whitespace-nowrap px-2.5 py-0 text-[11.5px] font-medium leading-none transition-opacity duration-150"
+                  className="pointer-events-none absolute top-0 left-0 flex h-full items-center justify-center whitespace-nowrap py-0 text-[11.5px] font-medium leading-none transition-opacity duration-150"
                 >
                   <span className="inline-block -translate-y-[1px]">{item.label}</span>
                 </span>

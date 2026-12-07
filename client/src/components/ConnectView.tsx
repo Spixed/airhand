@@ -333,7 +333,7 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
             disabled={!host.allowRemoteAssist || !host.formattedControlCode}
             onClick={() => void copyShare()}
             className={cn(
-              "min-w-[120px] transition-all duration-150",
+              "min-w-[120px]",
               copiedShare &&
                 "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald)] hover:bg-[var(--emerald-soft)]",
             )}

@@ -1405,8 +1405,8 @@ html.os-web .title-actions {
   width: 100%;
   height: auto;
   flex-direction: column;
-  padding: 4px 0;
-  gap: 4px;
+  padding: 0;
+  gap: 0;
   border-radius: 10px;
   background: transparent;
   border: none;
@@ -1473,7 +1473,7 @@ html.os-web .title-actions {
   max-width: 84px;
 }
 .toolbar.horizontal.compact .addr-stats-anchor {
-  max-width: 120px;
+  max-width: 128px;
 }
 .toolbar.horizontal.compact .tb-right {
   flex: 0 1 auto;

@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ToolbarDock } from "../src/lib/api.ts";
 import {
+  SPRING_GLIDE,
+  SPRING_MORPH,
   SPRING_REDUCED,
+  SPRING_SETTLE,
+  SPRING_SNAPPY,
   sidebarGlideTransition,
 } from "../src/lib/motion-physics.ts";
 import {
@@ -128,19 +132,22 @@ test("Portrait resolution shorthand picks short edge instead of height", () => {
   assert.equal(formatRes(1920, 1080), "1080p");
 });
 
-test("Sidebar glide transition applies concave sqrt damping and reduced-motion fallback", () => {
-  const s1 = sidebarGlideTransition(1, false) as { stiffness: number; damping: number };
-  const s2 = sidebarGlideTransition(2, false) as { stiffness: number; damping: number };
-  const s3 = sidebarGlideTransition(3, false) as { stiffness: number; damping: number };
-  assert.equal(s1.stiffness, 380);
-  assert.equal(s1.damping, 23);
-  assert.equal(s3.damping, 31);
-  // 上凸特性：1->2 增量大于 2->3 增量
-  assert.ok(s2.damping > s1.damping && s2.damping < s3.damping);
-  assert.ok(s2.damping - s1.damping > s3.damping - s2.damping);
-  assert.deepEqual(sidebarGlideTransition(2, true), SPRING_REDUCED);
+test("Sidebar glide transition uses crisp elastic springs among top 3 and crossing settings", () => {
+  assert.deepEqual(SPRING_SNAPPY, { type: "spring", visualDuration: 0.16, bounce: 0.14 });
+  assert.deepEqual(SPRING_GLIDE, { type: "spring", visualDuration: 0.22, bounce: 0.16 });
+  assert.deepEqual(SPRING_MORPH, { type: "spring", visualDuration: 0.26, bounce: 0.14 });
+  assert.deepEqual(SPRING_SETTLE, { type: "spring", visualDuration: 0.28, bounce: 0.06 });
+
+  const topSwitch = sidebarGlideTransition("assist", "devices", false);
+  assert.deepEqual(topSwitch, { type: "spring", visualDuration: 0.18, bounce: 0.24 });
+
+  const toSettings = sidebarGlideTransition("assist", "settings", false);
+  const fromSettings = sidebarGlideTransition("settings", "paired", false);
+  assert.deepEqual(toSettings, { type: "spring", visualDuration: 0.2, bounce: 0.14 });
+  assert.deepEqual(fromSettings, toSettings);
+  assert.deepEqual(sidebarGlideTransition("assist", "settings", true), SPRING_REDUCED);
 });
 
-test("Telemetry horizontal slot width is fixed to prevent toolbar jump", () => {
-  assert.equal(TELEMETRY_HORIZONTAL_SLOT_WIDTH, 108);
+test("Telemetry horizontal slot width is fixed at 124px to prevent truncation and toolbar jump", () => {
+  assert.equal(TELEMETRY_HORIZONTAL_SLOT_WIDTH, 124);
 });

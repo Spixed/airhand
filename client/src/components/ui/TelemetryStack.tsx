@@ -52,6 +52,7 @@ export interface TelemetryStackProps {
   pinned?: boolean;
   onPinnedChange?: (pinned: boolean) => void;
   onExpandedChange?: (expanded: boolean) => void;
+  onDragEnd?: () => void;
   suppressed?: boolean;
   ariaLabel?: string;
   title?: string;
@@ -60,14 +61,14 @@ export interface TelemetryStackProps {
 }
 
 const PUSH_OUT_PX = 16;
-const VERTICAL_DROP_OUT_PX = 12;
+const VERTICAL_LIFT_OUT_PX = -6;
 const PUSH_OUT_MS = 170;
 const CYCLE_TOTAL_MS = 480;
 const STACK_PEEK_PX = 5;
 const VERTICAL_STACK_PEEK_PX = 3;
 const MAX_STACK_PEEK_ITEMS = 3;
 const MAX_VERTICAL_PEEK_ITEMS = 2;
-const EXPANDED_GAP_PX = 6;
+const EXPANDED_GAP_PX = 4;
 const NARROW_VIEWPORT_PX = 780;
 const EDGE_MARGIN_PX = 8;
 const CARD_GAP_PX = 10;
@@ -127,14 +128,20 @@ function HorizontalDeckPill({
   metric,
   rank,
   total,
+  mWidth,
   topWidth,
+  expandedX,
+  expanded,
   reduced,
   cycleStep,
 }: {
   metric: TelemetryMetric;
   rank: number;
   total: number;
+  mWidth: number;
   topWidth: number;
+  expandedX: number;
+  expanded: boolean;
   reduced: boolean;
   cycleStep: "pushOut" | "returnBack" | null;
 }) {
@@ -142,20 +149,20 @@ function HorizontalDeckPill({
   const peekOffset = Math.min(MAX_STACK_PEEK_ITEMS, rank) * STACK_PEEK_PX;
   const collapsedX = rank === 0 ? 0 : topWidth * collapsedScale - (topWidth + peekOffset);
 
-  let targetX = collapsedX;
-  const targetWidth = topWidth;
-  let targetScale = collapsedScale;
-  let targetOpacity = rank <= MAX_STACK_PEEK_ITEMS ? 1 : 0;
-  let targetContentOpacity = rank === 0 ? 1 : 0;
-  let zIndex = total - rank + (rank === 0 ? 1 : 0);
+  let targetX = expanded ? expandedX : collapsedX;
+  const targetWidth = expanded ? mWidth : topWidth;
+  let targetScale = expanded ? 1 : collapsedScale;
+  let targetOpacity = expanded ? 1 : rank <= MAX_STACK_PEEK_ITEMS ? 1 : 0;
+  let targetContentOpacity = expanded || rank === 0 ? 1 : 0;
+  let zIndex = expanded ? rank + 1 : total - rank + (rank === 0 ? 1 : 0);
 
-  if (cycleStep === "pushOut") {
+  if (!expanded && cycleStep === "pushOut") {
     targetX = PUSH_OUT_PX;
     targetScale = 0.94;
     targetOpacity = 0;
     targetContentOpacity = 0;
     zIndex = total + 2;
-  } else if (cycleStep === "returnBack") {
+  } else if (!expanded && cycleStep === "returnBack") {
     targetX = collapsedX;
     targetScale = Math.min(collapsedScale, 0.88);
     targetOpacity = rank <= MAX_STACK_PEEK_ITEMS ? 1 : 0;
@@ -171,37 +178,40 @@ function HorizontalDeckPill({
       : SPRING_TELEMETRY;
 
   return (
-    <motion.span
-      initial={false}
-      animate={{
-        x: targetX,
-        y: 0,
-        width: targetWidth,
-        scale: targetScale,
-        opacity: targetOpacity,
-      }}
-      transition={pillTransition}
-      style={{
-        zIndex,
-        transformOrigin: "right center",
-      }}
-      title={metric.title}
-      className={cn(
-        "pointer-events-none absolute top-[2px] right-0 inline-flex h-6 items-center justify-center overflow-hidden rounded-full border px-2 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
-        severityClass,
-      )}
+    <span
+      style={{ zIndex }}
+      className="pointer-events-none absolute inset-y-0 right-0 flex items-center"
     >
       <motion.span
         initial={false}
-        animate={{ opacity: targetContentOpacity }}
-        transition={reduced ? { duration: 0 } : SPRING_TELEMETRY}
-        className="inline-flex min-w-0 max-w-full items-center gap-1"
+        animate={{
+          x: targetX,
+          y: 0,
+          width: targetWidth,
+          scale: targetScale,
+          opacity: targetOpacity,
+        }}
+        transition={pillTransition}
+        style={{
+          transformOrigin: "right center",
+        }}
+        className={cn(
+          "inline-flex h-6 items-center justify-center overflow-hidden rounded-full border px-2 text-[11px] font-medium whitespace-nowrap tabular-nums select-none",
+          severityClass,
+        )}
       >
-        <span className="shrink-0">{metric.icon}</span>
-        <span className="shrink-0 text-[var(--text-3)]">{metric.label}</span>
-        <span className="min-w-0 truncate">{metric.value}</span>
+        <motion.span
+          initial={false}
+          animate={{ opacity: targetContentOpacity }}
+          transition={reduced ? { duration: 0 } : SPRING_TELEMETRY}
+          className="inline-flex min-w-0 max-w-full items-center gap-1"
+        >
+          <span className="shrink-0">{metric.icon}</span>
+          <span className="shrink-0 text-[var(--text-3)]">{metric.label}</span>
+          <span className="min-w-0 truncate">{metric.value}</span>
+        </motion.span>
       </motion.span>
-    </motion.span>
+    </span>
   );
 }
 
@@ -235,10 +245,10 @@ function VerticalDeckCard({
   let targetContentOpacity = rank === 0 ? 1 : 0;
   let zIndex = total - rank + (rank === 0 ? 1 : 0);
 
-  // 同时间线交叉让位：旧主卡保持顶层 zIndex 向下方微缩滑出渐隐，新主卡同步从下方平滑顶起接管主位
+  // 纵栏轮换改为向上微抬 6px 同步渐隐绕回牌堆底部（不越过上方分隔线），次卡同步从下方平滑顶起接管主位
   if (cycleStep === "pushOut") {
-    targetY = VERTICAL_DROP_OUT_PX;
-    targetScale = 0.86;
+    targetY = VERTICAL_LIFT_OUT_PX;
+    targetScale = 0.94;
     targetOpacity = 0;
     targetContentOpacity = 0;
     zIndex = total + 2;
@@ -301,9 +311,9 @@ export function TelemetryStack({
   pinned: controlledPinned,
   onPinnedChange,
   onExpandedChange,
+  onDragEnd,
   suppressed = false,
   ariaLabel,
-  title,
   closeLabel = "Close",
   className,
 }: TelemetryStackProps) {
@@ -315,9 +325,13 @@ export function TelemetryStack({
     typeof window !== "undefined" ? window.innerWidth : 1280,
   );
   const [cardPos, setCardPos] = useState<{ x: number; y: number } | null>(null);
+  const [customCardPos, setCustomCardPos] = useState<{ x: number; y: number } | null>(null);
+  const [cardDragging, setCardDragging] = useState(false);
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const customCardPosRef = useRef(customCardPos);
+  customCardPosRef.current = customCardPos;
   const measureRefs = useRef(new Map<string, HTMLSpanElement>());
   const [widths, setWidths] = useState<Record<string, number>>({});
 
@@ -341,9 +355,14 @@ export function TelemetryStack({
   useEffect(() => {
     if (suppressed) {
       setHovered(false);
-      if (pinned) setPinned(false);
     }
-  }, [pinned, setPinned, suppressed]);
+  }, [suppressed]);
+
+  useEffect(() => {
+    if (!pinned) {
+      setCustomCardPos(null);
+    }
+  }, [pinned]);
 
   const anomalyCount = useMemo(
     () => metrics.filter((m) => m.severity === "warning" || m.severity === "danger").length,
@@ -398,21 +417,21 @@ export function TelemetryStack({
       expandedLayout.totalExpanded > Math.max(220, viewportWidth - 460));
   const isCompact = isVertical || isNarrowHorizontal;
 
-  // 仅横向宽窗非固定态悬停在遥测槽位朝画面内侧展开脱离文档流的紧凑横向指标条；纵栏与窄窗使用统一详情浮卡
-  const showHoverBar = hovered && !isCompact && !pinned && !suppressed;
+  // 仅横向宽窗非固定态悬停在 .addr 内原地向左展开全部药丸（不改变工具栏外框总宽与位置）；纵栏与窄窗使用统一详情浮卡
+  const expanded = hovered && !isCompact && !pinned && !suppressed;
   const showFloatingCard = !suppressed && (pinned || (hovered && isCompact));
-  const { reduced, snappy } = useReducedMotionSpring();
+  const { reduced, snappy, telemetry } = useReducedMotionSpring();
 
   useEffect(() => {
-    onExpandedChange?.(showHoverBar);
-  }, [onExpandedChange, showHoverBar]);
+    onExpandedChange?.(expanded);
+  }, [expanded, onExpandedChange]);
 
   // Trigger continuous push-out -> return-back cycle (both horizontal deck and vertical deck!)
   useEffect(() => {
     const prevTopId = prevTopIdRef.current;
     prevTopIdRef.current = topId;
 
-    if (!prevTopId || !topId || prevTopId === topId || showHoverBar || pinned || reduced || metrics.length <= 1) {
+    if (!prevTopId || !topId || prevTopId === topId || expanded || pinned || reduced || metrics.length <= 1) {
       setCyclePhase(null);
       return;
     }
@@ -429,44 +448,33 @@ export function TelemetryStack({
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [metrics.length, pinned, reduced, showHoverBar, topId]);
+  }, [expanded, metrics.length, pinned, reduced, topId]);
 
   useEffect(() => {
-    if (showHoverBar || pinned) setCyclePhase(null);
-  }, [pinned, showHoverBar]);
+    if (expanded || pinned) setCyclePhase(null);
+  }, [expanded, pinned]);
 
-  // Dismiss pinned floating card on outside click or Escape
-  useEffect(() => {
-    if (!pinned) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (triggerRef.current?.contains(target) || cardRef.current?.contains(target)) return;
-      setPinned(false);
-    };
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") setPinned(false);
-    };
-    const timer = window.setTimeout(() => window.addEventListener("pointerdown", onPointerDown), 0);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [pinned, setPinned]);
-
-  // Compute Portal fixed viewport position & clamp strictly within 8px margins
+  // Compute Portal fixed viewport position & clamp strictly within 8px margins (respecting user-dragged corner when pinned)
   const updateCardPosition = useCallback(() => {
     const triggerEl = triggerRef.current;
     const cardEl = cardRef.current;
     if (!triggerEl || !cardEl) return;
 
-    const tr = triggerEl.getBoundingClientRect();
     const cw = cardEl.offsetWidth;
     const ch = cardEl.offsetHeight;
     if (cw <= 0 || ch <= 0) return;
 
+    const maxX = Math.max(EDGE_MARGIN_PX, window.innerWidth - EDGE_MARGIN_PX - cw);
+    const maxY = Math.max(EDGE_MARGIN_PX, window.innerHeight - EDGE_MARGIN_PX - ch);
+
+    if (pinned && customCardPosRef.current) {
+      const x = Math.round(clamp(customCardPosRef.current.x, EDGE_MARGIN_PX, maxX));
+      const y = Math.round(clamp(customCardPosRef.current.y, EDGE_MARGIN_PX, maxY));
+      setCardPos((prev) => (prev && prev.x === x && prev.y === y ? prev : { x, y }));
+      return;
+    }
+
+    const tr = triggerEl.getBoundingClientRect();
     let targetX: number;
     let targetY: number;
 
@@ -484,13 +492,65 @@ export function TelemetryStack({
       targetY = tr.bottom + CARD_GAP_PX;
     }
 
-    const maxX = Math.max(EDGE_MARGIN_PX, window.innerWidth - EDGE_MARGIN_PX - cw);
-    const maxY = Math.max(EDGE_MARGIN_PX, window.innerHeight - EDGE_MARGIN_PX - ch);
     const x = Math.round(clamp(targetX, EDGE_MARGIN_PX, maxX));
     const y = Math.round(clamp(targetY, EDGE_MARGIN_PX, maxY));
 
     setCardPos((prev) => (prev && prev.x === x && prev.y === y ? prev : { x, y }));
-  }, [dock]);
+  }, [dock, pinned]);
+
+  const handleCardHeaderPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!pinned || e.button !== 0) return;
+      if ((e.target as HTMLElement | null)?.closest("button")) return;
+      // 阻止聚焦抢占远控画布键盘焦点，并阻断事件冒泡到悬浮工具栏
+      e.preventDefault();
+      e.stopPropagation();
+
+      const cardEl = cardRef.current;
+      const basePos = customCardPosRef.current ?? cardPos;
+      if (!cardEl || !basePos) return;
+
+      const ptrStartX = e.clientX;
+      const ptrStartY = e.clientY;
+      const startX = basePos.x;
+      const startY = basePos.y;
+      setCardDragging(true);
+
+      const cleanup = () => {
+        setCardDragging(false);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("pointercancel", onEnd);
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        const cw = cardEl.offsetWidth;
+        const ch = cardEl.offsetHeight;
+        const maxX = Math.max(EDGE_MARGIN_PX, window.innerWidth - EDGE_MARGIN_PX - cw);
+        const maxY = Math.max(EDGE_MARGIN_PX, window.innerHeight - EDGE_MARGIN_PX - ch);
+        const nextPos = {
+          x: Math.round(clamp(startX + (ev.clientX - ptrStartX), EDGE_MARGIN_PX, maxX)),
+          y: Math.round(clamp(startY + (ev.clientY - ptrStartY), EDGE_MARGIN_PX, maxY)),
+        };
+        customCardPosRef.current = nextPos;
+        setCustomCardPos(nextPos);
+        setCardPos(nextPos);
+      };
+
+      const onEnd = () => {
+        cleanup();
+        if (cardRef.current?.contains(document.activeElement)) {
+          (document.activeElement as HTMLElement | null)?.blur?.();
+        }
+        onDragEnd?.();
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
+    },
+    [cardPos, onDragEnd, pinned],
+  );
 
   useLayoutEffect(() => {
     if (!showFloatingCard) {
@@ -530,9 +590,8 @@ export function TelemetryStack({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === "Escape") {
-      if (pinned) setPinned(false);
-      if (hovered) setHovered(false);
+    if (e.key === "Escape" && hovered) {
+      setHovered(false);
     }
   };
 
@@ -563,6 +622,8 @@ export function TelemetryStack({
       {showFloatingCard && (
         <div
           ref={cardRef}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
           style={{
             transform: cardPos ? `translate3d(${cardPos.x}px, ${cardPos.y}px, 0)` : undefined,
             visibility: cardPos ? "visible" : "hidden",
@@ -577,15 +638,32 @@ export function TelemetryStack({
             animate={{ opacity: 1, scale: 1, x: 0, y: 0 }}
             exit={reduced ? undefined : { opacity: 0, scale: 0.94, ...cardMotionOffset }}
             transition={snappy}
-            className="min-w-[248px] max-w-[min(340px,calc(100vw-16px))] max-h-[calc(100vh-16px)] overflow-y-auto rounded-[10px] border border-[var(--border-strong)] bg-[var(--surface-3)] px-3.5 py-2.5 text-[12px] text-[var(--text)] shadow-[var(--shadow)]"
+            className={cn(
+              "min-w-[248px] max-w-[min(340px,calc(100vw-16px))] max-h-[calc(100vh-16px)] overflow-y-auto rounded-[10px] border border-[var(--border-strong)] px-3.5 py-2.5 text-[12px] text-[var(--text)] shadow-[var(--shadow)] transition-colors duration-150 select-none",
+              "bg-[rgba(255,255,255,0.84)] hover:bg-[rgba(255,255,255,0.95)]",
+              "dark:bg-[rgba(22,22,24,0.82)] dark:hover:bg-[rgba(22,22,24,0.95)]",
+            )}
           >
             {(detailTitle || pinned) && (
-              <div className="mb-2 flex items-center justify-between gap-3 border-b border-[var(--divider)] pb-1.5">
+              <div
+                onPointerDown={handleCardHeaderPointerDown}
+                className={cn(
+                  "mb-2 flex items-center justify-between gap-3 border-b border-[var(--divider)] pb-1.5",
+                  pinned && (cardDragging ? "cursor-grabbing" : "cursor-grab"),
+                )}
+              >
                 <span className="text-[12.5px] font-semibold text-[var(--text)]">{detailTitle ?? ariaLabel}</span>
                 {pinned && (
                   <button
                     type="button"
-                    onClick={() => setPinned(false)}
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onClick={() => {
+                      setPinned(false);
+                      onDragEnd?.();
+                    }}
                     aria-label={closeLabel}
                     title={closeLabel}
                     className="inline-flex h-5 w-5 items-center justify-center rounded-[6px] text-[var(--text-3)] transition-colors hover:bg-[var(--hover-2)] hover:text-[var(--text)] cursor-pointer"
@@ -639,7 +717,6 @@ export function TelemetryStack({
         aria-expanded={pinned}
         aria-pressed={pinned}
         aria-label={ariaLabel}
-        title={title}
         style={isVertical ? { height: verticalContainerHeight } : undefined}
         className={cn(
           "relative inline-flex items-center cursor-pointer rounded-full p-0 text-left",
@@ -656,7 +733,7 @@ export function TelemetryStack({
                 if (el) measureRefs.current.set(m.id, el);
                 else measureRefs.current.delete(m.id);
               }}
-              className="inline-flex h-6 items-center gap-1.5 border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums"
+              className="inline-flex h-6 items-center gap-1 border px-2 text-[11px] font-medium whitespace-nowrap tabular-nums"
             >
               {m.icon}
               <span>{m.label}</span>
@@ -688,13 +765,30 @@ export function TelemetryStack({
             })}
           </span>
         ) : (
-          /* 横向固定槽位（108px），4s 推牌轮换与悬停展开均 0px 改变工具栏宽度 */
+          /* 横向固定文档流槽位（124px），悬停原地向左扇形展开（0px 改变工具栏外框宽与位置） */
           <span
             style={{ width: TELEMETRY_HORIZONTAL_SLOT_WIDTH }}
-            className="pointer-events-none relative block h-7 shrink-0"
+            className={cn(
+              "relative flex h-7 shrink-0 items-center justify-end",
+              expanded ? "pointer-events-auto" : "pointer-events-none",
+            )}
           >
+            <motion.span
+              aria-hidden
+              initial={false}
+              animate={{
+                width: expanded
+                  ? Math.max(TELEMETRY_HORIZONTAL_SLOT_WIDTH, expandedLayout.totalExpanded + 12)
+                  : TELEMETRY_HORIZONTAL_SLOT_WIDTH,
+                opacity: expanded ? 1 : 0,
+              }}
+              transition={reduced ? { duration: 0 } : telemetry}
+              className="pointer-events-none absolute top-1/2 -right-1 h-[30px] -translate-y-1/2 rounded-full border border-[var(--edge)] bg-[var(--well)]"
+            />
             {metrics.map((m) => {
               const rank = rankById.get(m.id) ?? 0;
+              const mWidth = widths[m.id] ?? 68;
+              const expandedX = expandedLayout.offsets[m.id] ?? 0;
               const cycleStep = cyclePhase?.id === m.id ? cyclePhase.step : null;
               return (
                 <HorizontalDeckPill
@@ -702,7 +796,10 @@ export function TelemetryStack({
                   metric={m}
                   rank={rank}
                   total={metrics.length}
+                  mWidth={mWidth}
                   topWidth={topWidth}
+                  expandedX={expandedX}
+                  expanded={expanded}
                   reduced={reduced}
                   cycleStep={cycleStep}
                 />
@@ -711,44 +808,6 @@ export function TelemetryStack({
           </span>
         )}
       </button>
-
-      {/* 宽窗悬停：脱离工具栏文档流朝画面内侧悬浮展开紧凑横向指标条 */}
-      <AnimatePresence>
-        {showHoverBar && (
-          <div
-            className={cn(
-              "pointer-events-none absolute left-1/2 z-50 -translate-x-1/2",
-              dock === "bottom" ? "bottom-[calc(100%+10px)]" : "top-[calc(100%+10px)]",
-            )}
-          >
-            <motion.div
-              role="tooltip"
-              aria-label={ariaLabel}
-              initial={reduced ? false : { opacity: 0, scale: 0.94, y: dock === "bottom" ? 4 : -4 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={reduced ? undefined : { opacity: 0, scale: 0.94, y: dock === "bottom" ? 4 : -4 }}
-              transition={snappy}
-              style={{ transformOrigin: dock === "bottom" ? "center bottom" : "center top" }}
-              className="flex max-w-[calc(100vw-16px)] items-center gap-1.5 overflow-x-auto rounded-full border border-[var(--border-strong)] bg-[var(--surface-3)] px-2 py-1 shadow-[var(--shadow)]"
-            >
-              {metrics.map((m) => (
-                <span
-                  key={m.id}
-                  title={m.title}
-                  className={cn(
-                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
-                    SEVERITY_CLASS[m.severity ?? "normal"],
-                  )}
-                >
-                  <span className="shrink-0">{m.icon}</span>
-                  <span className="shrink-0 text-[var(--text-3)]">{m.label}</span>
-                  <span>{m.value}</span>
-                </span>
-              ))}
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
 
       {typeof document !== "undefined" ? createPortal(floatingCardPortal, document.body) : null}
     </div>
