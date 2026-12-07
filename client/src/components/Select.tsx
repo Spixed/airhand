@@ -1,8 +1,9 @@
 import { useCallback, useRef, useState, type KeyboardEvent } from "react";
-import { Check, ChevronDown } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import { useReducedMotionSpring } from "../lib/motion-physics";
+import { Check } from "lucide-react";
+import { ChevronDown as ChevronDownData, ChevronUp as ChevronUpData } from "lucide";
+import { AnimatePresence } from "motion/react";
 import { cn } from "./ui/cn";
+import { MorphIcon } from "./ui/MorphIcon";
 import { Popover } from "./Popover";
 
 export interface SelectOption<T extends string> {
@@ -33,7 +34,6 @@ export function Select<T extends string>({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const { snappy } = useReducedMotionSpring();
   const close = useCallback(() => setOpen(false), []);
   const current = options.find((o) => o.value === value) ?? options[0];
 
@@ -87,14 +87,9 @@ export function Select<T extends string>({
         onClick={() => setOpen((v) => !v)}
       >
         <span className="ellipsis">{current?.label ?? value}</span>
-        <motion.span
-          animate={{ rotate: open ? 180 : 0 }}
-          transition={snappy}
-          className="select-chevron inline-flex items-center justify-center"
-          aria-hidden
-        >
-          <ChevronDown size={14} strokeWidth={1.5} />
-        </motion.span>
+        <span className="select-chevron inline-flex items-center justify-center" aria-hidden>
+          <MorphIcon icon={open ? ChevronUpData : ChevronDownData} size={14} />
+        </span>
       </button>
       <AnimatePresence>
         {open && (

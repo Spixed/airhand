@@ -11,7 +11,7 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { openSession, removeRecentDevice, starDevice, updateDeviceMeta } from "../lib/actions";
 import type { SavedDevice } from "../lib/api";
 import { deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
@@ -353,7 +353,9 @@ export function DevicesView() {
         </Card>
       )}
 
-      {editing && <EditDeviceModal device={editing} onClose={() => setEditing(null)} />}
+      <AnimatePresence>
+        {editing && <EditDeviceModal key={editing.code} device={editing} onClose={() => setEditing(null)} />}
+      </AnimatePresence>
     </div>
   );
 }
@@ -379,6 +381,7 @@ function EditDeviceModal({ device, onClose }: { device: SavedDevice; onClose: ()
     <motion.div
       initial={BACKDROP_MOTION.initial}
       animate={BACKDROP_MOTION.animate}
+      exit={BACKDROP_MOTION.exit}
       transition={snappy}
       className="modal-backdrop"
       data-tauri-drag-region="false"
@@ -387,6 +390,7 @@ function EditDeviceModal({ device, onClose }: { device: SavedDevice; onClose: ()
       <motion.div
         initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
         animate={MODAL_MOTION.animate}
+        exit={reduced ? { opacity: 0 } : MODAL_MOTION.exit}
         transition={morph}
         className="modal"
         role="dialog"

@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Check,
-  Copy,
   Eye,
-  EyeOff,
   FolderOpen,
   Laptop,
   Monitor,
@@ -16,6 +13,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import {
+  Check as CheckData,
+  Copy as CopyData,
+  Eye as EyeData,
+  EyeOff as EyeOffData,
+} from "lucide";
 import { AnimatePresence, motion } from "motion/react";
 import {
   clearRecentDevices,
@@ -42,7 +45,6 @@ import {
 } from "../lib/invite";
 import {
   BACKDROP_MOTION,
-  ICON_MORPH_MOTION,
   MODAL_MOTION,
   useReducedMotionSpring,
 } from "../lib/motion-physics";
@@ -55,6 +57,7 @@ import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { cn } from "./ui/cn";
+import { MorphIcon } from "./ui/MorphIcon";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { Switch } from "./ui/Switch";
 
@@ -103,7 +106,6 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
   const [err, setErr] = useState<string | null>(null);
   const idTimer = useRef<number | undefined>(undefined);
   const shareTimer = useRef<number | undefined>(undefined);
-  const { reduced, snappy } = useReducedMotionSpring();
 
   useEffect(() => {
     return () => {
@@ -237,31 +239,11 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
                       : "text-[var(--text-3)] group-hover:bg-[var(--surface-3)] group-hover:text-[var(--text)]",
                   )}
                 >
-                  <AnimatePresence mode="wait" initial={false}>
-                    {copiedId ? (
-                      <motion.span
-                        key="check"
-                        initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
-                        animate={ICON_MORPH_MOTION.animate}
-                        exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
-                        transition={snappy}
-                        className="inline-flex items-center justify-center"
-                      >
-                        <Check size={14} strokeWidth={1.75} aria-hidden />
-                      </motion.span>
-                    ) : (
-                      <motion.span
-                        key="copy"
-                        initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
-                        animate={ICON_MORPH_MOTION.animate}
-                        exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
-                        transition={snappy}
-                        className="inline-flex items-center justify-center"
-                      >
-                        <Copy size={14} strokeWidth={1.5} aria-hidden />
-                      </motion.span>
-                    )}
-                  </AnimatePresence>
+                  <MorphIcon
+                    icon={copiedId ? CheckData : CopyData}
+                    size={14}
+                    strokeWidth={copiedId ? 1.75 : 1.5}
+                  />
                 </span>
               )}
             </button>
@@ -312,11 +294,7 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
                     disabled={!host.formattedTempPairingCode}
                     onClick={() => setRevealCode((v) => !v)}
                   >
-                    {revealCode ? (
-                      <EyeOff size={13} strokeWidth={1.5} aria-hidden />
-                    ) : (
-                      <Eye size={13} strokeWidth={1.5} aria-hidden />
-                    )}
+                    <MorphIcon icon={revealCode ? EyeOffData : EyeData} size={13} strokeWidth={1.5} />
                   </Button>
                   <Button
                     variant="ghost"
@@ -360,31 +338,11 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
                 "border-[var(--emerald-border)] bg-[var(--emerald-soft)] text-[var(--emerald)] hover:bg-[var(--emerald-soft)]",
             )}
           >
-            <AnimatePresence mode="wait" initial={false}>
-              {copiedShare ? (
-                <motion.span
-                  key="check"
-                  initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
-                  animate={ICON_MORPH_MOTION.animate}
-                  exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
-                  transition={snappy}
-                  className="inline-flex items-center justify-center"
-                >
-                  <Check size={14} strokeWidth={1.75} aria-hidden />
-                </motion.span>
-              ) : (
-                <motion.span
-                  key="copy"
-                  initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
-                  animate={ICON_MORPH_MOTION.animate}
-                  exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
-                  transition={snappy}
-                  className="inline-flex items-center justify-center"
-                >
-                  <Copy size={14} strokeWidth={1.5} aria-hidden />
-                </motion.span>
-              )}
-            </AnimatePresence>
+            <MorphIcon
+              icon={copiedShare ? CheckData : CopyData}
+              size={14}
+              strokeWidth={copiedShare ? 1.75 : 1.5}
+            />
             <span>{copiedShare ? t("host.copied") : t("host.copyShare")}</span>
           </Button>
         </div>
@@ -458,15 +416,18 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
         </div>
       )}
 
-      {fixedModal && <FixedCodeModal onClose={() => setFixedModal(false)} />}
-      {permTarget && (
-        <ControllerPermissionsModal
-          controller={permTarget}
-          uacAvailable={Boolean(host.uacAvailable)}
-          onClose={() => setPermTarget(null)}
-          onSave={(perms) => run(() => api.hostSessionGrantPermissions(permTarget.sessionId, perms))}
-        />
-      )}
+      <AnimatePresence>
+        {fixedModal && <FixedCodeModal key="fixed-code-modal" onClose={() => setFixedModal(false)} />}
+        {permTarget && (
+          <ControllerPermissionsModal
+            key={`perm-${permTarget.sessionId}`}
+            controller={permTarget}
+            uacAvailable={Boolean(host.uacAvailable)}
+            onClose={() => setPermTarget(null)}
+            onSave={(perms) => run(() => api.hostSessionGrantPermissions(permTarget.sessionId, perms))}
+          />
+        )}
+      </AnimatePresence>
     </Card>
   );
 }
@@ -495,6 +456,7 @@ function ControllerPermissionsModal({
     <motion.div
       initial={BACKDROP_MOTION.initial}
       animate={BACKDROP_MOTION.animate}
+      exit={BACKDROP_MOTION.exit}
       transition={snappy}
       className="modal-backdrop"
       data-tauri-drag-region="false"
@@ -503,6 +465,7 @@ function ControllerPermissionsModal({
       <motion.div
         initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
         animate={MODAL_MOTION.animate}
+        exit={reduced ? { opacity: 0 } : MODAL_MOTION.exit}
         transition={morph}
         className="modal"
         role="dialog"

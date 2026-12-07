@@ -2,7 +2,9 @@
 // * 服务器状态（ServerIndicator）：低调胶囊（状态圆点 + 在线状态/地址），点击打开服务器配置与详情浮层（ServerPanel / ServerForm）；
 // * 自动更新（UpdateGroup）、语言切换（LangSwitch）、路径复制（CopyButton）、快捷键列表（Keys）。
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import { AlertTriangle, Check, Copy, Pencil, RefreshCw, Server } from "lucide-react";
+import { AlertTriangle, Pencil, RefreshCw, Server } from "lucide-react";
+import { Check as CheckData, Copy as CopyData } from "lucide";
+import { AnimatePresence } from "motion/react";
 import { api, toProblem, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { focusActive } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
@@ -14,6 +16,7 @@ import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { cn } from "./ui/cn";
 import { Input, Textarea } from "./ui/Input";
+import { MorphIcon } from "./ui/MorphIcon";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { Switch } from "./ui/Switch";
 
@@ -185,7 +188,7 @@ export function CopyButton({ text }: { text: string }) {
         )
       }
     >
-      {done ? <Check size={12} strokeWidth={1.5} aria-hidden /> : <Copy size={12} strokeWidth={1.5} aria-hidden />}
+      <MorphIcon icon={done ? CheckData : CopyData} size={12} />
       <span>{t(done ? "menu.copied" : "menu.copy")}</span>
     </Button>
   );
@@ -260,7 +263,9 @@ export function ServerIndicator({ placement = "sidebar" }: { placement?: "sideba
           {app?.server && <span className="server-pill-addr ellipsis">{app.server}</span>}
         </span>
       </button>
-      {open && <ServerPanel placement={popoverPlacement} onClose={close} />}
+      <AnimatePresence>
+        {open && <ServerPanel key="server-panel" placement={popoverPlacement} onClose={close} />}
+      </AnimatePresence>
     </div>
   );
 }

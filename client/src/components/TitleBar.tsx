@@ -5,18 +5,20 @@
 // macOS 上最左边是系统的红绿灯按钮（没有 Logo），右边没有窗口按钮。
 // 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：按钮、标签（role="tab"）不会触发拖动。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { AlertTriangle, FolderOpen, LayoutGrid, Monitor, Moon, Plus, Sun, Terminal, X } from "lucide-react";
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { AlertTriangle, FolderOpen, LayoutGrid, Monitor, Plus, Terminal, X } from "lucide-react";
+import { Monitor as MonitorData, Moon as MoonData, Sun as SunData } from "lucide";
+import { LayoutGroup, motion } from "motion/react";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
-import { ICON_MORPH_MOTION, TAP_SPRING, useReducedMotionSpring } from "../lib/motion-physics";
+import { TAP_SPRING, useReducedMotionSpring } from "../lib/motion-physics";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { toggleQuickTheme, useThemeMode } from "../lib/theme";
 import type { RemoteSession } from "../lib/session";
 import { showGrid, store, useSession, useSessionTitle, useStore } from "../lib/store";
 import { Logo } from "./Logo";
+import { MorphIcon } from "./ui/MorphIcon";
 
 export function TitleBar() {
   const t = useT();
@@ -48,24 +50,12 @@ export function TitleBar() {
           onMouseDown={keepFocus}
           onClick={toggleQuickTheme}
         >
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.span
-              key={themeMode}
-              initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
-              animate={ICON_MORPH_MOTION.animate}
-              exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
-              transition={snappy}
-              className="inline-flex items-center justify-center"
-            >
-              {themeMode === "system" ? (
-                <Monitor size={15} strokeWidth={1.5} aria-hidden />
-              ) : themeMode === "light" ? (
-                <Sun size={15} strokeWidth={1.5} aria-hidden />
-              ) : (
-                <Moon size={15} strokeWidth={1.5} aria-hidden />
-              )}
-            </motion.span>
-          </AnimatePresence>
+          <MorphIcon
+            icon={
+              themeMode === "system" ? MonitorData : themeMode === "light" ? SunData : MoonData
+            }
+            size={15}
+          />
         </motion.button>
       </div>
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}

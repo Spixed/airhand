@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { motion } from "motion/react";
+import { useCallback, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { LayoutGroup, motion } from "motion/react";
 import { useReducedMotionSpring } from "../../lib/motion-physics";
 import { cn } from "./cn";
 
@@ -21,6 +21,8 @@ export interface SegmentedControlProps<T extends string> {
   className?: string;
 }
 
+const DRAG_THRESHOLD_PX = 3;
+
 export function SegmentedControl<T extends string>({
   value,
   options,
@@ -33,19 +35,87 @@ export function SegmentedControl<T extends string>({
 }: SegmentedControlProps<T>) {
   const sliderId = useId();
   const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const dragRef = useRef<{ startX: number; dragging: boolean } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
   const [pressedValue, setPressedValue] = useState<T | null>(null);
+  const [dragFollowX, setDragFollowX] = useState(0);
   const { reduced, snappy } = useReducedMotionSpring();
 
-  useEffect(() => {
-    if (pressedValue === null) return;
-    const release = () => setPressedValue(null);
-    window.addEventListener("pointerup", release);
-    window.addEventListener("pointercancel", release);
-    return () => {
-      window.removeEventListener("pointerup", release);
-      window.removeEventListener("pointercancel", release);
-    };
-  }, [pressedValue]);
+  const findOptionAtPoint = useCallback(
+    (clientX: number, clientY: number): { option: SegmentedOption<T>; centerOffset: number } | null => {
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      let bestOffset = 0;
+
+      for (let i = 0; i < options.length; i++) {
+        const opt = options[i];
+        const el = btnRefs.current[i];
+        if (!opt || opt.disabled || !el) continue;
+        const rect = el.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dist = wrap
+          ? Math.hypot(clientX - cx, clientY - cy)
+          : Math.abs(clientX - cx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+          bestOffset = Math.max(-4, Math.min(4, (clientX - cx) * 0.14));
+        }
+      }
+
+      if (bestIdx < 0) return null;
+      return { option: options[bestIdx], centerOffset: bestOffset };
+    },
+    [options, wrap],
+  );
+
+  const handleGroupPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const hit = findOptionAtPoint(e.clientX, e.clientY);
+    if (!hit) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = { startX: e.clientX, dragging: false };
+    setPressedValue(hit.option.value);
+    setDragFollowX(0);
+  };
+
+  const handleGroupPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    if (!d.dragging && Math.abs(e.clientX - d.startX) >= DRAG_THRESHOLD_PX) {
+      d.dragging = true;
+      suppressNextClickRef.current = true;
+    }
+    if (!d.dragging) return;
+
+    const hit = findOptionAtPoint(e.clientX, e.clientY);
+    if (!hit) return;
+    setPressedValue(hit.option.value);
+    setDragFollowX(hit.centerOffset);
+    if (hit.option.value !== value) {
+      onChange(hit.option.value);
+    }
+  };
+
+  const endGroupPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    dragRef.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (d.dragging) {
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 0);
+    } else {
+      suppressNextClickRef.current = false;
+    }
+    setPressedValue(null);
+    setDragFollowX(0);
+  };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
     const enabledIndices = options
@@ -77,60 +147,74 @@ export function SegmentedControl<T extends string>({
   };
 
   return (
-    <div
-      role="radiogroup"
-      aria-label={ariaLabel}
-      className={cn(
-        "isolate inline-flex items-center gap-1 rounded-[9px] border border-[var(--border)] bg-[var(--seg-bg)] p-[3px]",
-        wrap && "flex-wrap",
-        fullWidth && "flex w-full",
-        className,
-      )}
-    >
-      {options.map((opt, i) => {
-        const active = opt.value === value;
-        const squishing = active && pressedValue === opt.value && !reduced;
-        return (
-          <button
-            key={opt.value}
-            ref={(el) => {
-              btnRefs.current[i] = el;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            tabIndex={active ? 0 : -1}
-            disabled={opt.disabled}
-            title={opt.title}
-            onPointerDown={() => {
-              if (!opt.disabled) setPressedValue(opt.value);
-            }}
-            onKeyDown={(e) => handleKeyDown(e, i)}
-            onClick={() => {
-              if (!opt.disabled && opt.value !== value) onChange(opt.value);
-            }}
-            className={cn(
-              "relative inline-flex items-center justify-center rounded-[6px] font-medium whitespace-nowrap select-none cursor-pointer transition-colors duration-150",
-              "focus-visible:outline-2 focus-visible:outline-[var(--border-strong)] focus-visible:outline-offset-1",
-              "disabled:opacity-35 disabled:cursor-not-allowed",
-              fullWidth && "flex-1",
-              size === "sm" ? "min-h-[26px] px-2.5 py-1 text-[12px]" : "min-h-[30px] px-3.5 py-1 text-[12.5px]",
-              active ? "text-[var(--text)] font-semibold" : "text-[var(--text-2)] hover:text-[var(--text)]",
-            )}
-          >
-            {active && (
-              <motion.span
-                layoutId={sliderId}
-                animate={squishing ? { scaleX: 1.04, scaleY: 0.96 } : { scaleX: 1, scaleY: 1 }}
-                transition={snappy}
-                className="absolute inset-0 rounded-[6px] border border-[var(--border)] bg-[var(--seg-active)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-                aria-hidden
-              />
-            )}
-            <span className="relative z-[1]">{opt.label}</span>
-          </button>
-        );
-      })}
-    </div>
+    <LayoutGroup id={sliderId}>
+      <div
+        role="radiogroup"
+        aria-label={ariaLabel}
+        onPointerDown={handleGroupPointerDown}
+        onPointerMove={handleGroupPointerMove}
+        onPointerUp={endGroupPointer}
+        onPointerCancel={endGroupPointer}
+        onClickCapture={(e) => {
+          if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        className={cn(
+          "isolate inline-flex items-center gap-1 rounded-[9px] border border-[var(--border)] bg-[var(--seg-bg)] p-[3px] touch-none",
+          wrap && "flex-wrap",
+          fullWidth && "flex w-full",
+          className,
+        )}
+      >
+        {options.map((opt, i) => {
+          const active = opt.value === value;
+          const squishing = active && pressedValue !== null && !reduced;
+          return (
+            <button
+              key={opt.value}
+              ref={(el) => {
+                btnRefs.current[i] = el;
+              }}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              tabIndex={active ? 0 : -1}
+              disabled={opt.disabled}
+              title={opt.title}
+              onClick={() => {
+                if (!opt.disabled && opt.value !== value) onChange(opt.value);
+              }}
+              onKeyDown={(e) => handleKeyDown(e, i)}
+              className={cn(
+                "relative inline-flex items-center justify-center rounded-[6px] font-medium whitespace-nowrap select-none cursor-pointer transition-colors duration-150",
+                "focus-visible:outline-2 focus-visible:outline-[var(--border-strong)] focus-visible:outline-offset-1",
+                "disabled:opacity-35 disabled:cursor-not-allowed",
+                fullWidth && "flex-1",
+                size === "sm" ? "min-h-[26px] px-2.5 py-1 text-[12px]" : "min-h-[30px] px-3.5 py-1 text-[12.5px]",
+                active ? "text-[var(--text)] font-semibold" : "text-[var(--text-2)] hover:text-[var(--text)]",
+              )}
+            >
+              {active && (
+                <motion.span
+                  layoutId={sliderId}
+                  animate={
+                    squishing
+                      ? { x: dragFollowX, scaleX: 1.05, scaleY: 0.95 }
+                      : { x: 0, scaleX: 1, scaleY: 1 }
+                  }
+                  transition={snappy}
+                  className="absolute inset-0 rounded-[6px] border border-[var(--border)] bg-[var(--seg-active)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                  aria-hidden
+                />
+              )}
+              <span className="relative z-[1]">{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </LayoutGroup>
   );
 }

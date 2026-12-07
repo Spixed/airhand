@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
-  ChevronDown,
   Clipboard,
   Cpu,
   Keyboard,
@@ -15,6 +14,7 @@ import {
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
+import { ChevronDown as ChevronDownData, ChevronUp as ChevronUpData } from "lucide";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { updateDefaultMouseMode, updateDefaultQuality, updateGeneralSettings, updateToolbarDock } from "../lib/actions";
 import {
@@ -33,7 +33,7 @@ import {
 import { CODEC_PRIORITY } from "../lib/codec";
 import { setLang, useLang, useT, type Lang } from "../lib/i18n";
 import { errorText } from "../lib/messages";
-import { useReducedMotionSpring } from "../lib/motion-physics";
+import { SPRING_REDUCED, useReducedMotionSpring } from "../lib/motion-physics";
 import { OS } from "../lib/platform";
 import {
   CODEC_LABEL,
@@ -59,7 +59,9 @@ import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { cn } from "./ui/cn";
+import { MorphIcon } from "./ui/MorphIcon";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { Slider } from "./ui/Slider";
 import { Switch } from "./ui/Switch";
 
 const SECTIONS: SettingsTab[] = ["general", "security", "network", "about"];
@@ -70,6 +72,7 @@ export function SettingsView() {
   const { snappy } = useReducedMotionSpring();
   const rootRef = useRef<HTMLDivElement>(null);
   const stickyRef = useRef<HTMLDivElement>(null);
+  const ignoreScrollUntilRef = useRef(0);
   const sectionRefs = useRef<Record<SettingsTab, HTMLElement | null>>({
     general: null,
     security: null,
@@ -82,6 +85,7 @@ export function SettingsView() {
     if (!scroller) return;
 
     const onScroll = () => {
+      if (performance.now() < ignoreScrollUntilRef.current) return;
       const stickyBottom = stickyRef.current?.getBoundingClientRect().bottom ?? 0;
       const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
       if (atBottom) {
@@ -104,6 +108,7 @@ export function SettingsView() {
   }, []);
 
   const scrollToSection = (id: SettingsTab) => {
+    ignoreScrollUntilRef.current = performance.now() + 650;
     store.setSettingsTab(id);
     const scroller = rootRef.current?.closest(".console-content");
     const target = sectionRefs.current[id];
@@ -238,7 +243,7 @@ function GeneralSection() {
   const toolbarDock = useStore((s) => s.toolbarDock);
   const [err, setErr] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const { reduced, snappy, morph } = useReducedMotionSpring();
+  const { reduced, snappy } = useReducedMotionSpring();
 
   const patch = async (p: GeneralSettingsPatch) => {
     setErr(null);
@@ -429,31 +434,28 @@ function GeneralSection() {
                   <div className="mt-0.5 text-[12px] leading-snug text-[var(--text-2)]">{t("settings.comboNoteDesc")}</div>
                 </div>
               </div>
-              <motion.span
-                animate={{ rotate: shortcutsOpen ? 180 : 0 }}
-                transition={snappy}
-                className="inline-flex shrink-0 text-[var(--text-3)]"
-                aria-hidden
-              >
-                <ChevronDown size={15} strokeWidth={1.5} />
-              </motion.span>
+              <span className="inline-flex shrink-0 text-[var(--text-3)]" aria-hidden>
+                <MorphIcon icon={shortcutsOpen ? ChevronUpData : ChevronDownData} size={15} />
+              </span>
             </button>
             <AnimatePresence initial={false}>
               {shortcutsOpen && (
                 <motion.div
                   key="shortcuts-panel"
-                  initial={reduced ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.98 }}
-                  transition={morph}
-                  className="p-3.5"
+                  initial={reduced ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                  animate={{ height: "auto", opacity: 1 }}
+                  exit={reduced ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                  transition={{ height: SPRING_REDUCED, opacity: snappy }}
+                  className="overflow-hidden"
                 >
-                  <div className="am-keys m-0">
-                    <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
-                    <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
-                    <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
-                    <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
-                    <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
+                  <div className="p-3.5">
+                    <div className="am-keys m-0">
+                      <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
+                      <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
+                      <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
+                      <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
+                      <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
+                    </div>
                   </div>
                 </motion.div>
               )}
@@ -603,7 +605,9 @@ function SecuritySection() {
         </Card>
       </div>
 
-      {fixedModal && <FixedCodeModal onClose={() => setFixedModal(false)} />}
+      <AnimatePresence>
+        {fixedModal && <FixedCodeModal key="fixed-code-modal" onClose={() => setFixedModal(false)} />}
+      </AnimatePresence>
     </div>
   );
 }
@@ -696,14 +700,13 @@ function NetworkSection() {
 
             <span className="qp-label">{t("quality.bitrate")}</span>
             <div className="qp-bitrate">
-              <input
-                type="range"
+              <Slider
                 min={0}
                 max={100}
                 step={0.5}
                 value={toSlider(q.bitrateKbps)}
-                aria-label={t("quality.bitrate")}
-                onChange={(e) => patchQuality({ bitrateKbps: fromSlider(Number(e.target.value)) })}
+                ariaLabel={t("quality.bitrate")}
+                onChange={(val) => patchQuality({ bitrateKbps: fromSlider(val) })}
               />
               <span className="qp-value tabular-nums">{fmtKbps(q.bitrateKbps)}</span>
             </div>

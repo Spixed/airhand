@@ -23,6 +23,7 @@ import { store, useSession, useStore } from "../lib/store";
 import { Popover } from "./Popover";
 import { Badge } from "./ui/Badge";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { Slider } from "./ui/Slider";
 import { Switch } from "./ui/Switch";
 
 export { fmtKbps } from "../lib/presets";
@@ -121,15 +122,14 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
           <Label text={t("quality.bitrate")} hint={`0.5 ~ 100 Mbps · ${t("quality.idleHint")}`} />
           <div className="qp-bitrate">
-            <input
-              type="range"
+            <Slider
               min={0}
               max={100}
               step={0.5}
               value={toSlider(draftKbps)}
-              aria-label={t("quality.bitrate")}
-              onChange={(e) => {
-                const k = fromSlider(Number(e.target.value));
+              ariaLabel={t("quality.bitrate")}
+              onChange={(val) => {
+                const k = fromSlider(val);
                 setDraftKbps(k);
                 clearTimeout(timer.current);
                 timer.current = window.setTimeout(() => apply({ bitrateKbps: k }), 250);

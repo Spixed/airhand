@@ -2,42 +2,42 @@ import { useSyncExternalStore } from "react";
 import type { Transition } from "motion/react";
 
 /**
- * 全站 Liquid Glass 物理弹簧预设（纯 GPU 合成属性 transform / opacity，无空闲 rAF）。
+ * 全站 Liquid 物理弹簧预设（适度欠阻尼，纯 GPU 合成属性 transform / opacity，零空闲 rAF）。
  *
- * - SPRING_SNAPPY: 按钮按压回弹、Switch 滑块、SegmentedControl / Sidebar 指示条、图标形变
- * - SPRING_MORPH: Popover / Select / Modal 从触发源生长弹出与收回、主视图切换、卡片形变
+ * - SPRING_SNAPPY: 按钮磁吸按压、Switch 拉长拖拽、SegmentedControl / Sidebar 指示条、Slider 抬起、图标形变
+ * - SPRING_MORPH: Popover / Select / Modal 从触发源弹性生长与收回、主视图切换、卡片形变
  * - SPRING_SETTLE: 拖拽松手吸附落位、牌堆洗牌归位
  * - SPRING_REDUCED: prefers-reduced-motion: reduce 时的无过冲高阻尼降级过渡
  */
 export const SPRING_SNAPPY: Transition = {
   type: "spring",
-  stiffness: 420,
-  damping: 30,
-  mass: 0.8,
+  stiffness: 500,
+  damping: 24,
+  mass: 0.75,
 };
 
 export const SPRING_MORPH: Transition = {
   type: "spring",
-  stiffness: 320,
-  damping: 26,
-  mass: 0.95,
+  stiffness: 360,
+  damping: 22,
+  mass: 0.9,
 };
 
 export const SPRING_SETTLE: Transition = {
   type: "spring",
-  stiffness: 240,
-  damping: 22,
+  stiffness: 280,
+  damping: 20,
   mass: 1.0,
 };
 
 export const SPRING_REDUCED: Transition = {
   type: "spring",
-  stiffness: 480,
-  damping: 48,
+  stiffness: 500,
+  damping: 50,
   mass: 1.0,
 };
 
-export const TAP_SPRING = { scale: 0.96 } as const;
+export const TAP_SPRING = { scale: 0.94 } as const;
 
 export const BACKDROP_MOTION = {
   initial: { opacity: 0 },
@@ -46,9 +46,15 @@ export const BACKDROP_MOTION = {
 } as const;
 
 export const MODAL_MOTION = {
-  initial: { opacity: 0, scale: 0.94, y: 8 },
+  initial: { opacity: 0, scale: 0.88, y: 10 },
   animate: { opacity: 1, scale: 1, y: 0 },
-  exit: { opacity: 0, scale: 0.94, y: 8 },
+  exit: { opacity: 0, scale: 0.9, y: 6 },
+} as const;
+
+export const POPOVER_MOTION = {
+  initial: { opacity: 0, scale: 0.88 },
+  animate: { opacity: 1, scale: 1 },
+  exit: { opacity: 0, scale: 0.9 },
 } as const;
 
 export const VIEW_SWITCH_MOTION = {
@@ -82,6 +88,15 @@ export function popoverMotionForDirection(
           ? { x: 0, y: 6 }
           : { x: 0, y: -6 };
 
+  const exitOffset =
+    direction === "left"
+      ? { x: 4, y: 0 }
+      : direction === "right"
+        ? { x: -4, y: 0 }
+        : direction === "top"
+          ? { x: 0, y: 4 }
+          : { x: 0, y: -4 };
+
   const transformOrigin =
     direction === "right"
       ? "left top"
@@ -96,9 +111,9 @@ export function popoverMotionForDirection(
             : "right top";
 
   return {
-    initial: { opacity: 0, scale: 0.94, ...offset },
+    initial: { opacity: 0, scale: 0.88, ...offset },
     animate: { opacity: 1, scale: 1, x: 0, y: 0 },
-    exit: { opacity: 0, scale: 0.94, ...offset },
+    exit: { opacity: 0, scale: 0.9, ...exitOffset },
     transformOrigin,
   };
 }

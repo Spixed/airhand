@@ -1,5 +1,5 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import {
   Activity,
   AlertTriangle,
@@ -7,36 +7,39 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
   Clipboard,
   Clock,
   Cpu,
-  Gamepad2,
   Gauge,
   GripHorizontal,
   GripVertical,
   Hand,
   Keyboard,
-  Maximize2,
-  Mic,
-  MicOff,
-  Minimize2,
   Monitor,
-  Mouse,
-  MousePointer,
   Power,
   RefreshCw,
   Scan,
-  Shield,
-  ShieldOff,
   SlidersHorizontal,
   TriangleAlert,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
+import {
+  ChevronDown as ChevronDownData,
+  ChevronLeft as ChevronLeftData,
+  ChevronRight as ChevronRightData,
+  ChevronUp as ChevronUpData,
+  Gamepad2 as Gamepad2Data,
+  Maximize2 as Maximize2Data,
+  Mic as MicData,
+  MicOff as MicOffData,
+  Minimize2 as Minimize2Data,
+  Mouse as MouseData,
+  MousePointer as MousePointerData,
+  Shield as ShieldData,
+  ShieldOff as ShieldOffData,
+  Volume2 as Volume2Data,
+  VolumeX as VolumeXData,
+} from "lucide";
 import { closeTab, fmtCode, toggleFullscreen, updateToolbarDock } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
@@ -54,6 +57,7 @@ import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { FluidTooltipAnchor, FluidTooltipGroup } from "./ui/FluidTooltip";
+import { MorphIcon } from "./ui/MorphIcon";
 import { Switch } from "./ui/Switch";
 import { TelemetryStack, type TelemetryDetailRow, type TelemetryMetric } from "./ui/TelemetryStack";
 
@@ -124,7 +128,11 @@ const combosFor = (platform: Platform | null, os: string) => {
 type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
-const MOUSE_ICONS: Record<MouseMode, typeof Mouse> = { auto: Mouse, desktop: MousePointer, game: Gamepad2 };
+const MOUSE_ICON_DATA: Record<MouseMode, typeof MouseData> = {
+  auto: MouseData,
+  desktop: MousePointerData,
+  game: Gamepad2Data,
+};
 
 /** 顶端热区的高度（和 .hot-edge 一致） */
 const HOT_EDGE = 6;
@@ -229,6 +237,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       s.closedReason?.kind === "hostKeyChanged");
   const sessionViewRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
+  const toolbarLayoutId = useId();
   const suppressClickRef = useRef(false);
   const [sessionManualDock, setSessionManualDock] = useState<ToolbarDock | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 1280, height: 720 });
@@ -377,7 +386,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
-  const MouseIcon = MOUSE_ICONS[s.mouseMode];
+  const mouseIconData = MOUSE_ICON_DATA[s.mouseMode];
   // 同时看着好几个显示器（多屏）
   const showingAll = s.allDisplays && s.shown.length > 1;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
@@ -568,23 +577,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
     st.width,
   ]);
 
-  const EarArrowIcon =
+  const EarArrowIconData =
     toolbarDock === "bottom"
-      ? ChevronUp
+      ? ChevronUpData
       : toolbarDock === "left"
-        ? ChevronRight
+        ? ChevronRightData
         : toolbarDock === "right"
-          ? ChevronLeft
-          : ChevronDown;
+          ? ChevronLeftData
+          : ChevronDownData;
 
-  const CollapseArrowIcon =
+  const CollapseArrowIconData =
     toolbarDock === "bottom"
-      ? ChevronDown
+      ? ChevronDownData
       : toolbarDock === "left"
-        ? ChevronLeft
+        ? ChevronLeftData
         : toolbarDock === "right"
-          ? ChevronRight
-          : ChevronUp;
+          ? ChevronRightData
+          : ChevronUpData;
 
   const { reduced: reducedMotion, morph: toolbarMorphSpring, settle: toolbarSettleSpring } = useReducedMotionSpring();
   const immersiveHidden = immersive && !revealed && menu === null && !telemetryPinned && dragState === null;
@@ -631,32 +640,33 @@ export function SessionView({ s }: { s: RemoteSession }) {
       )}
       {dragState && <div className={`toolbar-snap-preview edge-${dragState.previewDock}`} aria-hidden />}
       <PopoverDockProvider dock={toolbarDock}>
-        <motion.header
-          ref={toolbarRef}
-          layout={!dragState && !reducedMotion}
-          initial={false}
-          animate={toolbarAnimate}
-          transition={toolbarTransition}
-          onPointerDown={(e) => beginEdgeDrag(e, effectiveCollapsed ? "ear" : "toolbar")}
-          onClickCapture={blockDragClick}
-          className={`toolbar dock-${toolbarDock} ${verticalDock ? "vertical" : "horizontal"} ${compactHorizontal ? "compact" : ""} ${revealed || telemetryPinned ? "revealed" : ""} ${effectiveCollapsed ? "collapsed-ear" : ""} ${dragState ? "dragging" : ""}`}
-          style={{ pointerEvents: immersiveHidden ? "none" : "auto" }}
-        >
-          {effectiveCollapsed ? (
-            <button
-              type="button"
-              className="toolbar-ear-btn"
-              onClick={() => {
-                setCollapsed(false);
-                s.focus();
-              }}
-              aria-label={t("toolbar.expand")}
-              title={t("toolbar.expand")}
-            >
-              <span className={`dot ${s.state}`} />
-              <EarArrowIcon size={13} strokeWidth={1.75} aria-hidden />
-            </button>
-          ) : (
+        <LayoutGroup id={toolbarLayoutId}>
+          <motion.header
+            ref={toolbarRef}
+            layout={!dragState && !reducedMotion}
+            initial={false}
+            animate={toolbarAnimate}
+            transition={toolbarTransition}
+            onPointerDown={(e) => beginEdgeDrag(e, effectiveCollapsed ? "ear" : "toolbar")}
+            onClickCapture={blockDragClick}
+            className={`toolbar dock-${toolbarDock} ${verticalDock ? "vertical" : "horizontal"} ${compactHorizontal ? "compact" : ""} ${revealed || telemetryPinned ? "revealed" : ""} ${effectiveCollapsed ? "collapsed-ear" : ""} ${dragState ? "dragging" : ""}`}
+            style={{ pointerEvents: immersiveHidden ? "none" : "auto" }}
+          >
+            {effectiveCollapsed ? (
+              <button
+                type="button"
+                className="toolbar-ear-btn"
+                onClick={() => {
+                  setCollapsed(false);
+                  s.focus();
+                }}
+                aria-label={t("toolbar.expand")}
+                title={t("toolbar.expand")}
+              >
+                <span className={`dot ${s.state}`} />
+                <MorphIcon icon={EarArrowIconData} size={13} strokeWidth={1.75} />
+              </button>
+            ) : (
             <>
               <motion.button
                 layout={itemLayoutProp}
@@ -693,7 +703,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         </>
                       )}
                     </button>
-                    {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
+                    <AnimatePresence>
+                      {menu === "sessions" && <SessionSwitcher key="sessions" current={s} onClose={closeMenu} />}
+                    </AnimatePresence>
                   </div>
                 ) : (
                   <div className="addr-title" title={verticalDock ? `${title} · ${fmtCode(s.code)}` : undefined}>
@@ -762,80 +774,82 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         )}
                       </button>
                     </FluidTooltipAnchor>
-              {menu === "display" && (
-                <Dropdown onClose={closeMenu} className="display-menu">
-                  {s.displays.map((d) => {
-                    const popped = s.isPopped(d.index);
-                    const canPop = s.canPopOut(d.index);
-                    return (
-                      <div key={d.index} className="dd-row">
-                        <button
-                          className={`dd-item ${(showingAll ? s.shown.includes(d.index) : d.index === s.currentDisplay) ? "active" : ""}`}
-                          onClick={() => {
-                            // 点一个显示器：只看它；它在单独的窗口里时切到那个窗口
-                            if (popped) {
-                              setMenu(null);
-                              s.focusPopout(d.index);
-                              return;
-                            }
-                            s.selectDisplay(d.index);
-                            closeMenu();
-                          }}
-                        >
-                          <span>
-                            {t("session.display", { n: d.index + 1 })}
-                            {d.primary ? t("session.primary") : ""}
-                            {popped && <span className="muted small block">{t("session.inWindow")}</span>}
-                          </span>
-                          <span className="muted small tabular-nums">
-                            {d.width}×{d.height}
-                          </span>
-                        </button>
-                        {(popped || canPop) && (
-                          // 放到单独的窗口里 / 放回来（要在点击里开窗口：浏览器只在用户操作里让开）
+              <AnimatePresence>
+                {menu === "display" && (
+                  <Dropdown key="display" onClose={closeMenu} className="display-menu">
+                    {s.displays.map((d) => {
+                      const popped = s.isPopped(d.index);
+                      const canPop = s.canPopOut(d.index);
+                      return (
+                        <div key={d.index} className="dd-row">
                           <button
-                            className="dd-icon"
-                            title={popped ? t("session.popIn") : t("session.popOut")}
+                            className={`dd-item ${(showingAll ? s.shown.includes(d.index) : d.index === s.currentDisplay) ? "active" : ""}`}
                             onClick={() => {
+                              // 点一个显示器：只看它；它在单独的窗口里时切到那个窗口
                               if (popped) {
-                                s.dockDisplay(d.index);
-                                closeMenu();
-                              } else {
                                 setMenu(null);
-                                if (!s.popOut(d.index)) setToast(t("session.popOutFailed"));
+                                s.focusPopout(d.index);
+                                return;
                               }
+                              s.selectDisplay(d.index);
+                              closeMenu();
                             }}
                           >
-                            {popped ? <ArrowDownLeft size={15} strokeWidth={1.5} aria-hidden /> : <ArrowUpRight size={15} strokeWidth={1.5} aria-hidden />}
+                            <span>
+                              {t("session.display", { n: d.index + 1 })}
+                              {d.primary ? t("session.primary") : ""}
+                              {popped && <span className="muted small block">{t("session.inWindow")}</span>}
+                            </span>
+                            <span className="muted small tabular-nums">
+                              {d.width}×{d.height}
+                            </span>
                           </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {s.canShowAll && (
-                    <>
-                      <div className="dd-sep" />
-                      <label className="dd-item toggle">
-                        <span>
-                          {t("session.showAll")}
-                          <span className="muted small block">{t("session.showAllHint")}</span>
-                          {s.displays.length > s.maxStreams && (
-                            <span className="muted small block">{t("session.showAllLimit", { n: s.maxStreams })}</span>
+                          {(popped || canPop) && (
+                            // 放到单独的窗口里 / 放回来（要在点击里开窗口：浏览器只在用户操作里让开）
+                            <button
+                              className="dd-icon"
+                              title={popped ? t("session.popIn") : t("session.popOut")}
+                              onClick={() => {
+                                if (popped) {
+                                  s.dockDisplay(d.index);
+                                  closeMenu();
+                                } else {
+                                  setMenu(null);
+                                  if (!s.popOut(d.index)) setToast(t("session.popOutFailed"));
+                                }
+                              }}
+                            >
+                              {popped ? <ArrowDownLeft size={15} strokeWidth={1.5} aria-hidden /> : <ArrowUpRight size={15} strokeWidth={1.5} aria-hidden />}
+                            </button>
                           )}
-                        </span>
-                        <Switch
-                          checked={s.allDisplays}
-                          onCheckedChange={(checked) => {
-                            s.setAllDisplays(checked);
-                            s.focus();
-                          }}
-                        />
-                      </label>
-                      <div className="dd-foot muted small">{t("session.popOutHint")}</div>
-                    </>
-                  )}
-                </Dropdown>
-              )}
+                        </div>
+                      );
+                    })}
+                    {s.canShowAll && (
+                      <>
+                        <div className="dd-sep" />
+                        <label className="dd-item toggle">
+                          <span>
+                            {t("session.showAll")}
+                            <span className="muted small block">{t("session.showAllHint")}</span>
+                            {s.displays.length > s.maxStreams && (
+                              <span className="muted small block">{t("session.showAllLimit", { n: s.maxStreams })}</span>
+                            )}
+                          </span>
+                          <Switch
+                            checked={s.allDisplays}
+                            onCheckedChange={(checked) => {
+                              s.setAllDisplays(checked);
+                              s.focus();
+                            }}
+                          />
+                        </label>
+                        <div className="dd-foot muted small">{t("session.popOutHint")}</div>
+                      </>
+                    )}
+                  </Dropdown>
+                )}
+              </AnimatePresence>
             </motion.div>
           )}
 
@@ -851,7 +865,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 {!verticalDock && !compactHorizontal && <span className="tb-btn-label">{t("session.quality")}</span>}
               </button>
             </FluidTooltipAnchor>
-            {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
+            <AnimatePresence>
+              {menu === "quality" && <QualityPanel key="quality" s={s} onClose={closeMenu} />}
+            </AnimatePresence>
           </motion.div>
 
           <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
@@ -865,54 +881,56 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 <Keyboard size={16} strokeWidth={1.5} aria-hidden />
               </button>
             </FluidTooltipAnchor>
-            {menu === "keys" && (
-              <Dropdown onClose={closeMenu}>
-                {s.hostActions.length > 0
-                  ? // 手机：系统操作（返回、主页……），对方列出了哪些就显示哪些
-                    s.hostActions.map((a) => (
-                      <button
-                        key={a}
-                        className="dd-item"
-                        onClick={() => {
-                          s.sendSystem(a);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      >
-                        {t(`action.${a}` as const)}
-                      </button>
-                    ))
-                  : combosFor(s.hostPlatform, s.hostOs).map((c) => (
-                      <button
-                        key={c.label}
-                        className="dd-item"
-                        onClick={() => {
-                          s.sendCombo(c.keys);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      >
-                        {t(c.label)}
-                      </button>
-                    ))}
-                {s.hostPlatform === "mac" && (
-                  <>
-                    <div className="dd-sep" />
-                    <label className="dd-item toggle">
-                      <span>{t("session.swapCtrlCommand")}</span>
-                      <Switch
-                        checked={s.swapCtrlCommand}
-                        onCheckedChange={(checked) => {
-                          s.setSwapCtrlCommand(checked);
-                          closeMenu();
-                          s.focus();
-                        }}
-                      />
-                    </label>
-                  </>
-                )}
-              </Dropdown>
-            )}
+            <AnimatePresence>
+              {menu === "keys" && (
+                <Dropdown key="keys" onClose={closeMenu}>
+                  {s.hostActions.length > 0
+                    ? // 手机：系统操作（返回、主页……），对方列出了哪些就显示哪些
+                      s.hostActions.map((a) => (
+                        <button
+                          key={a}
+                          className="dd-item"
+                          onClick={() => {
+                            s.sendSystem(a);
+                            closeMenu();
+                            s.focus();
+                          }}
+                        >
+                          {t(`action.${a}` as const)}
+                        </button>
+                      ))
+                    : combosFor(s.hostPlatform, s.hostOs).map((c) => (
+                        <button
+                          key={c.label}
+                          className="dd-item"
+                          onClick={() => {
+                            s.sendCombo(c.keys);
+                            closeMenu();
+                            s.focus();
+                          }}
+                        >
+                          {t(c.label)}
+                        </button>
+                      ))}
+                  {s.hostPlatform === "mac" && (
+                    <>
+                      <div className="dd-sep" />
+                      <label className="dd-item toggle">
+                        <span>{t("session.swapCtrlCommand")}</span>
+                        <Switch
+                          checked={s.swapCtrlCommand}
+                          onCheckedChange={(checked) => {
+                            s.setSwapCtrlCommand(checked);
+                            closeMenu();
+                            s.focus();
+                          }}
+                        />
+                      </label>
+                    </>
+                  )}
+                </Dropdown>
+              )}
+            </AnimatePresence>
           </motion.div>
 
           <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
@@ -927,37 +945,39 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 {s.clipboardSync && <span className="tb-dot" />}
               </button>
             </FluidTooltipAnchor>
-            {menu === "clipboard" && (
-              <Dropdown onClose={closeMenu}>
-                <label className="dd-item toggle">
-                  <span>
-                    {t("session.clipSync")}
-                    <span className="muted small block">
-                      {t(api.kind === "web" ? "session.clipSyncHintWeb" : "session.clipSyncHint")}
+            <AnimatePresence>
+              {menu === "clipboard" && (
+                <Dropdown key="clipboard" onClose={closeMenu}>
+                  <label className="dd-item toggle">
+                    <span>
+                      {t("session.clipSync")}
+                      <span className="muted small block">
+                        {t(api.kind === "web" ? "session.clipSyncHintWeb" : "session.clipSyncHint")}
+                      </span>
+                      <span className="muted small block">
+                        {t(api.kind === "web" ? "session.clipFilesHintWeb" : "session.clipFilesHint")}
+                      </span>
                     </span>
-                    <span className="muted small block">
-                      {t(api.kind === "web" ? "session.clipFilesHintWeb" : "session.clipFilesHint")}
+                    <Switch
+                      checked={s.clipboardSync}
+                      onCheckedChange={(checked) => s.setClipboardSync(checked)}
+                    />
+                  </label>
+                  <button
+                    className="dd-item"
+                    onClick={() => {
+                      closeMenu();
+                      void typeClipboard();
+                    }}
+                  >
+                    <span>
+                      {t("session.clipType")}
+                      <span className="muted small block">{t("session.clipTypeHint")}</span>
                     </span>
-                  </span>
-                  <Switch
-                    checked={s.clipboardSync}
-                    onCheckedChange={(checked) => s.setClipboardSync(checked)}
-                  />
-                </label>
-                <button
-                  className="dd-item"
-                  onClick={() => {
-                    closeMenu();
-                    void typeClipboard();
-                  }}
-                >
-                  <span>
-                    {t("session.clipType")}
-                    <span className="muted small block">{t("session.clipTypeHint")}</span>
-                  </span>
-                </button>
-              </Dropdown>
-            )}
+                  </button>
+                </Dropdown>
+              )}
+            </AnimatePresence>
           </motion.div>
           <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
             <FluidTooltipAnchor id="audio" label={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}>
@@ -967,7 +987,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 aria-label={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
                 onClick={() => toggleMenu("audio")}
               >
-                {s.audioEnabled ? <Volume2 size={16} strokeWidth={1.5} aria-hidden /> : <VolumeX size={16} strokeWidth={1.5} aria-hidden />}
+                <MorphIcon icon={s.audioEnabled ? Volume2Data : VolumeXData} size={16} strokeWidth={1.5} />
                 {s.audioEnabled && s.audioError !== null ? (
                   <span className="tb-dot warn" />
                 ) : (
@@ -975,32 +995,34 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 )}
               </button>
             </FluidTooltipAnchor>
-            {menu === "audio" && (
-              <Dropdown onClose={closeMenu} className="audio-menu">
-                <label className="dd-item toggle">
-                  <span>
-                    {t("session.playSound")}
-                    <span className="muted small block">{audioHint(s)}</span>
-                  </span>
-                  <Switch
-                    checked={s.audioEnabled}
-                    onCheckedChange={(checked) => s.setAudioEnabled(checked)}
-                  />
-                </label>
-                <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
-                  <span>
-                    {t("session.avSync")}
-                    <span className="muted small block">{t("session.avSyncHint")}</span>
-                    <span className="muted small block">{syncHint(s)}</span>
-                  </span>
-                  <Switch
-                    checked={s.avSync}
-                    disabled={!s.audioEnabled}
-                    onCheckedChange={(checked) => s.setAvSync(checked)}
-                  />
-                </label>
-              </Dropdown>
-            )}
+            <AnimatePresence>
+              {menu === "audio" && (
+                <Dropdown key="audio" onClose={closeMenu} className="audio-menu">
+                  <label className="dd-item toggle">
+                    <span>
+                      {t("session.playSound")}
+                      <span className="muted small block">{audioHint(s)}</span>
+                    </span>
+                    <Switch
+                      checked={s.audioEnabled}
+                      onCheckedChange={(checked) => s.setAudioEnabled(checked)}
+                    />
+                  </label>
+                  <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
+                    <span>
+                      {t("session.avSync")}
+                      <span className="muted small block">{t("session.avSyncHint")}</span>
+                      <span className="muted small block">{syncHint(s)}</span>
+                    </span>
+                    <Switch
+                      checked={s.avSync}
+                      disabled={!s.audioEnabled}
+                      onCheckedChange={(checked) => s.setAvSync(checked)}
+                    />
+                  </label>
+                </Dropdown>
+              )}
+            </AnimatePresence>
           </motion.div>
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
@@ -1012,24 +1034,26 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   aria-label={s.micLive ? t("session.micOn") : t("session.mic")}
                   onClick={() => toggleMenu("mic")}
                 >
-                  {s.micEnabled ? <Mic size={16} strokeWidth={1.5} aria-hidden /> : <MicOff size={16} strokeWidth={1.5} aria-hidden />}
+                  <MorphIcon icon={s.micEnabled ? MicData : MicOffData} size={16} strokeWidth={1.5} />
                   {micProblem(s) ? <span className="tb-dot warn" /> : s.micLive && <span className="tb-dot" />}
                 </button>
               </FluidTooltipAnchor>
-              {menu === "mic" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <label className="dd-item toggle">
-                    <span>
-                      {t("mic.send")}
-                      <span className="muted small block">{micHint(s)}</span>
-                    </span>
-                    <Switch
-                      checked={s.micEnabled}
-                      onCheckedChange={(checked) => s.setMicEnabled(checked)}
-                    />
-                  </label>
-                </Dropdown>
-              )}
+              <AnimatePresence>
+                {menu === "mic" && (
+                  <Dropdown key="mic" onClose={closeMenu} className="audio-menu">
+                    <label className="dd-item toggle">
+                      <span>
+                        {t("mic.send")}
+                        <span className="muted small block">{micHint(s)}</span>
+                      </span>
+                      <Switch
+                        checked={s.micEnabled}
+                        onCheckedChange={(checked) => s.setMicEnabled(checked)}
+                      />
+                    </label>
+                  </Dropdown>
+                )}
+              </AnimatePresence>
             </motion.div>
           )}
           {s.privacyState !== null && (
@@ -1042,7 +1066,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   aria-label={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
                   onClick={() => toggleMenu("privacy")}
                 >
-                  {privacyActive(s) ? <Shield size={16} strokeWidth={1.5} aria-hidden /> : <ShieldOff size={16} strokeWidth={1.5} aria-hidden />}
+                  <MorphIcon icon={privacyActive(s) ? ShieldData : ShieldOffData} size={16} strokeWidth={1.5} />
                   {s.privacyState === "failed" ? (
                     <span className="tb-dot warn" />
                   ) : (
@@ -1050,27 +1074,29 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   )}
                 </button>
               </FluidTooltipAnchor>
-              {menu === "privacy" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`}>
-                    <span>
-                      {t("privacy.toggle")}
-                      <span className="muted small block">{privacyHint(s)}</span>
-                    </span>
-                    <Switch
-                      checked={privacyActive(s)}
-                      disabled={!privacyUsable(s)}
-                      onCheckedChange={(checked) => s.setPrivacy(checked)}
-                    />
-                  </label>
-                  {privacyUsable(s) && (
-                    <>
-                      <div className="dd-sep" />
-                      <div className="dd-foot muted small">{t("privacy.note")}</div>
-                    </>
-                  )}
-                </Dropdown>
-              )}
+              <AnimatePresence>
+                {menu === "privacy" && (
+                  <Dropdown key="privacy" onClose={closeMenu} className="audio-menu">
+                    <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`}>
+                      <span>
+                        {t("privacy.toggle")}
+                        <span className="muted small block">{privacyHint(s)}</span>
+                      </span>
+                      <Switch
+                        checked={privacyActive(s)}
+                        disabled={!privacyUsable(s)}
+                        onCheckedChange={(checked) => s.setPrivacy(checked)}
+                      />
+                    </label>
+                    {privacyUsable(s) && (
+                      <>
+                        <div className="dd-sep" />
+                        <div className="dd-foot muted small">{t("privacy.note")}</div>
+                      </>
+                    )}
+                  </Dropdown>
+                )}
+              </AnimatePresence>
             </motion.div>
           )}
           {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
@@ -1083,10 +1109,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   aria-label={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}
                   onClick={() => toggleMenu("mouse")}
                 >
-                  <MouseIcon size={16} strokeWidth={1.5} aria-hidden />
+                  <MorphIcon icon={mouseIconData} size={16} strokeWidth={1.5} />
                 </button>
               </FluidTooltipAnchor>
-              {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
+              <AnimatePresence>
+                {menu === "mouse" && <MouseMenu key="mouse" s={s} onClose={closeMenu} />}
+              </AnimatePresence>
             </motion.div>
           )}
           <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
@@ -1100,7 +1128,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 <Scan size={16} strokeWidth={1.5} aria-hidden />
               </button>
             </FluidTooltipAnchor>
-            {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
+            <AnimatePresence>
+              {menu === "scale" && <ScaleMenu key="scale" s={s} onClose={closeMenu} />}
+            </AnimatePresence>
           </motion.div>
           {!s.canControl && (
             <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="inline-flex items-center gap-1.5">
@@ -1133,7 +1163,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 aria-label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
                 onClick={fullscreen}
               >
-                {immersive ? <Minimize2 size={16} strokeWidth={1.5} aria-hidden /> : <Maximize2 size={16} strokeWidth={1.5} aria-hidden />}
+                <MorphIcon icon={immersive ? Minimize2Data : Maximize2Data} size={16} strokeWidth={1.5} />
               </button>
             </FluidTooltipAnchor>
           </motion.div>
@@ -1164,7 +1194,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     s.focus();
                   }}
                 >
-                  <CollapseArrowIcon size={15} strokeWidth={1.6} aria-hidden />
+                  <MorphIcon icon={CollapseArrowIconData} size={15} strokeWidth={1.6} />
                 </button>
               </FluidTooltipAnchor>
             </motion.div>
@@ -1172,7 +1202,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </FluidTooltipGroup>
             </>
           )}
-        </motion.header>
+          </motion.header>
+        </LayoutGroup>
       </PopoverDockProvider>
 
       <div
@@ -1311,7 +1342,7 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
     <Dropdown onClose={onClose} className="mouse-menu">
       <div className="dd-title pop-title">{t("mouse.title")}</div>
       {MOUSE_MODES.map((m) => {
-        const Icon = MOUSE_ICONS[m];
+        const iconData = MOUSE_ICON_DATA[m];
         return (
           <button
             key={m}
@@ -1322,7 +1353,7 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
               onClose();
             }}
           >
-            <Icon size={18} />
+            <MorphIcon icon={iconData} size={18} strokeWidth={1.5} />
             <span>
               {t(`mouse.${m}`)}
               <span className="muted small block">{t(`mouse.${m}.hint`)}</span>
