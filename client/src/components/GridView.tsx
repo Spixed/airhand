@@ -18,7 +18,7 @@ export function GridView() {
   return (
     <div className="grid-view">
       <div className="grid-head muted small tabular-nums">{t("grid.summary", { n })}</div>
-      <div className="grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+      <div className="session-grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
         {sessions.map((s) => (
           <Tile key={s.id} s={s} />
         ))}

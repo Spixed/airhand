@@ -382,7 +382,7 @@ export function HostPopup() {
     return () => ro.disconnect();
   }, [reportHitRect]);
 
-  // 展开触发右下角微弹（0.92 -> 1）；收起延迟约 140ms 后向右下角轻沉 5px 再按弹性回位
+  // 展开触发右下角微弹（0.96 -> 1）；收起随胶囊收缩同步向右下角平滑微沉 3.5px（0.16s easeOut）再按弹性回位
   useEffect(() => {
     const wasCollapsed = prevCollapsedRef.current;
     prevCollapsedRef.current = collapsed;
@@ -403,39 +403,33 @@ export function HostPopup() {
     if (wasCollapsed && !collapsed) {
       cardSinkX.jump(0);
       cardSinkY.jump(0);
-      cardScaleMv.jump(0.92);
+      cardScaleMv.jump(0.96);
       const controls = animate(cardScaleMv, 1, HOST_POPUP_CARD_SPRING);
       return () => controls.stop();
     }
 
     cardScaleMv.jump(1);
     let stopped = false;
-    let sinkXCtrl: ReturnType<typeof animate> | null = null;
-    let sinkYCtrl: ReturnType<typeof animate> | null = null;
     let retX: ReturnType<typeof animate> | null = null;
     let retY: ReturnType<typeof animate> | null = null;
-    const delayTimer = window.setTimeout(() => {
-      if (stopped) return;
-      sinkXCtrl = animate(cardSinkX, 5, {
-        duration: 0.08,
-        ease: "easeOut",
-        onComplete: () => {
-          if (!stopped) retX = animate(cardSinkX, 0, HOST_POPUP_CARD_SPRING);
-        },
-      });
-      sinkYCtrl = animate(cardSinkY, 5, {
-        duration: 0.08,
-        ease: "easeOut",
-        onComplete: () => {
-          if (!stopped) retY = animate(cardSinkY, 0, HOST_POPUP_CARD_SPRING);
-        },
-      });
-    }, 140);
+    const sinkXCtrl = animate(cardSinkX, 3.5, {
+      duration: 0.16,
+      ease: "easeOut",
+      onComplete: () => {
+        if (!stopped) retX = animate(cardSinkX, 0, HOST_POPUP_CARD_SPRING);
+      },
+    });
+    const sinkYCtrl = animate(cardSinkY, 3.5, {
+      duration: 0.16,
+      ease: "easeOut",
+      onComplete: () => {
+        if (!stopped) retY = animate(cardSinkY, 0, HOST_POPUP_CARD_SPRING);
+      },
+    });
     return () => {
       stopped = true;
-      window.clearTimeout(delayTimer);
-      sinkXCtrl?.stop();
-      sinkYCtrl?.stop();
+      sinkXCtrl.stop();
+      sinkYCtrl.stop();
       retX?.stop();
       retY?.stop();
     };
@@ -619,7 +613,8 @@ export function HostPopup() {
           y: cardSinkY,
         }}
         className={cn(
-          "fixed right-2 bottom-2 overflow-hidden border border-[var(--border-strong)] bg-[var(--surface-1)] text-[var(--text)] shadow-[var(--shadow)] select-none",
+          "fixed right-2 bottom-2 overflow-hidden border border-[var(--border-strong)] bg-[var(--surface-1)] text-[var(--text)] select-none",
+          "shadow-[0_2px_6px_rgba(0,0,0,0.14)] dark:shadow-[0_2px_6px_rgba(0,0,0,0.24)]",
           "transition-colors duration-150 hover:bg-[var(--surface-2)]",
         )}
       >
