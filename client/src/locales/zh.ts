@@ -650,6 +650,7 @@ export default {
   "toolbar.dockBottom": "工具栏停靠底部",
   "toolbar.dockLeft": "工具栏停靠左侧",
   "toolbar.dockRight": "工具栏停靠右侧",
+  "toolbar.dock.auto": "自动",
   "toolbar.dock.top": "顶部",
   "toolbar.dock.bottom": "底部",
   "toolbar.dock.left": "左侧",
@@ -658,5 +659,5 @@ export default {
   "toolbar.collapse": "收起工具栏",
   "toolbar.expand": "展开工具栏",
   "settings.toolbarDock": "会话工具栏位置",
-  "settings.toolbarDockDesc": "控制远控悬浮工具栏的停靠边缘，也可按住工具栏把手直接拖放贴边",
+  "settings.toolbarDockDesc": "“自动”按画面横竖比停靠顶部或左侧；单次远控内拖动贴边仅作用于当前会话，不覆盖自动偏好",
 } satisfies Record<string, Msg>;

@@ -631,6 +631,7 @@ const en: Record<MsgKey, Msg> = {
   "toolbar.dockBottom": "Dock toolbar at bottom",
   "toolbar.dockLeft": "Dock toolbar at left",
   "toolbar.dockRight": "Dock toolbar at right",
+  "toolbar.dock.auto": "Auto",
   "toolbar.dock.top": "Top",
   "toolbar.dock.bottom": "Bottom",
   "toolbar.dock.left": "Left",
@@ -639,7 +640,7 @@ const en: Record<MsgKey, Msg> = {
   "toolbar.collapse": "Collapse toolbar",
   "toolbar.expand": "Expand toolbar",
   "settings.toolbarDock": "Session toolbar position",
-  "settings.toolbarDockDesc": "Edge where the floating session toolbar docks; drag its handle to snap to any side",
+  "settings.toolbarDockDesc": "Auto docks top on landscape and left on portrait; dragging in a session only overrides that session",
 };
 
 export default en;

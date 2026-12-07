@@ -49,6 +49,7 @@ export function DevicesView() {
   const [groupFilter, setGroupFilter] = useState("__all__");
   const [viewMode, setViewMode] = useState<DeviceViewMode>("grid");
   const [editing, setEditing] = useState<SavedDevice | null>(null);
+  const { reduced, morph } = useReducedMotionSpring();
 
   const groups = useMemo(
     () => [...new Set(devices.map((d) => d.group?.trim()).filter((g): g is string => Boolean(g)))],
@@ -175,8 +176,17 @@ export function DevicesView() {
             </Button>
           )}
         </Card>
-      ) : viewMode === "grid" ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      ) : (
+        <AnimatePresence mode="wait" initial={false}>
+          {viewMode === "grid" ? (
+            <motion.div
+              key="grid"
+              initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              transition={morph}
+              className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+            >
           {visible.map(({ d, rel, live }) => (
             <Card
               key={d.code}
@@ -266,9 +276,16 @@ export function DevicesView() {
               </div>
             </Card>
           ))}
-        </div>
-      ) : (
-        <Card padding="none" className="divide-y divide-[var(--divider)]">
+            </motion.div>
+          ) : (
+            <motion.div
+              key="list"
+              initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              transition={morph}
+            >
+              <Card padding="none" className="divide-y divide-[var(--divider)]">
           {visible.map(({ d, rel, live }) => (
             <div
               key={d.code}
@@ -350,7 +367,10 @@ export function DevicesView() {
               </div>
             </div>
           ))}
-        </Card>
+              </Card>
+            </motion.div>
+          )}
+        </AnimatePresence>
       )}
 
       <AnimatePresence>

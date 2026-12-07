@@ -160,7 +160,11 @@
       transition:
         background 0.14s ease,
         color 0.14s ease,
-        border-color 0.14s ease;
+        border-color 0.14s ease,
+        transform 0.24s cubic-bezier(.34,1.35,.45,1);
+    }
+    .pill-btn:active:not(:disabled) {
+      transform: scale(0.94);
     }
     .pill-btn:hover,
     .pill-btn:focus-visible {
@@ -260,7 +264,14 @@
       color: var(--muted);
       cursor: pointer;
       flex-shrink: 0;
-      transition: background 0.12s, color 0.12s, border-color 0.12s;
+      transition:
+        background 0.12s,
+        color 0.12s,
+        border-color 0.12s,
+        transform 0.24s cubic-bezier(.34,1.35,.45,1);
+    }
+    .icon-btn:active:not(:disabled) {
+      transform: scale(0.94);
     }
     .icon-btn:hover {
       background: var(--surface);
@@ -268,15 +279,15 @@
       color: var(--text);
     }
     .chevron {
-      transition: transform 0.24s cubic-bezier(.34,1.35,.45,1);
+      transition: transform 0.28s cubic-bezier(.34,1.35,.45,1);
     }
     .card:not(.collapsed) .chevron.flip {
       transform: rotate(180deg);
-      transition: transform 0.24s cubic-bezier(.34,1.35,.45,1) 0.38s;
+      transition: transform 0.34s cubic-bezier(.34,1.35,.45,1) 0.14s;
     }
     .card.collapsed .chevron.flip {
       transform: rotate(0deg);
-      transition: transform 0.22s cubic-bezier(.32,.72,0,1) 0.24s;
+      transition: transform 0.28s cubic-bezier(.32,.72,0,1) 0.08s;
     }
     .title {
       font-size: 12.5px;
@@ -387,7 +398,23 @@
       padding: 6px 8px;
       border-radius: 8px;
       cursor: pointer;
-      transition: background 0.12s, border-color 0.12s, color 0.12s;
+      transition:
+        background 0.14s,
+        border-color 0.14s,
+        color 0.14s,
+        transform 0.24s cubic-bezier(.34,1.35,.45,1);
+    }
+    button.act-btn:active:not(:disabled),
+    .actions button:active:not(:disabled) {
+      transform: scale(0.94);
+    }
+    @keyframes perm-pop {
+      0% { transform: scale(0.94); }
+      55% { transform: scale(1.05); }
+      100% { transform: scale(1); }
+    }
+    button.act-btn.pop {
+      animation: perm-pop 0.34s cubic-bezier(.34,1.35,.45,1);
     }
     button.act-btn:hover:not(:disabled) { background: var(--surface-hover); }
     button.act-btn:disabled { opacity: 0.42; cursor: not-allowed; }
@@ -441,8 +468,9 @@
     .err:empty { display: none; }
 
     @media (prefers-reduced-motion: reduce) {
-      .card, .card.collapsed, .capsule, .drawer, .header, .session, .chevron, .pill-label {
+      .card, .card.collapsed, .capsule, .drawer, .header, .session, .chevron, .pill-label, .pill-btn, .icon-btn, button.act-btn {
         transition: none !important;
+        animation: none !important;
       }
     }
   </style>

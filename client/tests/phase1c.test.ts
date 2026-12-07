@@ -10,6 +10,7 @@ import {
   nearestToolbarDock,
   parseToolbarDock,
   resolveAutoToolbarDock,
+  resolveToolbarDock,
 } from "../src/lib/toolbar-dock.ts";
 
 test("TelemetryStack ordering: normal state rotates across all metrics", () => {
@@ -72,15 +73,16 @@ test("SessionTabKind supports desktop, terminal, and files", () => {
   assert.deepEqual(kinds, ["desktop", "terminal", "files"]);
 });
 
-test("ToolbarDock supports all 4 edges and parseToolbarDock stays backward compatible", () => {
-  const expected: ToolbarDock[] = ["top", "bottom", "left", "right"];
+test("ToolbarDock supports auto + all 4 edges and parseToolbarDock stays backward compatible", () => {
+  const expected: ToolbarDock[] = ["auto", "top", "bottom", "left", "right"];
   assert.deepEqual([...TOOLBAR_DOCKS], expected);
+  assert.equal(parseToolbarDock("auto"), "auto");
   assert.equal(parseToolbarDock("top"), "top");
   assert.equal(parseToolbarDock("bottom"), "bottom");
   assert.equal(parseToolbarDock("left"), "left");
   assert.equal(parseToolbarDock("right"), "right");
-  assert.equal(parseToolbarDock(null), "top");
-  assert.equal(parseToolbarDock("invalid"), "top");
+  assert.equal(parseToolbarDock(null), "auto");
+  assert.equal(parseToolbarDock("invalid"), "auto");
 });
 
 test("nearestToolbarDock snaps to closest edge and inwardPlacement points inward", () => {
@@ -100,9 +102,15 @@ test("nearestToolbarDock snaps to closest edge and inwardPlacement points inward
   assert.equal(inwardPlacement("right"), "left");
 });
 
-test("resolveAutoToolbarDock picks top for landscape and left for portrait", () => {
+test("resolveAutoToolbarDock & resolveToolbarDock respect auto aspect ratio and per-session override", () => {
   assert.equal(resolveAutoToolbarDock(1280, 720), "top");
   assert.equal(resolveAutoToolbarDock(800, 800), "top");
   assert.equal(resolveAutoToolbarDock(430, 932), "left");
   assert.equal(resolveAutoToolbarDock(560, 800), "left");
+
+  assert.equal(resolveToolbarDock("auto", null, 1280, 720), "top");
+  assert.equal(resolveToolbarDock("auto", null, 430, 932), "left");
+  assert.equal(resolveToolbarDock("auto", "bottom", 1280, 720), "bottom");
+  assert.equal(resolveToolbarDock("right", null, 1280, 720), "right");
+  assert.equal(resolveToolbarDock("right", "bottom", 1280, 720), "bottom");
 });

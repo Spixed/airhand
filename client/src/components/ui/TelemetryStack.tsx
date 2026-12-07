@@ -12,7 +12,7 @@ import {
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import type { ToolbarDock } from "../../lib/api";
+import type { ToolbarEdge } from "../../lib/api";
 import { SPRING_MORPH, SPRING_SETTLE, useReducedMotionSpring } from "../../lib/motion-physics";
 import { orderTelemetryMetrics, type TelemetrySeverity } from "../../lib/telemetry";
 import { cn } from "./cn";
@@ -43,7 +43,7 @@ export interface TelemetryStackProps {
   metrics: readonly TelemetryMetric[];
   details?: readonly TelemetryDetailRow[];
   detailTitle?: string;
-  dock?: ToolbarDock;
+  dock?: ToolbarEdge;
   rotationIntervalMs?: number;
   pinned?: boolean;
   onPinnedChange?: (pinned: boolean) => void;
@@ -55,11 +55,11 @@ export interface TelemetryStackProps {
 }
 
 const PUSH_OUT_PX = 16;
-const VERTICAL_PUSH_OUT_PX = 12;
+const VERTICAL_DROP_OUT_PX = 10;
 const PUSH_OUT_MS = 170;
 const CYCLE_TOTAL_MS = 480;
 const STACK_PEEK_PX = 5;
-const VERTICAL_STACK_PEEK_PX = 4;
+const VERTICAL_STACK_PEEK_PX = 3;
 const MAX_STACK_PEEK_ITEMS = 3;
 const MAX_VERTICAL_PEEK_ITEMS = 2;
 const EXPANDED_GAP_PX = 6;
@@ -207,6 +207,12 @@ function HorizontalDeckPill({
   );
 }
 
+function verticalScaleForRank(rank: number): number {
+  if (rank <= 0) return 1;
+  if (rank === 1) return 0.96;
+  return 0.92;
+}
+
 function VerticalDeckCard({
   metric,
   rank,
@@ -222,7 +228,7 @@ function VerticalDeckCard({
   reduced: boolean;
   cycleStep: "pushOut" | "returnBack" | null;
 }) {
-  const collapsedScale = collapsedScaleForRank(rank);
+  const collapsedScale = verticalScaleForRank(rank);
   const peekY = Math.min(MAX_VERTICAL_PEEK_ITEMS, rank) * VERTICAL_STACK_PEEK_PX;
 
   let targetY = peekY;
@@ -231,15 +237,16 @@ function VerticalDeckCard({
   let targetContentOpacity = rank === 0 ? 1 : 0;
   let zIndex = total - rank + (rank === 0 ? 1 : 0);
 
+  // 纵栏轮换时旧主卡向下方抽回并降级 zIndex 绕回牌堆底层（不往上冲，避免撞上顶部绿点）
   if (cycleStep === "pushOut") {
-    targetY = -VERTICAL_PUSH_OUT_PX;
-    targetScale = 0.96;
-    targetOpacity = 1;
+    targetY = peekY + VERTICAL_DROP_OUT_PX;
+    targetScale = 0.9;
+    targetOpacity = 0.85;
     targetContentOpacity = 0;
-    zIndex = total + 2;
+    zIndex = 0;
   } else if (cycleStep === "returnBack") {
     targetY = peekY;
-    targetScale = Math.min(collapsedScale, 0.88);
+    targetScale = collapsedScale;
     targetOpacity = rank <= MAX_VERTICAL_PEEK_ITEMS ? 1 : 0;
     targetContentOpacity = 0;
     zIndex = 0;

@@ -1195,12 +1195,14 @@ html.os-web .title-actions {
   position: relative;
   overflow: hidden;
 }
-/* 悬浮胶囊工具栏（极简黑白 + 高对比实色/轻半透明底，禁用 backdrop-filter；位置由 inset + margin:auto 居中以无冲突配合 motion layout） */
+/* 悬浮胶囊工具栏（统一基于画布左上角 (x, y, width, height, borderRadius) 坐标系连续液态形变，禁用 backdrop-filter） */
 .toolbar {
   position: absolute;
+  top: 0;
+  left: 0;
   z-index: 20;
   display: flex;
-  align-items: center;
+  align-items: stretch;
   background: var(--toolbar-bg);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
@@ -1215,87 +1217,58 @@ html.os-web .title-actions {
 .toolbar.dragging {
   cursor: grabbing;
 }
-.toolbar.horizontal {
+.toolbar-inner {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.toolbar-inner.horizontal {
   flex-direction: row;
   width: max-content;
-  max-width: calc(100% - 16px);
+  max-width: calc(100vw - 16px);
   height: var(--toolbar-h);
   padding: 0 6px;
   gap: 6px;
 }
-.toolbar.horizontal.compact {
+.toolbar-inner.horizontal.compact {
   padding: 0 5px;
   gap: 4px;
 }
-.toolbar.dock-top {
-  top: 10px;
-  bottom: auto;
-  left: 0;
-  right: 0;
-  margin-inline: auto;
-}
-.toolbar.dock-bottom {
-  bottom: 10px;
-  top: auto;
-  left: 0;
-  right: 0;
-  margin-inline: auto;
-}
-.toolbar.vertical {
+.toolbar-inner.vertical {
   flex-direction: column;
   width: 54px;
   height: max-content;
-  max-height: calc(100% - 20px);
+  max-height: calc(100vh - 20px);
   padding: 6px 4px;
   gap: 4px;
 }
-.toolbar.dock-left {
-  left: 10px;
-  right: auto;
-  top: 0;
-  bottom: 0;
-  margin-block: auto;
-}
-.toolbar.dock-right {
-  right: 10px;
-  left: auto;
-  top: 0;
-  bottom: 0;
-  margin-block: auto;
-}
 /* 展开 ↔ 收起耳标液态融合（同一个外框容器） */
 .toolbar.collapsed-ear {
-  padding: 0;
-  gap: 0;
   box-shadow: var(--shadow-soft);
 }
 .toolbar.collapsed-ear.dock-top {
-  top: 0;
-  height: 26px;
-  width: max-content;
   border-top: none;
-  border-radius: 0 0 10px 10px;
 }
 .toolbar.collapsed-ear.dock-bottom {
-  bottom: 0;
-  height: 26px;
-  width: max-content;
   border-bottom: none;
-  border-radius: 10px 10px 0 0;
 }
 .toolbar.collapsed-ear.dock-left {
-  left: 0;
-  width: 26px;
-  height: max-content;
   border-left: none;
-  border-radius: 0 10px 10px 0;
 }
 .toolbar.collapsed-ear.dock-right {
-  right: 0;
+  border-right: none;
+}
+.toolbar-inner.collapsed-ear {
+  padding: 0;
+  gap: 0;
+}
+.toolbar-inner.horizontal.collapsed-ear {
+  width: max-content;
+  height: 26px;
+}
+.toolbar-inner.vertical.collapsed-ear {
   width: 26px;
   height: max-content;
-  border-right: none;
-  border-radius: 10px 0 0 10px;
 }
 .toolbar-ear-btn {
   display: inline-flex;
@@ -1318,6 +1291,32 @@ html.os-web .title-actions {
 .toolbar-ear-btn:hover {
   color: var(--text);
 }
+.tb-vertical-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  padding: 1px 0;
+}
+.tb-vertical-dot,
+.tb-vertical-dot-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+  border-radius: 6px;
+  flex: none;
+}
+.tb-vertical-dot-btn {
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.tb-vertical-dot-btn:hover,
+.tb-vertical-dot-btn.on {
+  background: var(--hover-2);
+}
 /* 拖拽把手 */
 .tb-drag-handle {
   flex: none;
@@ -1336,7 +1335,7 @@ html.os-web .title-actions {
   height: 28px;
 }
 .toolbar.vertical .tb-drag-handle {
-  width: 30px;
+  width: 22px;
   height: 18px;
 }
 .tb-drag-handle:hover {

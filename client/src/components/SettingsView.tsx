@@ -69,7 +69,7 @@ const SECTIONS: SettingsTab[] = ["general", "security", "network", "about"];
 export function SettingsView() {
   const t = useT();
   const activeTab = useStore((s) => s.settingsTab);
-  const { snappy } = useReducedMotionSpring();
+  const { glide } = useReducedMotionSpring();
   const rootRef = useRef<HTMLDivElement>(null);
   const stickyRef = useRef<HTMLDivElement>(null);
   const ignoreScrollUntilRef = useRef(0);
@@ -143,7 +143,7 @@ export function SettingsView() {
                   {active && (
                     <motion.span
                       layoutId="settings-tab-underline"
-                      transition={snappy}
+                      transition={glide}
                       aria-hidden
                       className="tab-line-indicator"
                     />

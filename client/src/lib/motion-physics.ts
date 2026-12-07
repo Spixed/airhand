@@ -4,16 +4,24 @@ import type { Transition } from "motion/react";
 /**
  * 全站 Liquid 物理弹簧预设（适度欠阻尼，纯 GPU 合成属性 transform / opacity，零空闲 rAF）。
  *
- * - SPRING_SNAPPY: 按钮磁吸按压、Switch 拉长拖拽、SegmentedControl / Sidebar 指示条、Slider 抬起、图标形变
+ * - SPRING_SNAPPY: 按钮磁吸按压、Switch 拉长拖拽、Slider 抬起、图标形变
+ * - SPRING_GLIDE: 侧边栏高亮条、SegmentedControl 滑块、SettingsView 吸顶 Tab 下划线等长距离滑动（克制微过冲，不弹飞出界）
  * - SPRING_MORPH: Popover / Select / Modal 从触发源弹性生长与收回、主视图切换、卡片形变
  * - SPRING_SETTLE: 拖拽松手吸附落位、牌堆洗牌归位
  * - SPRING_REDUCED: prefers-reduced-motion: reduce 时的无过冲高阻尼降级过渡
  */
 export const SPRING_SNAPPY: Transition = {
   type: "spring",
-  stiffness: 500,
-  damping: 24,
-  mass: 0.75,
+  stiffness: 480,
+  damping: 28,
+  mass: 0.78,
+};
+
+export const SPRING_GLIDE: Transition = {
+  type: "spring",
+  stiffness: 460,
+  damping: 36,
+  mass: 0.85,
 };
 
 export const SPRING_MORPH: Transition = {
@@ -138,6 +146,7 @@ function subscribeReducedMotion(cb: () => void): () => void {
 export interface ReducedMotionSprings {
   reduced: boolean;
   snappy: Transition;
+  glide: Transition;
   morph: Transition;
   settle: Transition;
 }
@@ -149,6 +158,18 @@ export function useReducedMotionSpring(): ReducedMotionSprings {
     () => false,
   );
   return reduced
-    ? { reduced: true, snappy: SPRING_REDUCED, morph: SPRING_REDUCED, settle: SPRING_REDUCED }
-    : { reduced: false, snappy: SPRING_SNAPPY, morph: SPRING_MORPH, settle: SPRING_SETTLE };
+    ? {
+        reduced: true,
+        snappy: SPRING_REDUCED,
+        glide: SPRING_REDUCED,
+        morph: SPRING_REDUCED,
+        settle: SPRING_REDUCED,
+      }
+    : {
+        reduced: false,
+        snappy: SPRING_SNAPPY,
+        glide: SPRING_GLIDE,
+        morph: SPRING_MORPH,
+        settle: SPRING_SETTLE,
+      };
 }

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { motion } from "motion/react";
-import type { ToolbarDock } from "../lib/api";
+import type { ToolbarEdge } from "../lib/api";
 import {
   popoverMotionForDirection,
   useReducedMotionSpring,
@@ -14,9 +14,9 @@ const POPOVER_GAP = 10;
 
 export type PopoverPlacement = "bottom-right" | "bottom-left" | "top-left" | "top-right";
 
-const PopoverDockContext = createContext<ToolbarDock | null>(null);
+const PopoverDockContext = createContext<ToolbarEdge | null>(null);
 
-export function PopoverDockProvider({ dock, children }: { dock: ToolbarDock; children: ReactNode }) {
+export function PopoverDockProvider({ dock, children }: { dock: ToolbarEdge; children: ReactNode }) {
   return <PopoverDockContext.Provider value={dock}>{children}</PopoverDockContext.Provider>;
 }
 
@@ -38,14 +38,14 @@ export function Popover({
 }: {
   className: string;
   placement?: PopoverPlacement;
-  dock?: ToolbarDock;
+  dock?: ToolbarEdge;
   onClose: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const ctxDock = useContext(PopoverDockContext);
   const { reduced, morph } = useReducedMotionSpring();
-  const dock: ToolbarDock = dockProp ?? ctxDock ?? "top";
+  const dock: ToolbarEdge = dockProp ?? ctxDock ?? "top";
   const opensUp = dock === "bottom" || placement === "top-left" || placement === "top-right";
   const opensRight = dock === "left";
   const opensLeft = dock === "right";

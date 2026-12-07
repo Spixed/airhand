@@ -261,8 +261,9 @@ export interface SavedDevice {
 }
 
 export type SessionMode = "control" | "watch";
-export type ToolbarDock = "top" | "bottom" | "left" | "right";
-export const TOOLBAR_DOCKS: readonly ToolbarDock[] = ["top", "bottom", "left", "right"];
+export type ToolbarEdge = "top" | "bottom" | "left" | "right";
+export type ToolbarDock = "auto" | ToolbarEdge;
+export const TOOLBAR_DOCKS: readonly ToolbarDock[] = ["auto", "top", "bottom", "left", "right"];
 export type ThemeMode = "light" | "dark" | "system";
 export type AuthMode = "temporaryOnly" | "fixedOnly" | "both";
 export type RefreshPolicy = "afterSession" | "hourly" | "daily";

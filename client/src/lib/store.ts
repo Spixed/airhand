@@ -73,10 +73,8 @@ interface State {
   defaultQuality: DefaultQualitySettings;
   /** 新设备默认鼠标模式 */
   defaultMouseMode: MouseMode;
-  /** 会话悬浮工具栏停靠位置（上 / 下 / 左 / 右） */
+  /** 会话悬浮工具栏停靠偏好（自动 / 上 / 下 / 左 / 右） */
   toolbarDock: ToolbarDock;
-  /** 用户是否显式指定了停靠方向（未指定时按画布宽高比自动适配 top / left） */
-  toolbarDockManual: boolean;
   confirm: Confirm;
   server: ServerState;
   serverProblem: Problem | null;
@@ -96,7 +94,6 @@ const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const DEFAULT_MOUSE_KEY = "airhand.defaultMouseMode";
 const TOOLBAR_DOCK_KEY = "airhand.toolbarDock";
-const TOOLBAR_DOCK_MANUAL_KEY = "airhand.toolbarDockManual";
 
 function loadLocal(key: string): string | null {
   try {
@@ -139,10 +136,6 @@ function loadToolbarDock(): ToolbarDock {
   return parseToolbarDock(loadLocal(TOOLBAR_DOCK_KEY));
 }
 
-function loadToolbarDockManual(): boolean {
-  return loadLocal(TOOLBAR_DOCK_MANUAL_KEY) === "1" || loadToolbarDock() !== "top";
-}
-
 export const emptyDraft = (): Draft => ({
   code: "",
   pairing: "",
@@ -165,7 +158,6 @@ let state: State = {
   defaultQuality: loadDefaultQuality(),
   defaultMouseMode: loadDefaultMouseMode(),
   toolbarDock: loadToolbarDock(),
-  toolbarDockManual: loadToolbarDockManual(),
   confirm: null,
   server: { state: "connecting" },
   serverProblem: null,
@@ -254,11 +246,9 @@ export const store = {
     saveLocal(DEFAULT_MOUSE_KEY, defaultMouseMode);
     set({ defaultMouseMode });
   },
-  setToolbarDock: (toolbarDock: ToolbarDock, manual = true) => {
+  setToolbarDock: (toolbarDock: ToolbarDock) => {
     saveLocal(TOOLBAR_DOCK_KEY, toolbarDock);
-    if (manual) saveLocal(TOOLBAR_DOCK_MANUAL_KEY, "1");
-    const toolbarDockManual = manual || toolbarDock !== "top" || loadLocal(TOOLBAR_DOCK_MANUAL_KEY) === "1";
-    set({ toolbarDock, toolbarDockManual });
+    set({ toolbarDock });
   },
   setNav: (nav: NavSection) => set({ nav, view: "new", draft: state.draft ?? emptyDraft(), immersive: false }),
   setSettingsTab: (settingsTab: SettingsTab) => set({ settingsTab }),

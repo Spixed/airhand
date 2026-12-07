@@ -41,7 +41,7 @@ import {
   VolumeX as VolumeXData,
 } from "lucide";
 import { closeTab, fmtCode, toggleFullscreen, updateToolbarDock } from "../lib/actions";
-import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
+import { api, MOUSE_MODES, type MouseMode, type Platform, type ToolbarEdge } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { isValidPairingInput } from "../lib/invite";
 import { LocalFiles } from "../lib/files";
@@ -49,9 +49,9 @@ import { errorText, noticeText, problemText, sessionStateText } from "../lib/mes
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
-import { store, type ToolbarDock, useSession, useSessionTitle, useStore } from "../lib/store";
+import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import { SPRING_MORPH, useReducedMotionSpring } from "../lib/motion-physics";
-import { inwardPlacement, isVerticalDock, nearestToolbarDock, resolveAutoToolbarDock } from "../lib/toolbar-dock";
+import { inwardPlacement, isVerticalDock, nearestToolbarDock, resolveToolbarDock } from "../lib/toolbar-dock";
 import { Popover, PopoverDockProvider } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { Badge } from "./ui/Badge";
@@ -154,7 +154,7 @@ export function useToolbarReveal(
   active: boolean,
   toolbar: RefObject<HTMLElement | null>,
   win: Window = window,
-  dock: ToolbarDock = "top",
+  dock: ToolbarEdge = "top",
 ) {
   // 全屏中切换到别的连接时会重新挂载，这时鼠标还在工具栏上：先显示
   const [revealed, setRevealed] = useState(active);
@@ -219,7 +219,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useSession(s);
   const immersive = useStore((st) => st.immersive);
   const toolbarDockPref = useStore((st) => st.toolbarDock);
-  const toolbarDockManual = useStore((st) => st.toolbarDockManual);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
@@ -237,15 +236,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
       s.closedReason?.kind === "hostKeyChanged");
   const sessionViewRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
+  const toolbarInnerRef = useRef<HTMLDivElement>(null);
   const toolbarLayoutId = useId();
   const suppressClickRef = useRef(false);
-  const [sessionManualDock, setSessionManualDock] = useState<ToolbarDock | null>(null);
+  const releaseVelocityRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [sessionManualDock, setSessionManualDock] = useState<ToolbarEdge | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 1280, height: 720 });
+  const [toolbarContentSize, setToolbarContentSize] = useState<{ width: number; height: number } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [dragState, setDragState] = useState<{
     dx: number;
     dy: number;
-    previewDock: ToolbarDock;
+    previewDock: ToolbarEdge;
     source: "toolbar" | "ear";
   } | null>(null);
 
@@ -272,13 +274,44 @@ export function SessionView({ s }: { s: RemoteSession }) {
     };
   }, []);
 
-  const autoDock = resolveAutoToolbarDock(containerSize.width, containerSize.height);
-  const toolbarDock: ToolbarDock = sessionManualDock ?? (toolbarDockManual ? toolbarDockPref : autoDock);
+  const toolbarDock = resolveToolbarDock(toolbarDockPref, sessionManualDock, containerSize.width, containerSize.height);
   const [revealed, setRevealed] = useToolbarReveal(immersive, toolbarRef, window, toolbarDock);
   const verticalDock = isVerticalDock(toolbarDock);
   const compactHorizontal = !verticalDock && containerSize.width < 780;
   const effectiveCollapsed = !immersive && collapsed && dragState?.source !== "toolbar";
   const tooltipPlacement = inwardPlacement(toolbarDock);
+
+  useLayoutEffect(() => {
+    const inner = toolbarInnerRef.current;
+    if (!inner) return;
+    const syncToolbarSize = () => {
+      const bw = effectiveCollapsed && (toolbarDock === "left" || toolbarDock === "right") ? 1 : 2;
+      const bh = effectiveCollapsed && (toolbarDock === "top" || toolbarDock === "bottom") ? 1 : 2;
+      const w = Math.ceil(inner.offsetWidth) + bw;
+      const h = Math.ceil(inner.offsetHeight) + bh;
+      if (w > 0 && h > 0) {
+        setToolbarContentSize((prev) => (prev && prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      }
+    };
+    syncToolbarSize();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncToolbarSize) : null;
+    ro?.observe(inner);
+    return () => ro?.disconnect();
+  }, [
+    compactHorizontal,
+    containerSize.height,
+    containerSize.width,
+    effectiveCollapsed,
+    immersive,
+    multi,
+    s.canControl,
+    s.displays.length,
+    s.hostPlatform,
+    s.micState,
+    s.privacyState,
+    s.state,
+    toolbarDock,
+  ]);
 
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
   const closeMenu = useCallback(() => {
@@ -300,10 +333,25 @@ export function SessionView({ s }: { s: RemoteSession }) {
     const startX = e.clientX;
     const startY = e.clientY;
     let active = false;
+    let vx = 0;
+    let vy = 0;
+    let lastX = startX;
+    let lastY = startY;
+    let lastT = performance.now();
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
+      const now = performance.now();
+      const dt = Math.max(4, now - lastT) / 1000;
+      const ivx = (ev.clientX - lastX) / dt;
+      const ivy = (ev.clientY - lastY) / dt;
+      vx = vx * 0.45 + ivx * 0.55;
+      vy = vy * 0.45 + ivy * 0.55;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      lastT = now;
+
       if (!active) {
         if (Math.hypot(dx, dy) < 4) return;
         active = true;
@@ -323,13 +371,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       if (active) {
+        const stale = performance.now() - lastT > 80;
+        releaseVelocityRef.current = stale
+          ? { x: 0, y: 0 }
+          : {
+              x: Math.max(-1600, Math.min(1600, vx)),
+              y: Math.max(-1600, Math.min(1600, vy)),
+            };
         const rect = sessionViewRef.current?.getBoundingClientRect();
         const nextDock = rect
           ? nearestToolbarDock(ev.clientX - rect.left, ev.clientY - rect.top, rect.width, rect.height)
           : toolbarDock;
         setDragState(null);
+        // 仅作用于当前会话；只有全局非 auto 时才持久化覆盖
         setSessionManualDock(nextDock);
-        updateToolbarDock(nextDock);
+        if (toolbarDockPref !== "auto") {
+          updateToolbarDock(nextDock);
+        }
         s.focus();
         window.setTimeout(() => {
           suppressClickRef.current = false;
@@ -597,29 +655,73 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const { reduced: reducedMotion, morph: toolbarMorphSpring, settle: toolbarSettleSpring } = useReducedMotionSpring();
   const immersiveHidden = immersive && !revealed && menu === null && !telemetryPinned && dragState === null;
-  const hiddenOffset =
-    toolbarDock === "bottom"
-      ? { x: 0, y: 76 }
+
+  const boxWidth = toolbarContentSize?.width ?? (effectiveCollapsed ? (verticalDock ? 27 : 56) : verticalDock ? 56 : 560);
+  const boxHeight = toolbarContentSize?.height ?? (effectiveCollapsed ? (verticalDock ? 56 : 27) : verticalDock ? 420 : 46);
+  const edgePad = effectiveCollapsed ? 0 : 10;
+
+  let baseX = Math.round((containerSize.width - boxWidth) / 2);
+  let baseY = edgePad;
+  if (toolbarDock === "bottom") {
+    baseX = Math.round((containerSize.width - boxWidth) / 2);
+    baseY = Math.round(containerSize.height - edgePad - boxHeight);
+  } else if (toolbarDock === "left") {
+    baseX = edgePad;
+    baseY = Math.round((containerSize.height - boxHeight) / 2);
+  } else if (toolbarDock === "right") {
+    baseX = Math.round(containerSize.width - edgePad - boxWidth);
+    baseY = Math.round((containerSize.height - boxHeight) / 2);
+  }
+
+  let targetX = baseX;
+  let targetY = baseY;
+  if (dragState) {
+    targetX = baseX + dragState.dx;
+    targetY = baseY + dragState.dy;
+  } else if (immersiveHidden) {
+    if (toolbarDock === "bottom") targetY = containerSize.height + 16;
+    else if (toolbarDock === "left") targetX = -boxWidth - 16;
+    else if (toolbarDock === "right") targetX = containerSize.width + 16;
+    else targetY = -boxHeight - 16;
+  }
+
+  const targetRadius = !effectiveCollapsed
+    ? "14px 14px 14px 14px"
+    : toolbarDock === "bottom"
+      ? "10px 10px 0px 0px"
       : toolbarDock === "left"
-        ? { x: -84, y: 0 }
+        ? "0px 10px 10px 0px"
         : toolbarDock === "right"
-          ? { x: 84, y: 0 }
-          : { x: 0, y: -96 };
+          ? "10px 0px 0px 10px"
+          : "0px 0px 10px 10px";
 
-  const toolbarAnimate = dragState
-    ? { x: dragState.dx, y: dragState.dy, opacity: 1 }
-    : immersiveHidden
-      ? { x: hiddenOffset.x, y: hiddenOffset.y, opacity: 0 }
-      : { x: 0, y: 0, opacity: 1 };
+  const toolbarAnimate = {
+    x: targetX,
+    y: targetY,
+    width: boxWidth,
+    height: boxHeight,
+    borderRadius: targetRadius,
+    opacity: !toolbarContentSize || immersiveHidden ? 0 : 1,
+  };
 
+  const relVel = releaseVelocityRef.current;
   const toolbarTransition = reducedMotion
-    ? { layout: toolbarMorphSpring, default: toolbarMorphSpring }
+    ? toolbarMorphSpring
     : dragState
-      ? { x: { duration: 0 }, y: { duration: 0 }, opacity: { duration: 0.08 } }
+      ? {
+          x: { duration: 0 },
+          y: { duration: 0 },
+          width: toolbarMorphSpring,
+          height: toolbarMorphSpring,
+          borderRadius: toolbarMorphSpring,
+          opacity: { duration: 0.08 },
+        }
       : {
-          layout: toolbarMorphSpring,
-          x: toolbarSettleSpring,
-          y: toolbarSettleSpring,
+          x: { ...toolbarSettleSpring, velocity: relVel.x },
+          y: { ...toolbarSettleSpring, velocity: relVel.y },
+          width: toolbarMorphSpring,
+          height: toolbarMorphSpring,
+          borderRadius: toolbarMorphSpring,
           opacity: toolbarMorphSpring,
         };
 
@@ -643,84 +745,120 @@ export function SessionView({ s }: { s: RemoteSession }) {
         <LayoutGroup id={toolbarLayoutId}>
           <motion.header
             ref={toolbarRef}
-            layout={!dragState && !reducedMotion}
             initial={false}
             animate={toolbarAnimate}
             transition={toolbarTransition}
             onPointerDown={(e) => beginEdgeDrag(e, effectiveCollapsed ? "ear" : "toolbar")}
             onClickCapture={blockDragClick}
             className={`toolbar dock-${toolbarDock} ${verticalDock ? "vertical" : "horizontal"} ${compactHorizontal ? "compact" : ""} ${revealed || telemetryPinned ? "revealed" : ""} ${effectiveCollapsed ? "collapsed-ear" : ""} ${dragState ? "dragging" : ""}`}
-            style={{ pointerEvents: immersiveHidden ? "none" : "auto" }}
+            style={{
+              pointerEvents: immersiveHidden ? "none" : "auto",
+              overflow: menu === null ? "hidden" : "visible",
+            }}
           >
-            {effectiveCollapsed ? (
-              <button
-                type="button"
-                className="toolbar-ear-btn"
-                onClick={() => {
-                  setCollapsed(false);
-                  s.focus();
-                }}
-                aria-label={t("toolbar.expand")}
-                title={t("toolbar.expand")}
-              >
-                <span className={`dot ${s.state}`} />
-                <MorphIcon icon={EarArrowIconData} size={13} strokeWidth={1.75} />
-              </button>
-            ) : (
-            <>
-              <motion.button
-                layout={itemLayoutProp}
-                transition={{ layout: SPRING_MORPH }}
-                type="button"
-                className="tb-drag-handle"
-                aria-label={t("toolbar.dragHandle")}
-                title={t("toolbar.dragHandle")}
-                data-tauri-drag-region="false"
-              >
+            <div
+              ref={toolbarInnerRef}
+              className={`toolbar-inner ${verticalDock ? "vertical" : "horizontal"} ${compactHorizontal ? "compact" : ""} ${effectiveCollapsed ? "collapsed-ear" : ""}`}
+            >
+              {effectiveCollapsed ? (
+                <button
+                  type="button"
+                  className="toolbar-ear-btn"
+                  onClick={() => {
+                    setCollapsed(false);
+                    s.focus();
+                  }}
+                  aria-label={t("toolbar.expand")}
+                  title={t("toolbar.expand")}
+                >
+                  <span className={`dot ${s.state}`} />
+                  <MorphIcon icon={EarArrowIconData} size={13} strokeWidth={1.75} />
+                </button>
+              ) : (
+              <>
                 {verticalDock ? (
-                  <GripHorizontal size={14} strokeWidth={1.6} aria-hidden />
+                  <>
+                    <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="tb-vertical-head">
+                      <button
+                        type="button"
+                        className="tb-drag-handle"
+                        aria-label={t("toolbar.dragHandle")}
+                        title={t("toolbar.dragHandle")}
+                        data-tauri-drag-region="false"
+                      >
+                        <GripHorizontal size={14} strokeWidth={1.6} aria-hidden />
+                      </button>
+                      {immersive && multi ? (
+                        <div className="menu-anchor">
+                          <button
+                            type="button"
+                            className={`tb-vertical-dot-btn ${menu === "sessions" ? "on" : ""}`}
+                            title={t("session.switchSession")}
+                            onClick={() => toggleMenu("sessions")}
+                          >
+                            <span className={`dot ${s.state}`} />
+                          </button>
+                          <AnimatePresence>
+                            {menu === "sessions" && <SessionSwitcher key="sessions" current={s} onClose={closeMenu} />}
+                          </AnimatePresence>
+                        </div>
+                      ) : (
+                        <span className="tb-vertical-dot" title={`${title} · ${fmtCode(s.code)}`}>
+                          <span className={`dot ${s.state}`} />
+                        </span>
+                      )}
+                    </motion.div>
+                    <motion.span layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="tb-sep" />
+                  </>
                 ) : (
-                  <GripVertical size={14} strokeWidth={1.6} aria-hidden />
+                  <motion.button
+                    layout={itemLayoutProp}
+                    transition={{ layout: SPRING_MORPH }}
+                    type="button"
+                    className="tb-drag-handle"
+                    aria-label={t("toolbar.dragHandle")}
+                    title={t("toolbar.dragHandle")}
+                    data-tauri-drag-region="false"
+                  >
+                    <GripVertical size={14} strokeWidth={1.6} aria-hidden />
+                  </motion.button>
                 )}
-              </motion.button>
 
-              {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
-              <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="addr">
-                {immersive && multi ? (
-                  // 全屏时看不到标签栏：在这里切换到其它连接
-                  <div className="menu-anchor addr-switch">
-                    <button
-                      type="button"
-                      className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
-                      title={t("session.switchSession")}
-                      onClick={() => toggleMenu("sessions")}
-                    >
-                      <span className={`dot ${s.state}`} />
-                      {!verticalDock && (
-                        <>
+                {/* 像浏览器的地址栏：连的是哪台、现在怎么样（纵栏时绿点已并入顶部把手旁） */}
+                <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="addr">
+                  {!verticalDock && (
+                    immersive && multi ? (
+                      // 全屏时看不到标签栏：在这里切换到其它连接
+                      <div className="menu-anchor addr-switch">
+                        <button
+                          type="button"
+                          className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
+                          title={t("session.switchSession")}
+                          onClick={() => toggleMenu("sessions")}
+                        >
+                          <span className={`dot ${s.state}`} />
                           <span className="host">{title}</span>
                           <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
-                        </>
-                      )}
-                    </button>
-                    <AnimatePresence>
-                      {menu === "sessions" && <SessionSwitcher key="sessions" current={s} onClose={closeMenu} />}
-                    </AnimatePresence>
-                  </div>
-                ) : (
-                  <div className="addr-title" title={verticalDock ? `${title} · ${fmtCode(s.code)}` : undefined}>
-                    <span className={`dot ${s.state}`} />
-                    {!verticalDock && <span className="host">{title}</span>}
-                  </div>
-                )}
-                {!verticalDock && !compactHorizontal && (
-                  <span
-                    className="addr-code"
-                    title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}
-                  >
-                    {fmtCode(s.code)}
-                  </span>
-                )}
+                        </button>
+                        <AnimatePresence>
+                          {menu === "sessions" && <SessionSwitcher key="sessions" current={s} onClose={closeMenu} />}
+                        </AnimatePresence>
+                      </div>
+                    ) : (
+                      <div className="addr-title">
+                        <span className={`dot ${s.state}`} />
+                        <span className="host">{title}</span>
+                      </div>
+                    )
+                  )}
+                  {!verticalDock && !compactHorizontal && (
+                    <span
+                      className="addr-code"
+                      title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}
+                    >
+                      {fmtCode(s.code)}
+                    </span>
+                  )}
 
                 <div className="addr-stats-anchor">
                   {live ? (
@@ -1202,6 +1340,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </FluidTooltipGroup>
             </>
           )}
+            </div>
           </motion.header>
         </LayoutGroup>
       </PopoverDockProvider>

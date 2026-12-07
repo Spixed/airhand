@@ -35,12 +35,12 @@ export function SegmentedControl<T extends string>({
 }: SegmentedControlProps<T>) {
   const sliderId = useId();
   const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const dragRef = useRef<{ startX: number; dragging: boolean } | null>(null);
+  const dragRef = useRef<{ startX: number; pointerId: number; dragging: boolean } | null>(null);
   const suppressNextClickRef = useRef(false);
 
   const [pressedValue, setPressedValue] = useState<T | null>(null);
   const [dragFollowX, setDragFollowX] = useState(0);
-  const { reduced, snappy } = useReducedMotionSpring();
+  const { reduced, snappy, glide } = useReducedMotionSpring();
 
   const findOptionAtPoint = useCallback(
     (clientX: number, clientY: number): { option: SegmentedOption<T>; centerOffset: number } | null => {
@@ -75,8 +75,8 @@ export function SegmentedControl<T extends string>({
     if (e.button !== 0) return;
     const hit = findOptionAtPoint(e.clientX, e.clientY);
     if (!hit) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = { startX: e.clientX, dragging: false };
+    // 仅在确认进入拖拽后再捕获指针，防止劫持子按钮的单击事件
+    dragRef.current = { startX: e.clientX, pointerId: e.pointerId, dragging: false };
     setPressedValue(hit.option.value);
     setDragFollowX(0);
   };
@@ -87,6 +87,13 @@ export function SegmentedControl<T extends string>({
     if (!d.dragging && Math.abs(e.clientX - d.startX) >= DRAG_THRESHOLD_PX) {
       d.dragging = true;
       suppressNextClickRef.current = true;
+      if (!e.currentTarget.hasPointerCapture?.(d.pointerId)) {
+        try {
+          e.currentTarget.setPointerCapture(d.pointerId);
+        } catch {
+          // 忽略已释放的 pointerId
+        }
+      }
     }
     if (!d.dragging) return;
 
@@ -99,7 +106,7 @@ export function SegmentedControl<T extends string>({
     }
   };
 
-  const endGroupPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+  const endGroupPointer = (e: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
     const d = dragRef.current;
     if (!d) return;
     dragRef.current = null;
@@ -112,6 +119,12 @@ export function SegmentedControl<T extends string>({
       }, 0);
     } else {
       suppressNextClickRef.current = false;
+      if (!cancelled) {
+        const hit = findOptionAtPoint(e.clientX, e.clientY);
+        if (hit && hit.option.value !== value) {
+          onChange(hit.option.value);
+        }
+      }
     }
     setPressedValue(null);
     setDragFollowX(0);
@@ -153,8 +166,8 @@ export function SegmentedControl<T extends string>({
         aria-label={ariaLabel}
         onPointerDown={handleGroupPointerDown}
         onPointerMove={handleGroupPointerMove}
-        onPointerUp={endGroupPointer}
-        onPointerCancel={endGroupPointer}
+        onPointerUp={(e) => endGroupPointer(e, false)}
+        onPointerCancel={(e) => endGroupPointer(e, true)}
         onClickCapture={(e) => {
           if (suppressNextClickRef.current) {
             suppressNextClickRef.current = false;
@@ -202,10 +215,10 @@ export function SegmentedControl<T extends string>({
                   layoutId={sliderId}
                   animate={
                     squishing
-                      ? { x: dragFollowX, scaleX: 1.05, scaleY: 0.95 }
+                      ? { x: dragFollowX, scaleX: 1.04, scaleY: 0.96 }
                       : { x: 0, scaleX: 1, scaleY: 1 }
                   }
-                  transition={snappy}
+                  transition={{ layout: glide, default: snappy }}
                   className="absolute inset-0 rounded-[6px] border border-[var(--border)] bg-[var(--seg-active)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
                   aria-hidden
                 />

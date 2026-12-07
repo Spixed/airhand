@@ -15,20 +15,20 @@ function SidebarNavButton({
   onClick: () => void;
   children: React.ReactNode;
 }) {
-  const { snappy } = useReducedMotionSpring();
+  const { glide } = useReducedMotionSpring();
   return (
     <button type="button" className={`sb-item ${active ? "active" : ""}`} onClick={onClick}>
       {active && (
         <>
           <motion.span
             layoutId="sidebar-active-bg"
-            transition={snappy}
+            transition={glide}
             aria-hidden
             className="pointer-events-none absolute inset-0 rounded-[8px] bg-[var(--surface-3)]"
           />
           <motion.span
             layoutId="sidebar-active-bar"
-            transition={snappy}
+            transition={glide}
             aria-hidden
             className="pointer-events-none absolute left-0 top-[7px] bottom-[7px] z-[1] w-[3px] rounded-r-[3px] bg-[var(--emerald)]"
           />

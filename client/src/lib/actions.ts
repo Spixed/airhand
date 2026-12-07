@@ -217,7 +217,7 @@ export async function loadGeneralSettings() {
     store.setGeneralSettings(gs);
     if (gs.defaultQuality) store.setDefaultQuality(gs.defaultQuality);
     if (gs.defaultMouseMode) store.setDefaultMouseMode(gs.defaultMouseMode);
-    if (gs.toolbarDock) store.setToolbarDock(gs.toolbarDock, false);
+    if (gs.toolbarDock) store.setToolbarDock(gs.toolbarDock);
     if (gs.theme) applyStoredThemeMode(gs.theme);
   }
 }

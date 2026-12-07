@@ -259,11 +259,12 @@ impl DefaultMouseMode {
     }
 }
 
-/// 会话工具栏停靠位置（与前端 `ToolbarDock` 对齐）。
+/// 会话工具栏停靠偏好（与前端 `ToolbarDock` 对齐）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolbarDock {
     #[default]
+    Auto,
     Top,
     Bottom,
     Left,
@@ -273,6 +274,7 @@ pub enum ToolbarDock {
 impl ToolbarDock {
     pub fn from_code(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
             "top" => Some(Self::Top),
             "bottom" => Some(Self::Bottom),
             "left" => Some(Self::Left),
@@ -283,6 +285,7 @@ impl ToolbarDock {
 
     pub fn as_code(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::Top => "top",
             Self::Bottom => "bottom",
             Self::Left => "left",
@@ -292,19 +295,21 @@ impl ToolbarDock {
 
     fn from_u8(v: u8) -> Self {
         match v {
-            1 => Self::Bottom,
-            2 => Self::Left,
-            3 => Self::Right,
-            _ => Self::Top,
+            1 => Self::Top,
+            2 => Self::Bottom,
+            3 => Self::Left,
+            4 => Self::Right,
+            _ => Self::Auto,
         }
     }
 
     fn to_u8(self) -> u8 {
         match self {
-            Self::Top => 0,
-            Self::Bottom => 1,
-            Self::Left => 2,
-            Self::Right => 3,
+            Self::Auto => 0,
+            Self::Top => 1,
+            Self::Bottom => 2,
+            Self::Left => 3,
+            Self::Right => 4,
         }
     }
 }
@@ -435,7 +440,7 @@ impl Default for Settings {
             virtual_display_gpu: EncoderGpuPreference::Auto,
             default_quality: DefaultQuality::default(),
             default_mouse_mode: DefaultMouseMode::Auto,
-            toolbar_dock: ToolbarDock::Top,
+            toolbar_dock: ToolbarDock::Auto,
             theme: ThemePref::System,
             saved_code: None,
         }
@@ -598,7 +603,7 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("toolbar_dock").and_then(|v| v.as_str()) {
         match ToolbarDock::from_code(v) {
             Some(d) => s.toolbar_dock = d,
-            None => warn!("config.toml: unknown toolbar_dock {v:?}, using top"),
+            None => warn!("config.toml: unknown toolbar_dock {v:?}, using auto"),
         }
     }
     if let Some(v) = doc.get("theme").and_then(|v| v.as_str()) {
@@ -2249,8 +2254,8 @@ fn put_toolbar_dock(doc: &mut DocumentMut, dock: ToolbarDock) {
 
 fn toolbar_dock_note() -> String {
     tr!(
-        "# 会话悬浮工具栏停靠位置：top（顶部，默认）/ bottom（底部）/ left（左侧）/ right（右侧）\n",
-        "# Session floating toolbar dock position: top (default) / bottom / left / right\n"
+        "# 会话悬浮工具栏停靠位置：auto（自动，默认）/ top（顶部）/ bottom（底部）/ left（左侧）/ right（右侧）\n",
+        "# Session floating toolbar dock position: auto (default) / top / bottom / left / right\n"
     )
 }
 
@@ -3365,7 +3370,7 @@ mod tests {
         let def = parse(&tpl).unwrap();
         assert_eq!(def.default_quality, DefaultQuality::default());
         assert_eq!(def.default_mouse_mode, DefaultMouseMode::Auto);
-        assert_eq!(def.toolbar_dock, ToolbarDock::Top);
+        assert_eq!(def.toolbar_dock, ToolbarDock::Auto);
 
         let custom_q = DefaultQuality {
             max_short: 1440,
@@ -3398,6 +3403,7 @@ mod tests {
         assert_eq!(parse(&regen_theme).unwrap().theme, ThemePref::Dark);
 
         for dock in [
+            ToolbarDock::Auto,
             ToolbarDock::Top,
             ToolbarDock::Bottom,
             ToolbarDock::Left,
@@ -3409,6 +3415,7 @@ mod tests {
             let regen = regenerate(Some(&s)).unwrap().to_string();
             assert_eq!(parse(&regen).unwrap().toolbar_dock, dock);
         }
+        assert_eq!(ToolbarDock::from_code("AUTO"), Some(ToolbarDock::Auto));
         assert_eq!(ToolbarDock::from_code("TOP"), Some(ToolbarDock::Top));
         assert_eq!(ToolbarDock::from_code("bottom"), Some(ToolbarDock::Bottom));
         assert_eq!(ToolbarDock::from_code("left"), Some(ToolbarDock::Left));

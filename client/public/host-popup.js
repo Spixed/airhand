@@ -1,5 +1,6 @@
 (function () {
   var lastRenderedKey = "";
+  var lastPopKey = "";
   var collapsed = false;
   var lastSizeKey = "";
   var lastHitRectKey = "";
@@ -11,6 +12,13 @@
 
   // Pending presets keyed by sessionId so users can toggle files/clipboard/UAC before allowing
   var pendingPresets = {};
+
+  function triggerPop(popKey) {
+    lastPopKey = popKey;
+    setTimeout(function () {
+      if (lastPopKey === popKey) lastPopKey = "";
+    }, 420);
+  }
 
   function invoke(cmd, args) {
     if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function") {
@@ -341,15 +349,17 @@
         presetPairs.forEach(function (pair) {
           var key = pair[0];
           var uacDisabled = key === "adminUac" && !uacAvailable;
+          var popKey = sid + ":preset:" + key;
           var btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "act-btn" + (!uacDisabled && preset[key] ? " on" : "");
+          btn.className = "act-btn" + (!uacDisabled && preset[key] ? " on" : "") + (lastPopKey === popKey ? " pop" : "");
           btn.textContent = pair[1];
           if (uacDisabled) {
             btn.disabled = true;
             btn.title = "仅系统服务模式可用";
           } else {
             btn.onclick = function () {
+              triggerPop(popKey);
               preset[key] = !preset[key];
               if (key === "adminUac" && preset.adminUac) preset.control = true;
               lastRenderedKey = "";
@@ -404,15 +414,20 @@
         permPairs.forEach(function (pair) {
           var key = pair[0];
           var uacDisabled = key === "adminUac" && !uacAvailable;
+          var popKey = sid + ":perm:" + key;
           var btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "act-btn" + (!uacDisabled && p[key] ? " on" : "");
+          btn.className = "act-btn" + (!uacDisabled && p[key] ? " on" : "") + (lastPopKey === popKey ? " pop" : "");
           btn.textContent = pair[1];
           if (uacDisabled) {
             btn.disabled = true;
             btn.title = "仅系统服务模式可用";
           } else {
             btn.onclick = function () {
+              triggerPop(popKey);
+              btn.classList.remove("pop");
+              void btn.offsetWidth;
+              btn.classList.add("pop");
               var next = Object.assign({}, p);
               next[key] = !p[key];
               if (!uacAvailable) next.adminUac = false;
