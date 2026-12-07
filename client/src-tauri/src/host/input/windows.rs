@@ -719,10 +719,14 @@ impl PopupPassthroughOps for WinPopupOps {
                 "host-popup passthrough enable"
             );
         }
+        crate::host::popup::REMOTE_PASSTHROUGH_ACTIVE
+            .store(true, std::sync::atomic::Ordering::Release);
         Some(original_ex_style)
     }
 
     fn restore(&self, hwnd: isize, original_ex_style: i32, reason: &'static str) {
+        crate::host::popup::REMOTE_PASSTHROUGH_ACTIVE
+            .store(false, std::sync::atomic::Ordering::Release);
         let h = HWND(hwnd as *mut core::ffi::c_void);
         let valid = unsafe { IsWindow(Some(h)).as_bool() };
         if valid {

@@ -1,10 +1,12 @@
+import { Plus, X } from "lucide-react";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore } from "../lib/store";
-import { IconClose, IconPlus } from "./Icons";
 import { CanvasHost } from "./SessionView";
+import { Button } from "./ui/Button";
+import { cn } from "./ui/cn";
 
 /** 多屏总览：所有会话的实时画面，点击进入控制 */
 export function GridView() {
@@ -15,13 +17,17 @@ export function GridView() {
   const cols = total <= 1 ? 1 : total <= 4 ? 2 : total <= 9 ? 3 : 4;
   return (
     <div className="grid-view">
-      <div className="grid-head muted small">{t("grid.summary", { n })}</div>
-      <div className="grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+      <div className="grid-head muted small tabular-nums">{t("grid.summary", { n })}</div>
+      <div className="session-grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
         {sessions.map((s) => (
           <Tile key={s.id} s={s} />
         ))}
-        <button className="tile add" onClick={store.newTab}>
-          <IconPlus size={26} />
+        <button
+          type="button"
+          className="tile add"
+          onClick={store.newTab}
+        >
+          <Plus size={24} strokeWidth={1.5} aria-hidden />
           <span>{t("grid.add")}</span>
         </button>
       </div>
@@ -34,7 +40,7 @@ function Tile({ s }: { s: RemoteSession }) {
   useSession(s);
   const name = useSessionTitle(s);
   return (
-    <div className={`tile ${s.state}`} onClick={() => store.setView(s.id)} title={t("grid.open")}>
+    <div className={cn("tile group", s.state)} onClick={() => store.setView(s.id)} title={t("grid.open")}>
       <div className="tile-screen">
         <CanvasHost s={s} interactive={false} />
         {s.state !== "live" && (
@@ -48,19 +54,23 @@ function Tile({ s }: { s: RemoteSession }) {
         )}
       </div>
       <div className="tile-bar">
-        <span className={`dot ${s.state}`} />
+        <span className={cn("dot", s.state)} />
         <span className="tile-name">{name}</span>
-        <span className="muted small tile-stats">{s.state === "live" ? sessionStateText(s) : fmtCode(s.code)}</span>
-        <button
-          className="icon-btn subtle"
+        <span className="muted small tile-stats tabular-nums">
+          {s.state === "live" ? sessionStateText(s) : fmtCode(s.code)}
+        </span>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-6 w-6 opacity-0 group-hover:opacity-100 tile-close-btn"
           title={t("common.disconnect")}
           onClick={(e) => {
             e.stopPropagation();
             closeTab(s.id);
           }}
         >
-          <IconClose size={14} />
-        </button>
+          <X size={13} strokeWidth={1.5} aria-hidden />
+        </Button>
       </div>
     </div>
   );

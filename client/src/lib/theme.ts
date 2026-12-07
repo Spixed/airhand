@@ -31,6 +31,7 @@ export function resolveTheme(mode: ThemeMode, systemDark = systemPrefersDark()):
 let themeMode: ThemeMode = loadThemeMode();
 let resolved: ResolvedTheme = resolveTheme(themeMode);
 const listeners = new Set<() => void>();
+let persistHook: ((mode: ThemeMode) => void) | null = null;
 
 function applyDocumentTheme(next: ResolvedTheme) {
   if (typeof document === "undefined") return;
@@ -64,7 +65,11 @@ export function getResolvedTheme(): ResolvedTheme {
   return resolved;
 }
 
-export function setThemeMode(mode: ThemeMode) {
+export function setThemePersist(fn: ((mode: ThemeMode) => void) | null) {
+  persistHook = fn;
+}
+
+export function applyStoredThemeMode(mode: ThemeMode) {
   themeMode = mode;
   try {
     globalThis.localStorage?.setItem(THEME_KEY, mode);
@@ -77,8 +82,17 @@ export function setThemeMode(mode: ThemeMode) {
   for (const l of listeners) l();
 }
 
+export function setThemeMode(mode: ThemeMode) {
+  applyStoredThemeMode(mode);
+  persistHook?.(mode);
+}
+
+const THEME_CYCLE: readonly ThemeMode[] = ["system", "light", "dark"];
+
 export function toggleQuickTheme() {
-  setThemeMode(resolved === "dark" ? "light" : "dark");
+  const idx = THEME_CYCLE.indexOf(themeMode);
+  const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+  setThemeMode(next);
 }
 
 function subscribe(fn: () => void) {

@@ -209,3 +209,8 @@ Rust、控制台（TypeScript）、Android（Kotlin）和 iOS（Swift）用同�
 ### 图标
 
 源文件是 `assets/icon.svg`。修改后在 `client/` 下运行 `npx tauri icon ../assets/icon.svg -o src-tauri/icons`，然后把 `src-tauri/icons/32x32.png` 复制为 `src-tauri/icons/tray.png`。
+
+## 本地 Debug 调试与双开共存（Windows）
+
+- **与已安装系统服务版同时运行**：Debug 构建（`npm run tauri dev`）使用独立的单实例互斥体 `Local\Airhand.SingleInstance.Dev`，并在 `target/debug/` 同目录读写独立的 `config.toml`，可与已安装的 Windows 服务版同时运行且互不污染配置与控制码。
+- **远程调试 Debug 界面与浮窗（`AIRHAND_DEV_UI_TEST=1`）**：该开关受 `#[cfg(debug_assertions)]` 严格编译期隔离，Release 正式版二进制中完全不存在。启动前设置 `$env:AIRHAND_DEV_UI_TEST="1"` 再运行 `npm run tauri dev`，可仅对当前 Debug 进程临时跳过浮窗的 `WDA_EXCLUDEFROMCAPTURE` 采集排除与高敏物理输入拦截，方便通过远程桌面调试 Debug UI 与浮窗动效，不影响后台正式版服务的安全隔离。

@@ -21,8 +21,13 @@ pub fn acquire() -> Option<Guard> {
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
 
+    #[cfg(debug_assertions)]
+    let mutex_name = w!("Local\\Airhand.SingleInstance.Dev");
+    #[cfg(not(debug_assertions))]
+    let mutex_name = w!("Local\\Airhand.SingleInstance");
+    
     unsafe {
-        let handle = CreateMutexW(None, true, w!("Local\\Airhand.SingleInstance")).ok()?;
+        let handle = CreateMutexW(None, true, mutex_name).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return None;
         }

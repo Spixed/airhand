@@ -144,6 +144,221 @@ impl EncoderGpuPreference {
     }
 }
 
+/// 控制台新会话默认编码偏好（对应前端 `CodecPref`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DefaultCodecPref {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "h264")]
+    H264,
+    #[serde(rename = "h265")]
+    H265,
+    #[serde(rename = "av1")]
+    Av1,
+}
+
+impl DefaultCodecPref {
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "h264" => Some(Self::H264),
+            "h265" => Some(Self::H265),
+            "av1" => Some(Self::Av1),
+            _ => None,
+        }
+    }
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::H264 => "h264",
+            Self::H265 => "h265",
+            Self::Av1 => "av1",
+        }
+    }
+}
+
+/// 控制台新建会话的默认画质与编码配置（与前端 `DefaultQualitySettings` 对齐）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultQuality {
+    pub max_short: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub adaptive: bool,
+    pub codec: DefaultCodecPref,
+}
+
+impl Default for DefaultQuality {
+    fn default() -> Self {
+        Self {
+            max_short: 1080,
+            fps: 30,
+            bitrate_kbps: 4000,
+            adaptive: true,
+            codec: DefaultCodecPref::Auto,
+        }
+    }
+}
+
+impl DefaultQuality {
+    pub fn normalized(self) -> Self {
+        Self {
+            max_short: self.max_short,
+            fps: self.fps.clamp(1, 120),
+            bitrate_kbps: self.bitrate_kbps.clamp(500, 100_000),
+            adaptive: self.adaptive,
+            codec: self.codec,
+        }
+    }
+}
+
+/// 控制台默认鼠标模式（与前端 `MouseMode` 对齐）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DefaultMouseMode {
+    #[default]
+    Auto,
+    Desktop,
+    Game,
+}
+
+impl DefaultMouseMode {
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "desktop" => Some(Self::Desktop),
+            "game" => Some(Self::Game),
+            _ => None,
+        }
+    }
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Desktop => "desktop",
+            Self::Game => "game",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Desktop,
+            2 => Self::Game,
+            _ => Self::Auto,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Desktop => 1,
+            Self::Game => 2,
+        }
+    }
+}
+
+/// 会话工具栏停靠偏好（与前端 `ToolbarDock` 对齐）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolbarDock {
+    #[default]
+    Auto,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl ToolbarDock {
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Top,
+            2 => Self::Bottom,
+            3 => Self::Left,
+            4 => Self::Right,
+            _ => Self::Auto,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Top => 1,
+            Self::Bottom => 2,
+            Self::Left => 3,
+            Self::Right => 4,
+        }
+    }
+}
+
+/// 控制台界面主题偏好（与前端 `ThemeMode` 对齐）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePref {
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(Self::System),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            _ => None,
+        }
+    }
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Light,
+            2 => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::System => 0,
+            Self::Light => 1,
+            Self::Dark => 2,
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -190,6 +405,14 @@ pub struct Settings {
     pub encoder_gpu: EncoderGpuPreference,
     /// 虚拟显示器（MttVDD）显卡偏好（默认 auto；仅 Windows 宿主机生效）
     pub virtual_display_gpu: EncoderGpuPreference,
+    /// 控制台新会话默认画质与编码偏好
+    pub default_quality: DefaultQuality,
+    /// 控制台默认鼠标模式
+    pub default_mouse_mode: DefaultMouseMode,
+    /// 控制台会话工具栏停靠位置
+    pub toolbar_dock: ToolbarDock,
+    /// 控制台界面主题偏好
+    pub theme: ThemePref,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -215,6 +438,10 @@ impl Default for Settings {
             start_minimized: true,
             encoder_gpu: EncoderGpuPreference::Auto,
             virtual_display_gpu: EncoderGpuPreference::Auto,
+            default_quality: DefaultQuality::default(),
+            default_mouse_mode: DefaultMouseMode::Auto,
+            toolbar_dock: ToolbarDock::Auto,
+            theme: ThemePref::System,
             saved_code: None,
         }
     }
@@ -362,6 +589,27 @@ fn parse(text: &str) -> Result<Settings> {
         match EncoderGpuPreference::from_code(v) {
             Some(pref) => s.virtual_display_gpu = pref,
             None => warn!("config.toml: unknown virtual_display_gpu {v:?}, using auto"),
+        }
+    }
+    if let Some(t) = doc.get("default_quality").and_then(|v| v.as_table_like()) {
+        s.default_quality = parse_default_quality_table(t);
+    }
+    if let Some(v) = doc.get("default_mouse_mode").and_then(|v| v.as_str()) {
+        match DefaultMouseMode::from_code(v) {
+            Some(m) => s.default_mouse_mode = m,
+            None => warn!("config.toml: unknown default_mouse_mode {v:?}, using auto"),
+        }
+    }
+    if let Some(v) = doc.get("toolbar_dock").and_then(|v| v.as_str()) {
+        match ToolbarDock::from_code(v) {
+            Some(d) => s.toolbar_dock = d,
+            None => warn!("config.toml: unknown toolbar_dock {v:?}, using auto"),
+        }
+    }
+    if let Some(v) = doc.get("theme").and_then(|v| v.as_str()) {
+        match ThemePref::from_code(v) {
+            Some(t) => s.theme = t,
+            None => warn!("config.toml: unknown theme {v:?}, using system"),
         }
     }
     if let Some(t) = doc.get("host").and_then(|v| v.as_table_like()) {
@@ -878,6 +1126,30 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_virtual_display_gpu(&mut doc, pref);
     }
+    if let Some(t) = old.get("default_quality").and_then(Item::as_table_like) {
+        put_default_quality(&mut doc, parse_default_quality_table(t));
+    }
+    if let Some(m) = old
+        .get("default_mouse_mode")
+        .and_then(Item::as_str)
+        .and_then(DefaultMouseMode::from_code)
+    {
+        put_default_mouse_mode(&mut doc, m);
+    }
+    if let Some(d) = old
+        .get("toolbar_dock")
+        .and_then(Item::as_str)
+        .and_then(ToolbarDock::from_code)
+    {
+        put_toolbar_dock(&mut doc, d);
+    }
+    if let Some(t) = old
+        .get("theme")
+        .and_then(Item::as_str)
+        .and_then(ThemePref::from_code)
+    {
+        put_theme(&mut doc, t);
+    }
     if let (Some(from), Some(to)) = (
         old.get("code").and_then(Item::as_table_like),
         doc.get_mut("code").and_then(Item::as_table_like_mut),
@@ -1077,9 +1349,26 @@ pub fn save_code(code: Option<Reclaim>) -> Result<()> {
     })
 }
 
+static AUTOSTART_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicBool> =
+    std::sync::OnceLock::new();
+
+fn autostart_cell() -> &'static std::sync::atomic::AtomicBool {
+    AUTOSTART_RUNTIME.get_or_init(|| std::sync::atomic::AtomicBool::new(settings().autostart))
+}
+
+/// 当前生效的「开机自动启动」开关（运行中修改后立即可见）。
+pub fn autostart() -> bool {
+    autostart_cell().load(AtomicOrdering::Acquire)
+}
+
+pub fn set_runtime_autostart(on: bool) {
+    autostart_cell().store(on, AtomicOrdering::Release);
+}
+
 /// 保存开机自动启动的设置（macOS：登录时自动启动的记录）
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn save_autostart(on: bool) -> Result<()> {
+    set_runtime_autostart(on);
     edit(|doc| {
         put_autostart(doc, on);
         Ok(())
@@ -1821,6 +2110,187 @@ pub fn save_virtual_display_gpu(pref: EncoderGpuPreference) -> Result<()> {
         put_virtual_display_gpu(doc, pref);
         Ok(())
     })
+}
+
+fn parse_default_quality_table(t: &dyn toml_edit::TableLike) -> DefaultQuality {
+    let mut q = DefaultQuality::default();
+    if let Some(v) = t.get("max_short").and_then(|v| v.as_integer())
+        && v >= 0
+    {
+        q.max_short = v as u32;
+    }
+    if let Some(v) = t.get("fps").and_then(|v| v.as_integer())
+        && v > 0
+    {
+        q.fps = (v as u32).clamp(1, 120);
+    }
+    if let Some(v) = t.get("bitrate_kbps").and_then(|v| v.as_integer())
+        && v > 0
+    {
+        q.bitrate_kbps = (v as u32).clamp(500, 100_000);
+    }
+    if let Some(v) = t.get("adaptive").and_then(|v| v.as_bool()) {
+        q.adaptive = v;
+    }
+    if let Some(v) = t
+        .get("codec")
+        .and_then(|v| v.as_str())
+        .and_then(DefaultCodecPref::from_code)
+    {
+        q.codec = v;
+    }
+    q.normalized()
+}
+
+static DEFAULT_QUALITY_RUNTIME: std::sync::OnceLock<std::sync::Mutex<DefaultQuality>> =
+    std::sync::OnceLock::new();
+
+fn default_quality_cell() -> &'static std::sync::Mutex<DefaultQuality> {
+    DEFAULT_QUALITY_RUNTIME.get_or_init(|| std::sync::Mutex::new(settings().default_quality))
+}
+
+/// 当前生效的控制台默认画质配置（运行中修改后立即读取到最新值）。
+pub fn default_quality() -> DefaultQuality {
+    *default_quality_cell().lock().unwrap()
+}
+
+pub fn set_runtime_default_quality(q: DefaultQuality) {
+    *default_quality_cell().lock().unwrap() = q.normalized();
+}
+
+/// 保存控制台默认画质配置到 `config.toml`。
+pub fn save_default_quality(q: DefaultQuality) -> Result<()> {
+    let q = q.normalized();
+    set_runtime_default_quality(q);
+    edit(|doc| {
+        put_default_quality(doc, q);
+        Ok(())
+    })
+}
+
+fn put_default_quality(doc: &mut DocumentMut, q: DefaultQuality) {
+    let q = q.normalized();
+    let mut t = toml_edit::Table::new();
+    t["max_short"] = toml_edit::value(i64::from(q.max_short));
+    t["fps"] = toml_edit::value(i64::from(q.fps));
+    t["bitrate_kbps"] = toml_edit::value(i64::from(q.bitrate_kbps));
+    t["adaptive"] = toml_edit::value(q.adaptive);
+    t["codec"] = toml_edit::value(q.codec.as_code());
+    doc["default_quality"] = Item::Table(t);
+}
+
+static DEFAULT_MOUSE_MODE_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicU8> =
+    std::sync::OnceLock::new();
+
+fn default_mouse_mode_cell() -> &'static std::sync::atomic::AtomicU8 {
+    DEFAULT_MOUSE_MODE_RUNTIME
+        .get_or_init(|| std::sync::atomic::AtomicU8::new(settings().default_mouse_mode.to_u8()))
+}
+
+pub fn default_mouse_mode() -> DefaultMouseMode {
+    DefaultMouseMode::from_u8(default_mouse_mode_cell().load(AtomicOrdering::Acquire))
+}
+
+pub fn set_runtime_default_mouse_mode(mode: DefaultMouseMode) {
+    default_mouse_mode_cell().store(mode.to_u8(), AtomicOrdering::Release);
+}
+
+pub fn save_default_mouse_mode(mode: DefaultMouseMode) -> Result<()> {
+    set_runtime_default_mouse_mode(mode);
+    edit(|doc| {
+        put_default_mouse_mode(doc, mode);
+        Ok(())
+    })
+}
+
+fn put_default_mouse_mode(doc: &mut DocumentMut, mode: DefaultMouseMode) {
+    put_setting(
+        doc,
+        "default_mouse_mode",
+        toml_edit::value(mode.as_code()),
+        default_mouse_mode_note,
+    );
+}
+
+fn default_mouse_mode_note() -> String {
+    tr!(
+        "# 控制台默认鼠标模式：auto（自动，默认）/ desktop（桌面）/ game（游戏）\n",
+        "# Console default mouse mode: auto (default) / desktop / game\n"
+    )
+}
+
+static TOOLBAR_DOCK_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicU8> =
+    std::sync::OnceLock::new();
+
+fn toolbar_dock_cell() -> &'static std::sync::atomic::AtomicU8 {
+    TOOLBAR_DOCK_RUNTIME
+        .get_or_init(|| std::sync::atomic::AtomicU8::new(settings().toolbar_dock.to_u8()))
+}
+
+pub fn toolbar_dock() -> ToolbarDock {
+    ToolbarDock::from_u8(toolbar_dock_cell().load(AtomicOrdering::Acquire))
+}
+
+pub fn set_runtime_toolbar_dock(dock: ToolbarDock) {
+    toolbar_dock_cell().store(dock.to_u8(), AtomicOrdering::Release);
+}
+
+pub fn save_toolbar_dock(dock: ToolbarDock) -> Result<()> {
+    set_runtime_toolbar_dock(dock);
+    edit(|doc| {
+        put_toolbar_dock(doc, dock);
+        Ok(())
+    })
+}
+
+fn put_toolbar_dock(doc: &mut DocumentMut, dock: ToolbarDock) {
+    put_setting(
+        doc,
+        "toolbar_dock",
+        toml_edit::value(dock.as_code()),
+        toolbar_dock_note,
+    );
+}
+
+fn toolbar_dock_note() -> String {
+    tr!(
+        "# 会话悬浮工具栏停靠位置：auto（自动，默认）/ top（顶部）/ bottom（底部）/ left（左侧）/ right（右侧）\n",
+        "# Session floating toolbar dock position: auto (default) / top / bottom / left / right\n"
+    )
+}
+
+static THEME_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicU8> =
+    std::sync::OnceLock::new();
+
+fn theme_cell() -> &'static std::sync::atomic::AtomicU8 {
+    THEME_RUNTIME.get_or_init(|| std::sync::atomic::AtomicU8::new(settings().theme.to_u8()))
+}
+
+pub fn theme() -> ThemePref {
+    ThemePref::from_u8(theme_cell().load(AtomicOrdering::Acquire))
+}
+
+pub fn set_runtime_theme(t: ThemePref) {
+    theme_cell().store(t.to_u8(), AtomicOrdering::Release);
+}
+
+pub fn save_theme(t: ThemePref) -> Result<()> {
+    set_runtime_theme(t);
+    edit(|doc| {
+        put_theme(doc, t);
+        Ok(())
+    })
+}
+
+fn put_theme(doc: &mut DocumentMut, t: ThemePref) {
+    put_setting(doc, "theme", toml_edit::value(t.as_code()), theme_note);
+}
+
+fn theme_note() -> String {
+    tr!(
+        "# 控制台界面主题：system（跟随系统，默认）/ light（浅色）/ dark（深色）\n",
+        "# Console UI theme: system (default) / light / dark\n"
+    )
 }
 
 fn put_virtual_display_gpu(doc: &mut DocumentMut, pref: EncoderGpuPreference) {
@@ -2892,6 +3362,65 @@ mod tests {
             parse(&again).unwrap().virtual_display_gpu,
             EncoderGpuPreference::Integrated
         );
+    }
+
+    #[test]
+    fn console_prefs_default_and_persist() {
+        let tpl = template();
+        let def = parse(&tpl).unwrap();
+        assert_eq!(def.default_quality, DefaultQuality::default());
+        assert_eq!(def.default_mouse_mode, DefaultMouseMode::Auto);
+        assert_eq!(def.toolbar_dock, ToolbarDock::Auto);
+
+        let custom_q = DefaultQuality {
+            max_short: 1440,
+            fps: 60,
+            bitrate_kbps: 16_000,
+            adaptive: false,
+            codec: DefaultCodecPref::H265,
+        };
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_default_quality(&mut doc, custom_q);
+        put_default_mouse_mode(&mut doc, DefaultMouseMode::Game);
+        put_toolbar_dock(&mut doc, ToolbarDock::Bottom);
+        let text = doc.to_string();
+
+        let parsed = parse(&text).unwrap();
+        assert_eq!(parsed.default_quality, custom_q);
+        assert_eq!(parsed.default_mouse_mode, DefaultMouseMode::Game);
+        assert_eq!(parsed.toolbar_dock, ToolbarDock::Bottom);
+
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        let reparsed = parse(&again).unwrap();
+        assert_eq!(reparsed.default_quality, custom_q);
+        assert_eq!(reparsed.default_mouse_mode, DefaultMouseMode::Game);
+        assert_eq!(reparsed.toolbar_dock, ToolbarDock::Bottom);
+
+        put_theme(&mut doc, ThemePref::Dark);
+        let text_theme = doc.to_string();
+        assert_eq!(parse(&text_theme).unwrap().theme, ThemePref::Dark);
+        let regen_theme = regenerate(Some(&text_theme)).unwrap().to_string();
+        assert_eq!(parse(&regen_theme).unwrap().theme, ThemePref::Dark);
+
+        for dock in [
+            ToolbarDock::Auto,
+            ToolbarDock::Top,
+            ToolbarDock::Bottom,
+            ToolbarDock::Left,
+            ToolbarDock::Right,
+        ] {
+            put_toolbar_dock(&mut doc, dock);
+            let s = doc.to_string();
+            assert_eq!(parse(&s).unwrap().toolbar_dock, dock);
+            let regen = regenerate(Some(&s)).unwrap().to_string();
+            assert_eq!(parse(&regen).unwrap().toolbar_dock, dock);
+        }
+        assert_eq!(ToolbarDock::from_code("AUTO"), Some(ToolbarDock::Auto));
+        assert_eq!(ToolbarDock::from_code("TOP"), Some(ToolbarDock::Top));
+        assert_eq!(ToolbarDock::from_code("bottom"), Some(ToolbarDock::Bottom));
+        assert_eq!(ToolbarDock::from_code("left"), Some(ToolbarDock::Left));
+        assert_eq!(ToolbarDock::from_code("right"), Some(ToolbarDock::Right));
+        assert_eq!(ToolbarDock::from_code("unknown"), None);
     }
 
     /// macOS 的配置目录以 bundle ID 命名，要和 tauri.conf.json 一致

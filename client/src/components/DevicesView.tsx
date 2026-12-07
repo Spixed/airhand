@@ -1,20 +1,55 @@
 import { useMemo, useState } from "react";
+import {
+  Eye,
+  Laptop,
+  LayoutGrid,
+  List,
+  Monitor,
+  Pencil,
+  Search,
+  Smartphone,
+  Star,
+  X,
+} from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { openSession, removeRecentDevice, starDevice, updateDeviceMeta } from "../lib/actions";
 import type { SavedDevice } from "../lib/api";
 import { deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
 import { useLang, useT } from "../lib/i18n";
+import { BACKDROP_MOTION, MODAL_MOTION, useReducedMotionSpring } from "../lib/motion-physics";
 import { store, useStore } from "../lib/store";
-import { IconClose, IconDesktop, IconEye, IconMonitor, IconPencil, IconSearch, IconStar } from "./Icons";
 import { Select } from "./Select";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { cn } from "./ui/cn";
+import { Input } from "./ui/Input";
+import { SegmentedControl } from "./ui/SegmentedControl";
+
+type DeviceViewMode = "grid" | "list";
+
+function PlatformIcon({ os }: { os: string }) {
+  const lower = os.toLowerCase();
+  if (lower.includes("android") || lower.includes("ios") || lower.includes("iphone") || lower.includes("ipad")) {
+    return <Smartphone size={15} strokeWidth={1.5} aria-hidden />;
+  }
+  if (lower.includes("mac")) {
+    return <Laptop size={15} strokeWidth={1.5} aria-hidden />;
+  }
+  return <Monitor size={15} strokeWidth={1.5} aria-hidden />;
+}
 
 export function DevicesView() {
   const t = useT();
   const lang = useLang();
   const devices = useStore((s) => s.devices);
+  const sessions = useStore((s) => s.sessions);
   const [query, setQuery] = useState("");
   const [filterStar, setFilterStar] = useState(false);
   const [groupFilter, setGroupFilter] = useState("__all__");
+  const [viewMode, setViewMode] = useState<DeviceViewMode>("grid");
   const [editing, setEditing] = useState<SavedDevice | null>(null);
+  const { reduced, morph } = useReducedMotionSpring();
 
   const groups = useMemo(
     () => [...new Set(devices.map((d) => d.group?.trim()).filter((g): g is string => Boolean(g)))],
@@ -39,54 +74,83 @@ export function DevicesView() {
         if (groupFilter !== "__all__" && groupFilter !== "__none__" && d.group?.trim() !== groupFilter) return false;
         return matchDevice(d, query);
       })
-      .map((d) => ({ d, rel: relativeTime(d.lastUsed, now, lang) }));
-  }, [devices, filterStar, groupFilter, lang, query]);
+      .sort((a, b) => Number(Boolean(b.starred)) - Number(Boolean(a.starred)) || b.lastUsed - a.lastUsed)
+      .map((d) => ({
+        d,
+        rel: relativeTime(d.lastUsed, now, lang),
+        live: sessions.some((s) => s.code === d.code && s.state === "live"),
+      }));
+  }, [devices, filterStar, groupFilter, lang, query, sessions]);
 
   return (
-    <div className="console-container">
+    <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5">
       <div className="page-head">
         <div>
-          <h1>{t("nav.myDevices")}</h1>
+          <h1>{t("nav.allDevices")}</h1>
           <p className="page-subtitle">{t("devices.hint")}</p>
         </div>
       </div>
 
-      <div className="filter-bar">
-        <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 320 }}>
-          <IconSearch
-            size={15}
-            style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: "var(--text-3)" }}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+          <div className="relative flex-1 min-w-[200px] max-w-[300px]">
+            <Search
+              size={14}
+              strokeWidth={1.5}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+              aria-hidden
+            />
+            <Input
+              className="pl-8.5"
+              value={query}
+              placeholder={t("devices.search")}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+
+          <SegmentedControl<"all" | "starred">
+            size="sm"
+            ariaLabel={t("nav.allDevices")}
+            value={filterStar ? "starred" : "all"}
+            options={[
+              { value: "all", label: t("devices.filterAll") },
+              { value: "starred", label: t("devices.filterStarred") },
+            ]}
+            onChange={(v) => setFilterStar(v === "starred")}
           />
-          <input
-            className="uu-input"
-            style={{ paddingLeft: 34 }}
-            value={query}
-            placeholder={t("devices.search")}
-            onChange={(e) => setQuery(e.target.value)}
+
+          <Select
+            value={groupFilter}
+            options={groupOptions}
+            ariaLabel={t("devices.groupLabel")}
+            onChange={setGroupFilter}
           />
         </div>
 
-        <div className="segmented" role="group">
-          <button className={!filterStar ? "active" : ""} onClick={() => setFilterStar(false)}>
-            {t("devices.filterAll")}
-          </button>
-          <button className={filterStar ? "active" : ""} onClick={() => setFilterStar(true)}>
-            {t("devices.filterStarred")}
-          </button>
-        </div>
-
-        <Select
-          value={groupFilter}
-          options={groupOptions}
-          ariaLabel={t("devices.groupLabel")}
-          onChange={setGroupFilter}
+        <SegmentedControl<DeviceViewMode>
+          size="sm"
+          ariaLabel={t("devices.viewGrid")}
+          value={viewMode}
+          options={[
+            {
+              value: "grid",
+              label: <LayoutGrid size={14} strokeWidth={1.5} aria-label={t("devices.viewGrid")} />,
+              title: t("devices.viewGrid"),
+            },
+            {
+              value: "list",
+              label: <List size={14} strokeWidth={1.5} aria-label={t("devices.viewList")} />,
+              title: t("devices.viewList"),
+            },
+          ]}
+          onChange={setViewMode}
         />
       </div>
 
       {visible.length === 0 ? (
-        <div className="empty-state-card">
+        <Card className="empty-state-card">
           <div className="empty-state-icon">
-            <IconMonitor size={28} />
+            <Monitor size={26} strokeWidth={1.5} aria-hidden />
           </div>
           <h2 className="empty-state-title">
             {t(devices.length === 0 ? "devices.emptyTitle" : "devices.noMatchTitle")}
@@ -95,12 +159,13 @@ export function DevicesView() {
             {t(devices.length === 0 ? "devices.empty" : "devices.noMatch")}
           </p>
           {devices.length === 0 ? (
-            <button className="primary-btn small" onClick={() => store.setNav("assist")}>
+            <Button variant="primary" size="sm" onClick={() => store.setNav("assist")}>
               {t("empty.goAssist")}
-            </button>
+            </Button>
           ) : (
-            <button
-              className="ghost-btn"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 setQuery("");
                 setFilterStar(false);
@@ -108,72 +173,209 @@ export function DevicesView() {
               }}
             >
               {t("devices.clearFilter")}
-            </button>
+            </Button>
           )}
-        </div>
+        </Card>
       ) : (
-        <div className="devices-grid">
-          {visible.map(({ d, rel }) => (
-            <div key={d.code} className="device-card">
-              <div className="device-card-top">
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <strong className="ellipsis" style={{ fontSize: 14.5 }}>
+        <AnimatePresence mode="popLayout" initial={false}>
+          {viewMode === "grid" ? (
+            <motion.div
+              key="grid"
+              initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.12 } }}
+              transition={morph}
+              className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+            >
+          {visible.map(({ d, rel, live }) => (
+            <Card
+              key={d.code}
+              padding="sm"
+              interactive
+              className="min-w-0 w-full flex flex-col justify-between gap-3"
+            >
+              <div className="flex items-start justify-between gap-2 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]">
+                    <PlatformIcon os={d.os} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {live && (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--emerald)]"
+                          title={t("devices.statusConnected")}
+                        />
+                      )}
+                      <strong className="truncate text-[14px] font-semibold text-[var(--text)]">
+                        {deviceTitle(d)}
+                      </strong>
+                      {d.group?.trim() && <Badge>{d.group.trim()}</Badge>}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11.5px] text-[var(--text-3)] tabular-nums truncate">
+                      {fmtCode(d.code)}
+                      {d.name && d.alias ? ` · ${d.name}` : ""}
+                    </div>
+                    <div className="mt-1 text-[11.5px] text-[var(--text-3)]">
+                      {d.os ? `${d.os} · ` : ""}
+                      {rel ? t("devices.lastUsed", { time: rel }) : ""}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={cn("h-7 w-7", d.starred && "text-amber-500 hover:text-amber-500")}
+                    title={t(d.starred ? "partner.starRemove" : "partner.starAdd")}
+                    onClick={() => void starDevice(d.code, !d.starred)}
+                  >
+                    <Star size={14} strokeWidth={1.5} fill={d.starred ? "currentColor" : "none"} aria-hidden />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    title={t("devices.editMeta")}
+                    onClick={() => setEditing(d)}
+                  >
+                    <Pencil size={13.5} strokeWidth={1.5} aria-hidden />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 text-[var(--text-3)] hover:text-[var(--danger)]"
+                    title={t("devices.forget")}
+                    onClick={() => void removeRecentDevice(d.code)}
+                  >
+                    <X size={13.5} strokeWidth={1.5} aria-hidden />
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 border-t border-[var(--divider)] pt-2.5">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="h-8 flex-1 text-[12.5px]"
+                  onClick={() => void openSession(d.code, d.quality ?? undefined, { mode: "control" })}
+                >
+                  <Monitor size={13.5} strokeWidth={1.5} aria-hidden />
+                  <span>{t("devices.actionControl")}</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="h-8 text-[12.5px]"
+                  onClick={() => void openSession(d.code, d.quality ?? undefined, { mode: "watch" })}
+                >
+                  <Eye size={13.5} strokeWidth={1.5} aria-hidden />
+                  <span>{t("devices.actionWatch")}</span>
+                </Button>
+              </div>
+            </Card>
+          ))}
+            </motion.div>
+          ) : (
+            <motion.div
+              key="list"
+              initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.12 } }}
+              transition={morph}
+            >
+              <Card padding="none" className="divide-y divide-[var(--divider)]">
+          {visible.map(({ d, rel, live }) => (
+            <div
+              key={d.code}
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--surface-3)]/50"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-2)]">
+                  <PlatformIcon os={d.os} />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {live && (
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--emerald)]"
+                        title={t("devices.statusConnected")}
+                      />
+                    )}
+                    <span className="truncate text-[13.5px] font-semibold text-[var(--text)]">
                       {deviceTitle(d)}
-                    </strong>
-                    {d.group?.trim() && <span className="badge">{d.group.trim()}</span>}
+                    </span>
+                    <span className="font-mono text-[12px] text-[var(--text-3)] tabular-nums">
+                      {fmtCode(d.code)}
+                    </span>
+                    {d.group?.trim() && <Badge>{d.group.trim()}</Badge>}
                   </div>
-                  <div className="muted small mono" style={{ marginTop: 4 }}>
-                    {fmtCode(d.code)}
-                    {d.name && d.alias ? ` · ${d.name}` : ""}
-                  </div>
-                  <div className="muted small" style={{ marginTop: 4 }}>
+                  <div className="mt-0.5 text-[11.5px] text-[var(--text-3)]">
                     {d.os ? `${d.os} · ` : ""}
                     {rel ? t("devices.lastUsed", { time: rel }) : ""}
                   </div>
                 </div>
-
-                <div style={{ display: "flex", gap: 2 }}>
-                  <button
-                    className={`icon-btn ${d.starred ? "on" : ""}`}
-                    style={d.starred ? { color: "#f59e0b" } : undefined}
-                    title={t(d.starred ? "partner.starRemove" : "partner.starAdd")}
-                    onClick={() => void starDevice(d.code, !d.starred)}
-                  >
-                    <IconStar size={15} filled={Boolean(d.starred)} />
-                  </button>
-                  <button className="icon-btn" title={t("devices.editMeta")} onClick={() => setEditing(d)}>
-                    <IconPencil size={14} />
-                  </button>
-                  <button className="icon-btn" title={t("devices.forget")} onClick={() => void removeRecentDevice(d.code)}>
-                    <IconClose size={14} />
-                  </button>
-                </div>
               </div>
 
-              <div className="device-card-actions">
-                <button
-                  className="primary-btn small"
-                  style={{ flex: 1 }}
-                  onClick={() => void openSession(d.code, d.quality ?? undefined, { mode: "control" })}
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className={cn("h-7 w-7", d.starred && "text-amber-500 hover:text-amber-500")}
+                  title={t(d.starred ? "partner.starRemove" : "partner.starAdd")}
+                  onClick={() => void starDevice(d.code, !d.starred)}
                 >
-                  <IconDesktop size={14} />
-                  <span>{t("devices.actionControl")}</span>
-                </button>
-                <button
-                  className="ghost-btn"
+                  <Star size={14} strokeWidth={1.5} fill={d.starred ? "currentColor" : "none"} aria-hidden />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7"
+                  title={t("devices.editMeta")}
+                  onClick={() => setEditing(d)}
+                >
+                  <Pencil size={13.5} strokeWidth={1.5} aria-hidden />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-[var(--text-3)] hover:text-[var(--danger)]"
+                  title={t("devices.forget")}
+                  onClick={() => void removeRecentDevice(d.code)}
+                >
+                  <X size={13.5} strokeWidth={1.5} aria-hidden />
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="h-7 px-2.5 text-[12px]"
                   onClick={() => void openSession(d.code, d.quality ?? undefined, { mode: "watch" })}
                 >
-                  <IconEye size={14} />
+                  <Eye size={13} strokeWidth={1.5} aria-hidden />
                   <span>{t("devices.actionWatch")}</span>
-                </button>
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="h-7 px-2.5 text-[12px]"
+                  onClick={() => void openSession(d.code, d.quality ?? undefined, { mode: "control" })}
+                >
+                  <Monitor size={13} strokeWidth={1.5} aria-hidden />
+                  <span>{t("devices.actionControl")}</span>
+                </Button>
               </div>
             </div>
           ))}
-        </div>
+              </Card>
+            </motion.div>
+          )}
+        </AnimatePresence>
       )}
 
-      {editing && <EditDeviceModal device={editing} onClose={() => setEditing(null)} />}
+      <AnimatePresence>
+        {editing && <EditDeviceModal key={editing.code} device={editing} onClose={() => setEditing(null)} />}
+      </AnimatePresence>
     </div>
   );
 }
@@ -183,6 +385,7 @@ function EditDeviceModal({ device, onClose }: { device: SavedDevice; onClose: ()
   const [alias, setAlias] = useState(device.alias ?? "");
   const [group, setGroup] = useState(device.group ?? "");
   const [busy, setBusy] = useState(false);
+  const { reduced, snappy, morph } = useReducedMotionSpring();
 
   const save = async () => {
     setBusy(true);
@@ -195,28 +398,47 @@ function EditDeviceModal({ device, onClose }: { device: SavedDevice; onClose: ()
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
-        <h3>{t("devices.editMeta")} · {fmtCode(device.code)}</h3>
-        <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 14 }}>
+    <motion.div
+      initial={BACKDROP_MOTION.initial}
+      animate={BACKDROP_MOTION.animate}
+      exit={BACKDROP_MOTION.exit}
+      transition={snappy}
+      className="modal-backdrop"
+      data-tauri-drag-region="false"
+      onMouseDown={() => !busy && onClose()}
+    >
+      <motion.div
+        initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+        animate={MODAL_MOTION.animate}
+        exit={reduced ? { opacity: 0 } : MODAL_MOTION.exit}
+        transition={morph}
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <h3>
+          {t("devices.editMeta")} · <span className="font-mono tabular-nums">{fmtCode(device.code)}</span>
+        </h3>
+        <div className="mt-3.5 flex flex-col gap-3">
           <label className="host-col">
             <span className="host-col-label">{t("devices.aliasLabel")}</span>
-            <input className="uu-input" value={alias} placeholder={device.name} onChange={(e) => setAlias(e.target.value)} />
+            <Input value={alias} placeholder={device.name} onChange={(e) => setAlias(e.target.value)} />
           </label>
           <label className="host-col">
             <span className="host-col-label">{t("devices.groupLabel")}</span>
-            <input className="uu-input" value={group} placeholder={t("devices.ungrouped")} onChange={(e) => setGroup(e.target.value)} />
+            <Input value={group} placeholder={t("devices.ungrouped")} onChange={(e) => setGroup(e.target.value)} />
           </label>
         </div>
         <div className="modal-actions">
-          <button className="ghost-btn" disabled={busy} onClick={onClose}>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>
             {t("confirm.cancel")}
-          </button>
-          <button className="primary-btn small" disabled={busy} onClick={() => void save()}>
+          </Button>
+          <Button variant="primary" size="sm" loading={busy} onClick={() => void save()}>
             {t("devices.saveMeta")}
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

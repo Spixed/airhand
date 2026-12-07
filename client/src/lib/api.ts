@@ -156,6 +156,8 @@ export interface AppInfo {
   lang: Lang;
   /** 配置文件（也保存着"我的设备"）的路径；网页版没有 */
   configPath?: string | null;
+  uacAvailable?: boolean;
+  autostartAvailable?: boolean;
 }
 
 /** 中转服务器的设置（桌面版，与 Rust 的 config::ServerConfig 对应） */
@@ -259,6 +261,10 @@ export interface SavedDevice {
 }
 
 export type SessionMode = "control" | "watch";
+export type ToolbarEdge = "top" | "bottom" | "left" | "right";
+export type ToolbarDock = "auto" | ToolbarEdge;
+export const TOOLBAR_DOCKS: readonly ToolbarDock[] = ["auto", "top", "bottom", "left", "right"];
+export type ThemeMode = "light" | "dark" | "system";
 export type AuthMode = "temporaryOnly" | "fixedOnly" | "both";
 export type RefreshPolicy = "afterSession" | "hourly" | "daily";
 export type SessionDecision = "allowWatch" | "allowControl" | "reject";
@@ -316,6 +322,7 @@ export interface HostStateSnapshot {
   serverState: ServerState;
   controllers: ControllerInfo[];
   pairedDevices: PairedDevice[];
+  uacAvailable?: boolean;
 }
 
 export interface GeneralSettingsSnapshot {
@@ -328,6 +335,10 @@ export interface GeneralSettingsSnapshot {
   lockOnCircuitBreak: boolean;
   encoderGpu: EncoderGpuPreference;
   virtualDisplayGpu: EncoderGpuPreference;
+  defaultQuality?: DefaultQualitySettings;
+  defaultMouseMode?: MouseMode;
+  toolbarDock?: ToolbarDock;
+  theme?: ThemeMode;
   language: Lang | null;
 }
 
@@ -340,6 +351,10 @@ export interface GeneralSettingsPatch {
   lockOnCircuitBreak?: boolean;
   encoderGpu?: EncoderGpuPreference;
   virtualDisplayGpu?: EncoderGpuPreference;
+  defaultQuality?: DefaultQualitySettings;
+  defaultMouseMode?: MouseMode;
+  toolbarDock?: ToolbarDock;
+  theme?: ThemeMode;
   language?: Lang;
 }
 
@@ -583,6 +598,10 @@ export interface Backend {
   setWindowFullscreen(on: boolean): Promise<void>;
   /** 窗口退出了全屏（例如按了系统快捷键） */
   onWindowFullscreenExit(cb: () => void): () => void;
+  /** 远控时按远端屏幕比例调整主窗口宽高（桌面版） */
+  fitWindowForRemote(remoteW: number, remoteH: number, chromeH: number): Promise<void>;
+  /** 退出远控后恢复进入前的主窗口尺寸与位置（桌面版） */
+  restoreWindowBounds(): Promise<void>;
   /**
    * 把系统指针移到主窗口网页里的 (x, y)（CSS 像素），见 scroll-style.ts 的边缘模式。只有桌面版（网页不能移动系统指针）；
    * 系统不让移（Linux 的 Wayland）时 reject

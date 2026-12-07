@@ -1,7 +1,24 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { motion } from "motion/react";
+import type { ToolbarEdge } from "../lib/api";
+import {
+  popoverMotionForDirection,
+  useReducedMotionSpring,
+  type PopoverDirection,
+} from "../lib/motion-physics";
+import { cn } from "../components/ui/cn";
 
-/** 弹出层底边离窗口底边至少留这么多 */
-const BOTTOM_MARGIN = 12;
+/** 弹出层与视口四边至少留这么多间距 */
+const EDGE_MARGIN = 8;
+const POPOVER_GAP = 10;
+
+export type PopoverPlacement = "bottom-right" | "bottom-left" | "top-left" | "top-right";
+
+const PopoverDockContext = createContext<ToolbarEdge | null>(null);
+
+export function PopoverDockProvider({ dock, children }: { dock: ToolbarEdge; children: ReactNode }) {
+  return <PopoverDockContext.Provider value={dock}>{children}</PopoverDockContext.Provider>;
+}
 
 /**
  * 弹出层（工具栏菜单、画质面板、主菜单）：点击外面或按 Esc 时关闭。
@@ -9,11 +26,40 @@ const BOTTOM_MARGIN = 12;
  * 放在 `.menu-anchor` 里，和打开它的按钮在一起：点那个按钮不算"点击外面"，
  * 由按钮自己切换开 / 关（否则这里先关掉，按钮的 click 又把它打开）。
  *
- * 弹出层下面还剩多高写在 CSS 变量 `--pop-max-h` 里（窗口变大变小时更新）：内容多的弹出层（画质面板）
- * 用它做 max-height、放不下就滚动，窗口很矮时也不会有一截跑到窗口外面。
+ * 使用 `SPRING_MORPH` 弹簧按指向触发源的 `transformOrigin` 生长弹出，
+ * 并在 `useLayoutEffect` 中将坐标严格夹紧在 `[8px, innerWidth - 8px]` × `[8px, innerHeight - 8px]`。
  */
-export function Popover({ className, onClose, children }: { className: string; onClose: () => void; children: ReactNode }) {
+export function Popover({
+  className,
+  placement = "bottom-right",
+  dock: dockProp,
+  onClose,
+  children,
+}: {
+  className: string;
+  placement?: PopoverPlacement;
+  dock?: ToolbarEdge;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  const ctxDock = useContext(PopoverDockContext);
+  const { reduced, morph } = useReducedMotionSpring();
+  const dock: ToolbarEdge = dockProp ?? ctxDock ?? "top";
+  const opensUp = dock === "bottom" || placement === "top-left" || placement === "top-right";
+  const opensRight = dock === "left";
+  const opensLeft = dock === "right";
+  const alignLeft = placement === "bottom-left" || placement === "top-left";
+
+  const direction: PopoverDirection = opensRight
+    ? "right"
+    : opensLeft
+      ? "left"
+      : opensUp
+        ? "top"
+        : "bottom";
+  const pm = popoverMotionForDirection(direction, alignLeft);
+
   useEffect(() => {
     const close = (e: PointerEvent) => {
       const anchor = ref.current?.parentElement;
@@ -31,29 +77,96 @@ export function Popover({ className, onClose, children }: { className: string; o
       window.removeEventListener("keydown", esc);
     };
   }, [onClose]);
+
   useLayoutEffect(() => {
     const el = ref.current;
     const anchor = el?.parentElement;
     if (!el || !anchor) return;
+
     const fit = () => {
-      if (el.closest(".dock-bottom")) {
-        const anchorTop = anchor.getBoundingClientRect().top;
-        el.style.setProperty("--pop-max-h", `${Math.max(160, anchorTop - BOTTOM_MARGIN)}px`);
-        return;
+      const anchorRect = anchor.getBoundingClientRect();
+      const domDockBottom = Boolean(el.closest(".dock-bottom"));
+      const domDockLeft = Boolean(el.closest(".dock-left"));
+      const domDockRight = Boolean(el.closest(".dock-right"));
+      const sideRight = opensRight || domDockLeft;
+      const sideLeft = opensLeft || domDockRight;
+      const up = !sideRight && !sideLeft && (opensUp || domDockBottom);
+
+      if (sideRight || sideLeft) {
+        el.style.setProperty("--pop-max-h", `${Math.max(160, window.innerHeight - EDGE_MARGIN * 2)}px`);
+      } else if (up) {
+        el.style.setProperty("--pop-max-h", `${Math.max(160, anchorRect.top - POPOVER_GAP - EDGE_MARGIN)}px`);
+      } else {
+        el.style.setProperty(
+          "--pop-max-h",
+          `${Math.max(160, window.innerHeight - anchorRect.bottom - POPOVER_GAP - EDGE_MARGIN)}px`,
+        );
       }
-      // offsetTop 是相对 .menu-anchor 的布局位置，不受弹出动画（translateY）影响；
-      // 锚点用 getBoundingClientRect：全屏时悬浮工具栏是用 transform 放下来的
-      const top = anchor.getBoundingClientRect().top + el.offsetTop;
-      el.style.setProperty("--pop-max-h", `${Math.max(160, window.innerHeight - top - BOTTOM_MARGIN)}px`);
+
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      if (w <= 0 || h <= 0) return;
+
+      const effectiveAlignLeft = alignLeft || el.classList.contains("left");
+      let targetLeft: number;
+      let targetTop: number;
+
+      if (sideRight) {
+        targetLeft = anchorRect.right + POPOVER_GAP;
+        targetTop = anchorRect.top;
+      } else if (sideLeft) {
+        targetLeft = anchorRect.left - POPOVER_GAP - w;
+        targetTop = anchorRect.top;
+      } else if (up) {
+        targetLeft = effectiveAlignLeft ? anchorRect.left : anchorRect.right - w;
+        targetTop = anchorRect.top - POPOVER_GAP - h;
+      } else {
+        targetLeft = effectiveAlignLeft ? anchorRect.left : anchorRect.right - w;
+        targetTop = anchorRect.bottom + POPOVER_GAP;
+      }
+
+      const maxLeft = Math.max(EDGE_MARGIN, window.innerWidth - EDGE_MARGIN - w);
+      const maxTop = Math.max(EDGE_MARGIN, window.innerHeight - EDGE_MARGIN - h);
+      const clampedLeft = Math.max(EDGE_MARGIN, Math.min(maxLeft, targetLeft));
+      const clampedTop = Math.max(EDGE_MARGIN, Math.min(maxTop, targetTop));
+
+      el.style.left = `${Math.round(clampedLeft - anchorRect.left)}px`;
+      el.style.right = "auto";
+      el.style.top = `${Math.round(clampedTop - anchorRect.top)}px`;
+      el.style.bottom = "auto";
     };
+
     fit();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(fit) : null;
+    ro?.observe(el);
+    ro?.observe(anchor);
     window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, []);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", fit);
+    };
+  }, [alignLeft, opensLeft, opensRight, opensUp]);
+
   return (
     // 标签栏整个是窗口的拖动区域：弹出层里的空白处不能拖动窗口
-    <div className={`popover ${className}`} ref={ref} data-tauri-drag-region="false">
+    <motion.div
+      ref={ref}
+      initial={reduced ? { opacity: 0 } : pm.initial}
+      animate={pm.animate}
+      exit={reduced ? { opacity: 0 } : pm.exit}
+      transition={morph}
+      style={{ transformOrigin: pm.transformOrigin }}
+      className={cn(
+        "popover max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] bg-[var(--surface-3)] border border-[var(--border)] text-[var(--text)]",
+        opensUp && "top",
+        alignLeft && "left",
+        opensRight && "side-right",
+        opensLeft && "side-left",
+        className,
+      )}
+      data-tauri-drag-region="false"
+    >
       {children}
-    </div>
+    </motion.div>
   );
 }

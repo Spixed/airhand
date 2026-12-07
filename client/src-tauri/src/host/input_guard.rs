@@ -66,6 +66,9 @@ pub fn require_physical_input(
     action: &str,
     active_remote_sessions: usize,
 ) -> Result<(), Problem> {
+    if crate::dev_ui_test_enabled() {
+        return Ok(());
+    }
     let phys = LAST_PHYSICAL_MS.load(Ordering::Acquire);
     let inj = LAST_INJECTED_MS.load(Ordering::Acquire);
     verify_provenance(phys, inj, now_ms(), active_remote_sessions).map_err(|reason| {

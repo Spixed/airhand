@@ -12,19 +12,29 @@ import type {
   SavedDevice,
   ServerState,
   SessionMode,
+  ToolbarDock,
+  ToolbarEdge,
   UpdateStatus,
 } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
-import { loadDefaultQuality, saveDefaultQuality } from "./presets";
+import { loadDefaultQuality, normalizeQuality, saveDefaultQuality } from "./presets";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
+import {
+  mergeAutoToolbarMemory,
+  parseAutoToolbarMemory,
+  parseToolbarDock,
+  type AutoToolbarMemory,
+} from "./toolbar-dock";
 import type { RemoteSession } from "./session";
 
 /** "new" = 控制台主页（含左侧栏），"grid" = 多屏总览，其余为会话 id */
 export type View = "new" | "grid" | string;
 export type NavSection = "assist" | "devices" | "paired" | "settings";
 export type SettingsTab = "general" | "security" | "network" | "about";
-export type ToolbarDock = "top" | "bottom";
+export type { ToolbarDock };
+/** Phase 3 多类型标签预留（当前仅实现 desktop） */
+export type SessionTabKind = "desktop" | "terminal" | "files";
 
 /** 远控伙伴连接表单状态 */
 export interface Draft {
@@ -41,6 +51,7 @@ export interface Recent {
   code: string;
   name: string;
   settings: QualitySettings;
+  kind?: SessionTabKind;
 }
 
 /** 等用户确认的操作：关闭控制台会断开所有会话 */
@@ -68,8 +79,10 @@ interface State {
   defaultQuality: DefaultQualitySettings;
   /** 新设备默认鼠标模式 */
   defaultMouseMode: MouseMode;
-  /** 全屏工具栏停靠位置（顶部 / 底部） */
+  /** 会话悬浮工具栏停靠偏好（自动 / 上 / 下 / 左 / 右） */
   toolbarDock: ToolbarDock;
+  /** 自动模式下的横竖双姿态记忆（top/bottom 仅记横屏，left/right 仅记竖屏） */
+  toolbarAutoMemory: AutoToolbarMemory;
   confirm: Confirm;
   server: ServerState;
   serverProblem: Problem | null;
@@ -89,6 +102,7 @@ const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const DEFAULT_MOUSE_KEY = "airhand.defaultMouseMode";
 const TOOLBAR_DOCK_KEY = "airhand.toolbarDock";
+const TOOLBAR_AUTO_MEMORY_KEY = "airhand.toolbarAutoMemory";
 
 function loadLocal(key: string): string | null {
   try {
@@ -125,8 +139,14 @@ function loadDefaultMouseMode(): MouseMode {
   return v === "desktop" || v === "game" ? v : "auto";
 }
 
+export { parseToolbarDock };
+
 function loadToolbarDock(): ToolbarDock {
-  return loadLocal(TOOLBAR_DOCK_KEY) === "bottom" ? "bottom" : "top";
+  return parseToolbarDock(loadLocal(TOOLBAR_DOCK_KEY));
+}
+
+function loadToolbarAutoMemory(): AutoToolbarMemory {
+  return parseAutoToolbarMemory(loadLocal(TOOLBAR_AUTO_MEMORY_KEY));
 }
 
 export const emptyDraft = (): Draft => ({
@@ -151,6 +171,7 @@ let state: State = {
   defaultQuality: loadDefaultQuality(),
   defaultMouseMode: loadDefaultMouseMode(),
   toolbarDock: loadToolbarDock(),
+  toolbarAutoMemory: loadToolbarAutoMemory(),
   confirm: null,
   server: { state: "connecting" },
   serverProblem: null,
@@ -231,8 +252,9 @@ export const store = {
   setHostState: (hostState: HostStateSnapshot | null) => set({ hostState }),
   setGeneralSettings: (generalSettings: GeneralSettingsSnapshot | null) => set({ generalSettings }),
   setDefaultQuality: (defaultQuality: DefaultQualitySettings) => {
-    saveDefaultQuality(defaultQuality);
-    set({ defaultQuality });
+    const normalized = normalizeQuality(defaultQuality, defaultQuality.codec);
+    saveDefaultQuality(normalized);
+    set({ defaultQuality: normalized });
   },
   setDefaultMouseMode: (defaultMouseMode: MouseMode) => {
     saveLocal(DEFAULT_MOUSE_KEY, defaultMouseMode);
@@ -241,6 +263,11 @@ export const store = {
   setToolbarDock: (toolbarDock: ToolbarDock) => {
     saveLocal(TOOLBAR_DOCK_KEY, toolbarDock);
     set({ toolbarDock });
+  },
+  setToolbarAutoMemory: (edge: ToolbarEdge) => {
+    const toolbarAutoMemory = mergeAutoToolbarMemory(state.toolbarAutoMemory, edge);
+    saveLocal(TOOLBAR_AUTO_MEMORY_KEY, JSON.stringify(toolbarAutoMemory));
+    set({ toolbarAutoMemory });
   },
   setNav: (nav: NavSection) => set({ nav, view: "new", draft: state.draft ?? emptyDraft(), immersive: false }),
   setSettingsTab: (settingsTab: SettingsTab) => set({ settingsTab }),

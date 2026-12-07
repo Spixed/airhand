@@ -210,3 +210,8 @@ Anything the user may see that crosses the network or comes from the Rust side i
 ### Icon
 
 The source is `assets/icon.svg`. After editing it, run `npx tauri icon ../assets/icon.svg -o src-tauri/icons` in `client/`, then copy `src-tauri/icons/32x32.png` to `src-tauri/icons/tray.png`.
+
+## Debug UI Testing & Coexistence (Windows)
+
+- **Running alongside an installed Windows service**: Debug builds (`npm run tauri dev`) acquire a separate single-instance mutex (`Local\Airhand.SingleInstance.Dev`) and read/write an isolated `config.toml` next to `target/debug/airhand.exe`, allowing a dev build to run side-by-side with the installed system-service build without interfering with its config or control code.
+- **Remote debug UI testing (`AIRHAND_DEV_UI_TEST=1`)**: Compiled out completely in Release builds (`#[cfg(debug_assertions)]`). Setting `AIRHAND_DEV_UI_TEST=1` before `npm run tauri dev` bypasses `WDA_EXCLUDEFROMCAPTURE` on the debug host popup and physical-input guards on the debug process so you can inspect and test the debug UI over a remote session without weakening the installed Release service.

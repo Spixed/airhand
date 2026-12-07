@@ -171,6 +171,18 @@ pub enum ToAgent {
     SetVirtualDisplayGpu {
         pref: crate::config::EncoderGpuPreference,
     },
+    SetDefaultQuality {
+        quality: crate::config::DefaultQuality,
+    },
+    SetDefaultMouseMode {
+        mode: crate::config::DefaultMouseMode,
+    },
+    SetToolbarDock {
+        dock: crate::config::ToolbarDock,
+    },
+    SetTheme {
+        theme: crate::config::ThemePref,
+    },
     /// 托盘明确选择“退出”时（非管理员无法直接 Stop 服务 DACL）由 SYSTEM 代理停止服务。
     StopServiceForQuit,
 }
@@ -290,6 +302,7 @@ async fn read_bounded_line_into<R: AsyncRead + Unpin>(
     String::from_utf8(raw).context("invalid UTF-8 in IPC line").map(Some)
 }
 
+#[cfg(test)]
 async fn read_bounded_line<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     max_bytes: usize,
@@ -653,6 +666,42 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             let _ = tokio::task::spawn_blocking(move || {
                 if let Err(e) = crate::config::save_virtual_display_gpu(pref) {
                     warn!("can't save virtual_display_gpu: {e:#}");
+                }
+            })
+            .await;
+        }
+        ToAgent::SetDefaultQuality { quality } => {
+            crate::config::set_runtime_default_quality(quality);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_default_quality(quality) {
+                    warn!("can't save default_quality: {e:#}");
+                }
+            })
+            .await;
+        }
+        ToAgent::SetDefaultMouseMode { mode } => {
+            crate::config::set_runtime_default_mouse_mode(mode);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_default_mouse_mode(mode) {
+                    warn!("can't save default_mouse_mode: {e:#}");
+                }
+            })
+            .await;
+        }
+        ToAgent::SetToolbarDock { dock } => {
+            crate::config::set_runtime_toolbar_dock(dock);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_toolbar_dock(dock) {
+                    warn!("can't save toolbar_dock: {e:#}");
+                }
+            })
+            .await;
+        }
+        ToAgent::SetTheme { theme } => {
+            crate::config::set_runtime_theme(theme);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::config::save_theme(theme) {
+                    warn!("can't save theme: {e:#}");
                 }
             })
             .await;

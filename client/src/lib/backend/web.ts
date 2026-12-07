@@ -208,6 +208,8 @@ class WebConsole extends ConsoleLink implements Backend {
   onWindowFullscreenExit() {
     return () => {};
   }
+  async fitWindowForRemote() {}
+  async restoreWindowBounds() {}
   // 网页版不保存"我的设备"（不写浏览器的存储）：只在本页面的内存里，刷新后清空
   async loadDevices() {
     return null;

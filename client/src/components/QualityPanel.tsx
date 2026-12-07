@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { Info } from "lucide-react";
 import type { Codec, QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
@@ -19,8 +20,11 @@ import {
 } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore } from "../lib/store";
-import { IconInfo } from "./Icons";
 import { Popover } from "./Popover";
+import { Badge } from "./ui/Badge";
+import { SegmentedControl } from "./ui/SegmentedControl";
+import { Slider } from "./ui/Slider";
+import { Switch } from "./ui/Switch";
 
 export { fmtKbps } from "../lib/presets";
 
@@ -32,7 +36,7 @@ function Label({ text, hint, htmlFor }: { text: string; hint?: string; htmlFor?:
   return (
     <label className="qp-label" title={hint} htmlFor={htmlFor}>
       {text}
-      {hint && <IconInfo size={12} />}
+      {hint && <Info size={12} strokeWidth={1.5} aria-hidden />}
     </label>
   );
 }
@@ -69,108 +73,116 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   return (
     <Popover className="quality-panel" onClose={onClose}>
-      <div className="qp-head pop-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <div className="qp-head pop-title flex items-center gap-2">
         <span>{t("quality.title")}</span>
-        {preset === null && <span className="badge info">{t("quality.custom")}</span>}
+        {preset === null && <Badge>{t("quality.custom")}</Badge>}
       </div>
 
       <div className="qp-body">
-        <div className="segmented wrap" role="group" aria-label={t("quality.preset")}>
-          {PRESETS.map((p) => (
-            <button
-              key={p.id}
-              className={preset === p.id ? "active" : ""}
-              title={presetDesc(p.id)}
-              onClick={() => s.updateSettings(presetSettings(p.id, cur.codec))}
-            >
-              {presetName(p.id)}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          size="sm"
+          wrap
+          fullWidth
+          ariaLabel={t("quality.preset")}
+          value={preset ?? "__custom__"}
+          options={PRESETS.map((p) => ({
+            value: p.id,
+            label: presetName(p.id),
+            title: presetDesc(p.id),
+          }))}
+          onChange={(id) => {
+            const found = PRESETS.find((p) => p.id === id);
+            if (found) s.updateSettings(presetSettings(found.id, cur.codec));
+          }}
+        />
 
         <div className="qp-grid">
           <Label text={t("quality.resolution")} />
-          <div className="segmented">
-            {RES_OPTIONS.map((r) => (
-              <button key={r.v} className={cur.maxShort === r.v ? "active" : ""} onClick={() => apply({ maxShort: r.v })}>
-                {r.label ?? t("quality.native")}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            size="sm"
+            fullWidth
+            ariaLabel={t("quality.resolution")}
+            value={String(cur.maxShort)}
+            options={RES_OPTIONS.map((r) => ({
+              value: String(r.v),
+              label: r.label ?? t("quality.native"),
+            }))}
+            onChange={(v) => apply({ maxShort: Number(v) })}
+          />
 
           <Label text={t("quality.fps")} />
-          <div className="segmented">
-            {FPS_OPTIONS.map((f) => (
-              <button key={f} className={cur.fps === f ? "active" : ""} onClick={() => apply({ fps: f })}>
-                {f}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            size="sm"
+            fullWidth
+            ariaLabel={t("quality.fps")}
+            value={String(cur.fps)}
+            options={FPS_OPTIONS.map((f) => ({ value: String(f), label: `${f}` }))}
+            onChange={(v) => apply({ fps: Number(v) })}
+          />
 
           <Label text={t("quality.bitrate")} hint={`0.5 ~ 100 Mbps · ${t("quality.idleHint")}`} />
           <div className="qp-bitrate">
-            <input
-              type="range"
+            <Slider
               min={0}
               max={100}
               step={0.5}
               value={toSlider(draftKbps)}
-              aria-label={t("quality.bitrate")}
-              onChange={(e) => {
-                const k = fromSlider(Number(e.target.value));
+              ariaLabel={t("quality.bitrate")}
+              onChange={(val) => {
+                const k = fromSlider(val);
                 setDraftKbps(k);
                 clearTimeout(timer.current);
                 timer.current = window.setTimeout(() => apply({ bitrateKbps: k }), 250);
               }}
             />
-            <span className="qp-value">{fmtKbps(draftKbps)}</span>
+            <span className="qp-value tabular-nums">{fmtKbps(draftKbps)}</span>
           </div>
 
           <Label text={t("quality.adaptive")} hint={t("quality.adaptiveHint")} htmlFor={adaptiveId} />
-          <input
-            id={adaptiveId}
-            type="checkbox"
-            className="switch"
-            checked={cur.adaptive}
-            onChange={(e) => apply({ adaptive: e.target.checked })}
-          />
+          <div className="flex justify-end">
+            <Switch
+              id={adaptiveId}
+              checked={cur.adaptive}
+              onCheckedChange={(checked) => apply({ adaptive: checked })}
+            />
+          </div>
 
           <Label text={t("quality.codec")} />
-          <div className="segmented">
-            <button
-              className={s.autoCodec ? "active" : ""}
-              onClick={() => s.setCodecPref("auto")}
-              title={t("codec.hint.auto")}
-            >
-              {t("codec.auto")}
-            </button>
-            {CODEC_PRIORITY.map((c) => {
-              const ok = codecOk(c);
-              const why = !decoders.includes(c) ? t("quality.noDecoder") : t("quality.noEncoder");
-              return (
-                <button
-                  key={c}
-                  className={!s.autoCodec && activeCodec === c ? "active" : ""}
-                  disabled={!ok}
-                  onClick={() => s.setCodecPref(c)}
-                  title={ok ? codecHint(c) : why}
-                >
-                  {CODEC_LABEL[c]}
-                </button>
-              );
-            })}
-          </div>
+          <SegmentedControl
+            size="sm"
+            fullWidth
+            ariaLabel={t("quality.codec")}
+            value={s.autoCodec ? "auto" : activeCodec}
+            options={[
+              { value: "auto", label: t("codec.auto"), title: t("codec.hint.auto") },
+              ...CODEC_PRIORITY.map((c) => {
+                const ok = codecOk(c);
+                const why = !decoders.includes(c) ? t("quality.noDecoder") : t("quality.noEncoder");
+                return {
+                  value: c,
+                  label: CODEC_LABEL[c],
+                  disabled: !ok,
+                  title: ok ? codecHint(c) : why,
+                };
+              }),
+            ]}
+            onChange={(c) => s.setCodecPref(c === "auto" ? "auto" : (c as Codec))}
+          />
 
           {/* 本机显示的偏好，不发给对方；所有连接通用（见 store.ts） */}
           <div className="qp-section">{t("quality.local")}</div>
           <Label text={t("quality.enhance")} hint={t("quality.enhance.hint")} />
-          <div className="segmented">
-            {ENHANCE_LEVELS.map((l) => (
-              <button key={l} className={enhance === l ? "active" : ""} onClick={() => store.setEnhance(l)}>
-                {t(`quality.enhance.${l}`)}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            size="sm"
+            fullWidth
+            ariaLabel={t("quality.enhance")}
+            value={enhance}
+            options={ENHANCE_LEVELS.map((l) => ({
+              value: l,
+              label: t(`quality.enhance.${l}`),
+            }))}
+            onChange={(l) => store.setEnhance(l)}
+          />
         </div>
       </div>
 

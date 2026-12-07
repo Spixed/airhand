@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { motion } from "motion/react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectView } from "./components/ConnectView";
 import { DevicesView } from "./components/DevicesView";
@@ -22,6 +23,7 @@ import {
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
+import { useReducedMotionSpring, VIEW_SWITCH_MOTION } from "./lib/motion-physics";
 import { markPlatform } from "./lib/platform";
 import { store, useStore } from "./lib/store";
 import "./lib/theme";
@@ -65,6 +67,7 @@ function Console() {
   const nav = useStore((s) => s.nav);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
+  const { reduced, morph } = useReducedMotionSpring();
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
@@ -95,7 +98,7 @@ function Console() {
     };
     window.addEventListener("keydown", onKey);
     const noMenu = (e: MouseEvent) => {
-      if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+      if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
     };
     window.addEventListener("contextmenu", noMenu);
     // 网页版：关闭或刷新标签页会断开所有会话，先让浏览器确认一下
@@ -135,6 +138,16 @@ function Console() {
   }, [immersive]);
 
   const active = sessions.find((s) => s.id === view);
+  const inRemoteView = Boolean(active && (active.kind ?? "desktop") === "desktop");
+
+  // 退出远控视图（回到控制台导航页、关闭全部会话或进入多屏总览）时恢复原始窗口尺寸
+  const wasInRemoteView = useRef(false);
+  useEffect(() => {
+    if (api.kind === "desktop" && wasInRemoteView.current && !inRemoteView) {
+      void api.restoreWindowBounds();
+    }
+    wasInRemoteView.current = inRemoteView;
+  }, [inRemoteView]);
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
@@ -142,21 +155,32 @@ function Console() {
       <main className="main">
         {view === "grid" && sessions.length > 0 ? (
           <GridView />
-        ) : active ? (
+        ) : active && (active.kind ?? "desktop") === "desktop" ? (
           <SessionView key={active.id} s={active} />
+        ) : active ? (
+          <div className="console-content flex items-center justify-center text-[var(--text-2)] text-sm">
+            {active.kind}
+          </div>
         ) : (
           <div className="console-shell">
             <Sidebar />
             <div className="console-content">
-              {nav === "devices" ? (
-                <DevicesView />
-              ) : nav === "paired" && api.kind === "desktop" ? (
-                <PairedDevicesView />
-              ) : nav === "settings" ? (
-                <SettingsView />
-              ) : (
-                <ConnectView />
-              )}
+              <motion.div
+                key={nav}
+                initial={reduced ? { opacity: 0 } : VIEW_SWITCH_MOTION.initial}
+                animate={VIEW_SWITCH_MOTION.animate}
+                transition={morph}
+              >
+                {nav === "devices" ? (
+                  <DevicesView />
+                ) : nav === "paired" && api.kind === "desktop" ? (
+                  <PairedDevicesView />
+                ) : nav === "settings" ? (
+                  <SettingsView />
+                ) : (
+                  <ConnectView />
+                )}
+              </motion.div>
             </div>
           </div>
         )}

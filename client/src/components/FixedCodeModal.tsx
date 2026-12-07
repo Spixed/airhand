@@ -1,8 +1,13 @@
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { AlertTriangle } from "lucide-react";
+import { motion } from "motion/react";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { errorText } from "../lib/messages";
-import { IconWarn } from "./Icons";
+import { BACKDROP_MOTION, MODAL_MOTION, useReducedMotionSpring } from "../lib/motion-physics";
+import { Button } from "./ui/Button";
+import { Input } from "./ui/Input";
+import { Switch } from "./ui/Switch";
 
 export function FixedCodeModal({ onClose }: { onClose: () => void }) {
   const t = useT();
@@ -11,6 +16,16 @@ export function FixedCodeModal({ onClose }: { onClose: () => void }) {
   const [confirmPermanent, setConfirmPermanent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const permId = useId();
+  const { reduced, snappy, morph } = useReducedMotionSpring();
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
 
   const submit = async (clear: boolean) => {
     setBusy(true);
@@ -26,42 +41,77 @@ export function FixedCodeModal({ onClose }: { onClose: () => void }) {
 
   if (confirmPermanent) {
     return (
-      <div className="modal-backdrop" onMouseDown={onClose}>
-        <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
+      <motion.div
+        initial={BACKDROP_MOTION.initial}
+        animate={BACKDROP_MOTION.animate}
+        exit={BACKDROP_MOTION.exit}
+        transition={snappy}
+        className="modal-backdrop"
+        data-tauri-drag-region="false"
+        onMouseDown={() => !busy && onClose()}
+      >
+        <motion.div
+          key="fixed-code-confirm"
+          initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+          animate={MODAL_MOTION.animate}
+          exit={reduced ? { opacity: 0 } : MODAL_MOTION.exit}
+          transition={morph}
+          className="modal"
+          role="dialog"
+          aria-modal="true"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
           <div className="modal-icon">
-            <IconWarn size={20} />
+            <AlertTriangle size={18} strokeWidth={1.5} aria-hidden />
           </div>
           <h3>{t("host.fixed.permanentRiskTitle")}</h3>
           <p>{t("host.fixed.permanentRiskBody")}</p>
           {err && (
-            <div className="error-box left" style={{ marginTop: 12 }}>
-              <IconWarn size={15} />
+            <div className="error-box left mt-3" role="alert">
+              <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
               <span>{err}</span>
             </div>
           )}
           <div className="modal-actions">
-            <button className="ghost-btn" disabled={busy} onClick={() => setConfirmPermanent(false)}>
+            <Button variant="ghost" disabled={busy} onClick={() => setConfirmPermanent(false)}>
               {t("confirm.cancel")}
-            </button>
-            <button className="danger-btn" disabled={busy} onClick={() => void submit(false)}>
+            </Button>
+            <Button variant="danger" loading={busy} onClick={() => void submit(false)}>
               {t("host.fixed.save")}
-            </button>
+            </Button>
           </div>
-        </div>
-      </div>
+        </motion.div>
+      </motion.div>
     );
   }
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
+    <motion.div
+      initial={BACKDROP_MOTION.initial}
+      animate={BACKDROP_MOTION.animate}
+      exit={BACKDROP_MOTION.exit}
+      transition={snappy}
+      className="modal-backdrop"
+      data-tauri-drag-region="false"
+      onMouseDown={() => !busy && onClose()}
+    >
+      <motion.div
+        key="fixed-code-edit"
+        initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+        animate={MODAL_MOTION.animate}
+        exit={reduced ? { opacity: 0 } : MODAL_MOTION.exit}
+        transition={morph}
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <h3>{t("host.fixed.title")}</h3>
-        <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
+        <div className="mt-3 flex flex-col gap-3">
           <label className="host-col">
             <span className="host-col-label">{t("host.fixed.label")}</span>
-            <input
+            <Input
               type="password"
-              className="uu-input"
               value={code}
               maxLength={64}
               placeholder={t("host.fixed.placeholder")}
@@ -70,42 +120,46 @@ export function FixedCodeModal({ onClose }: { onClose: () => void }) {
               onChange={(e) => setCode(e.target.value)}
             />
           </label>
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
-            <input
-              type="checkbox"
+          <div className="flex items-center justify-between gap-3 rounded-[8px] border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2">
+            <label htmlFor={permId} className="text-[13px] text-[var(--text)] cursor-pointer select-none">
+              {t("host.fixed.permanentCheck")}
+            </label>
+            <Switch
+              id={permId}
               checked={allowPermanent}
               disabled={busy}
-              onChange={(e) => setAllowPermanent(e.target.checked)}
+              onCheckedChange={setAllowPermanent}
             />
-            <span>{t("host.fixed.permanentCheck")}</span>
-          </label>
+          </div>
           {err && (
-            <div className="error-box left">
-              <IconWarn size={15} />
+            <div className="error-box left" role="alert">
+              <AlertTriangle size={15} strokeWidth={1.5} aria-hidden />
               <span>{err}</span>
             </div>
           )}
         </div>
         <div className="modal-actions">
-          <button className="ghost-btn" disabled={busy} onClick={() => void submit(true)}>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void submit(true)}>
             {t("host.fixed.clear")}
-          </button>
-          <span style={{ flex: 1 }} />
-          <button className="ghost-btn" disabled={busy} onClick={onClose}>
+          </Button>
+          <span className="flex-1" />
+          <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>
             {t("confirm.cancel")}
-          </button>
-          <button
-            className="primary-btn small"
-            disabled={busy || code.trim().length < 8}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            loading={busy}
+            disabled={code.trim().length < 8}
             onClick={() => {
               if (allowPermanent) setConfirmPermanent(true);
               else void submit(false);
             }}
           >
             {t("host.fixed.save")}
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
