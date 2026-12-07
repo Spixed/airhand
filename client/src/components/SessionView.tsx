@@ -230,6 +230,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useSession(s);
   const immersive = useStore((st) => st.immersive);
   const toolbarDockPref = useStore((st) => st.toolbarDock);
+  const toolbarAutoMemory = useStore((st) => st.toolbarAutoMemory);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
@@ -286,7 +287,26 @@ export function SessionView({ s }: { s: RemoteSession }) {
     };
   }, []);
 
-  const toolbarDock = resolveToolbarDock(toolbarDockPref, sessionManualDock, containerSize.width, containerSize.height);
+  const isPortrait = containerSize.width > 0 && containerSize.height > containerSize.width;
+  const prevOrientationRef = useRef(isPortrait);
+  useEffect(() => {
+    if (prevOrientationRef.current !== isPortrait) {
+      prevOrientationRef.current = isPortrait;
+      if (toolbarDockPref === "auto") setSessionManualDock(null);
+    }
+  }, [isPortrait, toolbarDockPref]);
+
+  useEffect(() => {
+    setSessionManualDock(null);
+  }, [toolbarDockPref]);
+
+  const toolbarDock = resolveToolbarDock(
+    toolbarDockPref,
+    sessionManualDock,
+    containerSize.width,
+    containerSize.height,
+    toolbarAutoMemory,
+  );
   const [revealed, setRevealed] = useToolbarReveal(immersive, toolbarRef, window, toolbarDock);
   const verticalDock = isVerticalDock(toolbarDock);
   const compactHorizontal = !verticalDock && containerSize.width < 780;
@@ -394,9 +414,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
           ? nearestToolbarDock(ev.clientX - rect.left, ev.clientY - rect.top, rect.width, rect.height)
           : toolbarDock;
         setDragState(null);
-        // 仅作用于当前会话；只有全局非 auto 时才持久化覆盖
-        setSessionManualDock(nextDock);
-        if (toolbarDockPref !== "auto") {
+        if (toolbarDockPref === "auto") {
+          // 自动模式下按横竖屏分别记忆（top/bottom 仅记横屏，left/right 仅记竖屏），不覆盖全局 auto
+          store.setToolbarAutoMemory(nextDock);
+          const curPortrait = rect ? rect.height > rect.width : isPortrait;
+          const matchesOrientation = curPortrait ? isVerticalDock(nextDock) : !isVerticalDock(nextDock);
+          setSessionManualDock(matchesOrientation ? null : nextDock);
+        } else {
+          setSessionManualDock(nextDock);
           updateToolbarDock(nextDock);
         }
         s.focus();

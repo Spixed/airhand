@@ -1,36 +1,68 @@
 import type { ToolbarDock, ToolbarEdge } from "./api";
 
+export type AutoHorizontalEdge = "top" | "bottom";
+export type AutoVerticalEdge = "left" | "right";
+
+export interface AutoToolbarMemory {
+  horizontal: AutoHorizontalEdge | null;
+  vertical: AutoVerticalEdge | null;
+}
+
 export const TOOLBAR_DOCKS: readonly ToolbarDock[] = ["auto", "top", "bottom", "left", "right"];
 
 export function parseToolbarDock(v: string | null | undefined): ToolbarDock {
   return v === "top" || v === "bottom" || v === "left" || v === "right" ? v : "auto";
 }
 
+export function parseAutoToolbarMemory(raw: string | null | undefined): AutoToolbarMemory {
+  if (!raw) return { horizontal: null, vertical: null };
+  try {
+    const parsed = JSON.parse(raw) as { horizontal?: unknown; vertical?: unknown };
+    return {
+      horizontal: parsed.horizontal === "top" || parsed.horizontal === "bottom" ? parsed.horizontal : null,
+      vertical: parsed.vertical === "left" || parsed.vertical === "right" ? parsed.vertical : null,
+    };
+  } catch {
+    return { horizontal: null, vertical: null };
+  }
+}
+
+export function mergeAutoToolbarMemory(prev: AutoToolbarMemory, edge: ToolbarEdge): AutoToolbarMemory {
+  if (edge === "top" || edge === "bottom") {
+    return { ...prev, horizontal: edge };
+  }
+  return { ...prev, vertical: edge };
+}
+
 /**
  * Default dock direction based on session container aspect ratio:
  * - width >= height (landscape) -> "top"
- * - height > width (portrait, e.g. mobile remote) -> "left"
+ * - height > width (portrait, e.g. mobile remote) -> "right"
  */
 export function resolveAutoToolbarDock(width: number, height: number): ToolbarEdge {
-  if (width > 0 && height > width) return "left";
+  if (width > 0 && height > width) return "right";
   return "top";
 }
 
 /**
  * Resolve effective docked edge for a remote session:
- * 1. Explicit drag inside this session (`sessionManualDock`) wins for the session;
+ * 1. Explicit cross-orientation drag inside this session (`sessionManualDock`) wins for the session;
  * 2. Fixed global preference (`top` | `bottom` | `left` | `right`) applies next;
- * 3. `auto` adapts dynamically to container aspect ratio.
+ * 3. `auto` adapts dynamically to container aspect ratio and respects dual-orientation memory.
  */
 export function resolveToolbarDock(
   pref: ToolbarDock,
   sessionManualDock: ToolbarEdge | null,
   width: number,
   height: number,
+  autoMemory?: AutoToolbarMemory,
 ): ToolbarEdge {
   if (sessionManualDock) return sessionManualDock;
   if (pref !== "auto") return pref;
-  return resolveAutoToolbarDock(width, height);
+  if (width > 0 && height > width) {
+    return autoMemory?.vertical ?? "right";
+  }
+  return autoMemory?.horizontal ?? "top";
 }
 
 /**

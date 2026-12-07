@@ -35,7 +35,11 @@ export const SPRING_SETTLE: Transition = {
   bounce: 0.06,
 };
 
-export const SPRING_TOOLBAR: Transition = SPRING_SETTLE;
+export const SPRING_TOOLBAR: Transition = {
+  type: "spring",
+  visualDuration: 0.28,
+  bounce: 0.16,
+};
 
 export const SPRING_TELEMETRY: Transition = SPRING_SETTLE;
 

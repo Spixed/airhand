@@ -7,6 +7,7 @@ import {
   SPRING_REDUCED,
   SPRING_SETTLE,
   SPRING_SNAPPY,
+  SPRING_TOOLBAR,
   sidebarGlideTransition,
 } from "../src/lib/motion-physics.ts";
 import {
@@ -18,7 +19,9 @@ import {
   TOOLBAR_DOCKS,
   inwardPlacement,
   isVerticalDock,
+  mergeAutoToolbarMemory,
   nearestToolbarDock,
+  parseAutoToolbarMemory,
   parseToolbarDock,
   resolveAutoToolbarDock,
   resolveToolbarDock,
@@ -113,17 +116,26 @@ test("nearestToolbarDock snaps to closest edge and inwardPlacement points inward
   assert.equal(inwardPlacement("right"), "left");
 });
 
-test("resolveAutoToolbarDock & resolveToolbarDock respect auto aspect ratio and per-session override", () => {
+test("resolveAutoToolbarDock & resolveToolbarDock default portrait to right and separate auto orientation memory", () => {
   assert.equal(resolveAutoToolbarDock(1280, 720), "top");
   assert.equal(resolveAutoToolbarDock(800, 800), "top");
-  assert.equal(resolveAutoToolbarDock(430, 932), "left");
-  assert.equal(resolveAutoToolbarDock(560, 800), "left");
+  assert.equal(resolveAutoToolbarDock(430, 932), "right");
+  assert.equal(resolveAutoToolbarDock(560, 800), "right");
 
   assert.equal(resolveToolbarDock("auto", null, 1280, 720), "top");
-  assert.equal(resolveToolbarDock("auto", null, 430, 932), "left");
+  assert.equal(resolveToolbarDock("auto", null, 430, 932), "right");
   assert.equal(resolveToolbarDock("auto", "bottom", 1280, 720), "bottom");
   assert.equal(resolveToolbarDock("right", null, 1280, 720), "right");
   assert.equal(resolveToolbarDock("right", "bottom", 1280, 720), "bottom");
+
+  let mem = parseAutoToolbarMemory(null);
+  assert.deepEqual(mem, { horizontal: null, vertical: null });
+  mem = mergeAutoToolbarMemory(mem, "bottom");
+  assert.equal(resolveToolbarDock("auto", null, 1280, 720, mem), "bottom");
+  assert.equal(resolveToolbarDock("auto", null, 430, 932, mem), "right");
+  mem = mergeAutoToolbarMemory(mem, "left");
+  assert.equal(resolveToolbarDock("auto", null, 1280, 720, mem), "bottom");
+  assert.equal(resolveToolbarDock("auto", null, 430, 932, mem), "left");
 });
 
 test("Portrait resolution shorthand picks short edge instead of height", () => {
@@ -137,6 +149,7 @@ test("Sidebar glide transition uses crisp elastic springs among top 3 and crossi
   assert.deepEqual(SPRING_GLIDE, { type: "spring", visualDuration: 0.22, bounce: 0.16 });
   assert.deepEqual(SPRING_MORPH, { type: "spring", visualDuration: 0.26, bounce: 0.14 });
   assert.deepEqual(SPRING_SETTLE, { type: "spring", visualDuration: 0.28, bounce: 0.06 });
+  assert.deepEqual(SPRING_TOOLBAR, { type: "spring", visualDuration: 0.28, bounce: 0.16 });
 
   const topSwitch = sidebarGlideTransition("assist", "devices", false);
   assert.deepEqual(topSwitch, { type: "spring", visualDuration: 0.18, bounce: 0.24 });

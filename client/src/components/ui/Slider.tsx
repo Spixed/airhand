@@ -175,12 +175,15 @@ export function Slider({
         className,
       )}
     >
-      <div className="relative flex h-4 w-full items-center">
+      <div className="relative h-4 w-full">
         <motion.div
           initial={false}
-          animate={{ height: dragging && !reduced ? 6 : 4 }}
+          animate={{
+            top: dragging && !reduced ? 5 : 6,
+            height: dragging && !reduced ? 6 : 4,
+          }}
           transition={snappy}
-          className="relative w-full overflow-hidden rounded-full bg-[var(--border)]"
+          className="absolute right-0 left-0 overflow-hidden rounded-full bg-[var(--border)]"
         >
           <motion.div
             initial={false}
@@ -195,7 +198,7 @@ export function Slider({
           animate={{ left: `${displayPct}%`, x: dragging && !reduced ? endPullX : 0 }}
           transition={{ left: liveFollowTransition, x: reduced ? { duration: 0 } : snappy }}
           style={{ marginLeft: -8 }}
-          className="pointer-events-none absolute top-0 bottom-0 flex items-center leading-none"
+          className="pointer-events-none absolute top-0 leading-none"
         >
           <motion.span
             initial={false}

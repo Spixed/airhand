@@ -13,13 +13,19 @@ import type {
   ServerState,
   SessionMode,
   ToolbarDock,
+  ToolbarEdge,
   UpdateStatus,
 } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { loadDefaultQuality, normalizeQuality, saveDefaultQuality } from "./presets";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
-import { parseToolbarDock } from "./toolbar-dock";
+import {
+  mergeAutoToolbarMemory,
+  parseAutoToolbarMemory,
+  parseToolbarDock,
+  type AutoToolbarMemory,
+} from "./toolbar-dock";
 import type { RemoteSession } from "./session";
 
 /** "new" = 控制台主页（含左侧栏），"grid" = 多屏总览，其余为会话 id */
@@ -75,6 +81,8 @@ interface State {
   defaultMouseMode: MouseMode;
   /** 会话悬浮工具栏停靠偏好（自动 / 上 / 下 / 左 / 右） */
   toolbarDock: ToolbarDock;
+  /** 自动模式下的横竖双姿态记忆（top/bottom 仅记横屏，left/right 仅记竖屏） */
+  toolbarAutoMemory: AutoToolbarMemory;
   confirm: Confirm;
   server: ServerState;
   serverProblem: Problem | null;
@@ -94,6 +102,7 @@ const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const DEFAULT_MOUSE_KEY = "airhand.defaultMouseMode";
 const TOOLBAR_DOCK_KEY = "airhand.toolbarDock";
+const TOOLBAR_AUTO_MEMORY_KEY = "airhand.toolbarAutoMemory";
 
 function loadLocal(key: string): string | null {
   try {
@@ -136,6 +145,10 @@ function loadToolbarDock(): ToolbarDock {
   return parseToolbarDock(loadLocal(TOOLBAR_DOCK_KEY));
 }
 
+function loadToolbarAutoMemory(): AutoToolbarMemory {
+  return parseAutoToolbarMemory(loadLocal(TOOLBAR_AUTO_MEMORY_KEY));
+}
+
 export const emptyDraft = (): Draft => ({
   code: "",
   pairing: "",
@@ -158,6 +171,7 @@ let state: State = {
   defaultQuality: loadDefaultQuality(),
   defaultMouseMode: loadDefaultMouseMode(),
   toolbarDock: loadToolbarDock(),
+  toolbarAutoMemory: loadToolbarAutoMemory(),
   confirm: null,
   server: { state: "connecting" },
   serverProblem: null,
@@ -249,6 +263,11 @@ export const store = {
   setToolbarDock: (toolbarDock: ToolbarDock) => {
     saveLocal(TOOLBAR_DOCK_KEY, toolbarDock);
     set({ toolbarDock });
+  },
+  setToolbarAutoMemory: (edge: ToolbarEdge) => {
+    const toolbarAutoMemory = mergeAutoToolbarMemory(state.toolbarAutoMemory, edge);
+    saveLocal(TOOLBAR_AUTO_MEMORY_KEY, JSON.stringify(toolbarAutoMemory));
+    set({ toolbarAutoMemory });
   },
   setNav: (nav: NavSection) => set({ nav, view: "new", draft: state.draft ?? emptyDraft(), immersive: false }),
   setSettingsTab: (settingsTab: SettingsTab) => set({ settingsTab }),

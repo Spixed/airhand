@@ -65,7 +65,7 @@ const VERTICAL_LIFT_OUT_PX = -6;
 const PUSH_OUT_MS = 170;
 const CYCLE_TOTAL_MS = 480;
 const STACK_PEEK_PX = 5;
-const VERTICAL_STACK_PEEK_PX = 3;
+const VERTICAL_STACK_PEEK_PX = 5;
 const MAX_STACK_PEEK_ITEMS = 3;
 const MAX_VERTICAL_PEEK_ITEMS = 2;
 const EXPANDED_GAP_PX = 4;
@@ -284,6 +284,7 @@ function VerticalDeckCard({
       className={cn(
         "pointer-events-none absolute top-0 left-0 flex h-[34px] w-[44px] flex-col items-center justify-center gap-0.5 overflow-hidden rounded-[10px] border px-1 select-none",
         severityClass,
+        rank > 0 && (metric.severity ?? "normal") === "normal" && "border-[var(--border-strong)] bg-[var(--surface-3)] dark:border-[#52525b]",
         rank === 0 && pinned && "ring-1 ring-[var(--emerald)]",
       )}
     >
@@ -369,13 +370,6 @@ export function TelemetryStack({
     [metrics],
   );
 
-  // Rotate every 4s unless paused by hover/focus, pinned card, or single anomaly lock
-  useEffect(() => {
-    if (hovered || pinned || metrics.length <= 1 || anomalyCount === 1) return;
-    const id = window.setInterval(() => setTick((t) => t + 1), rotationIntervalMs);
-    return () => window.clearInterval(id);
-  }, [anomalyCount, hovered, metrics.length, pinned, rotationIntervalMs]);
-
   const ordered = useMemo(() => orderTelemetryMetrics(metrics, tick), [metrics, tick]);
   const topId = ordered[0]?.id ?? null;
   const prevTopIdRef = useRef<string | null>(topId);
@@ -418,20 +412,27 @@ export function TelemetryStack({
   const isCompact = isVertical || isNarrowHorizontal;
 
   // 仅横向宽窗非固定态悬停在 .addr 内原地向左展开全部药丸（不改变工具栏外框总宽与位置）；纵栏与窄窗使用统一详情浮卡
-  const expanded = hovered && !isCompact && !pinned && !suppressed;
+  const inlineExpanded = hovered && !isCompact && !pinned && !suppressed;
   const showFloatingCard = !suppressed && (pinned || (hovered && isCompact));
   const { reduced, snappy, telemetry } = useReducedMotionSpring();
 
+  // 仅当横向宽窗真正展开全药丸（inlineExpanded）或单异常锁定时暂停 4s 轮切；纵栏悬停与钉住浮卡期间牌堆继续每 4s 平滑轮切
   useEffect(() => {
-    onExpandedChange?.(expanded);
-  }, [expanded, onExpandedChange]);
+    if (inlineExpanded || metrics.length <= 1 || anomalyCount === 1) return;
+    const id = window.setInterval(() => setTick((t) => t + 1), rotationIntervalMs);
+    return () => window.clearInterval(id);
+  }, [anomalyCount, inlineExpanded, metrics.length, rotationIntervalMs]);
+
+  useEffect(() => {
+    onExpandedChange?.(inlineExpanded);
+  }, [inlineExpanded, onExpandedChange]);
 
   // Trigger continuous push-out -> return-back cycle (both horizontal deck and vertical deck!)
   useEffect(() => {
     const prevTopId = prevTopIdRef.current;
     prevTopIdRef.current = topId;
 
-    if (!prevTopId || !topId || prevTopId === topId || expanded || pinned || reduced || metrics.length <= 1) {
+    if (!prevTopId || !topId || prevTopId === topId || inlineExpanded || reduced || metrics.length <= 1) {
       setCyclePhase(null);
       return;
     }
@@ -448,11 +449,11 @@ export function TelemetryStack({
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [expanded, metrics.length, pinned, reduced, topId]);
+  }, [inlineExpanded, metrics.length, reduced, topId]);
 
   useEffect(() => {
-    if (expanded || pinned) setCyclePhase(null);
-  }, [expanded, pinned]);
+    if (inlineExpanded) setCyclePhase(null);
+  }, [inlineExpanded]);
 
   // Compute Portal fixed viewport position & clamp strictly within 8px margins (respecting user-dragged corner when pinned)
   const updateCardPosition = useCallback(() => {
@@ -770,17 +771,17 @@ export function TelemetryStack({
             style={{ width: TELEMETRY_HORIZONTAL_SLOT_WIDTH }}
             className={cn(
               "relative flex h-7 shrink-0 items-center justify-end",
-              expanded ? "pointer-events-auto" : "pointer-events-none",
+              inlineExpanded ? "pointer-events-auto" : "pointer-events-none",
             )}
           >
             <motion.span
               aria-hidden
               initial={false}
               animate={{
-                width: expanded
+                width: inlineExpanded
                   ? Math.max(TELEMETRY_HORIZONTAL_SLOT_WIDTH, expandedLayout.totalExpanded + 12)
                   : TELEMETRY_HORIZONTAL_SLOT_WIDTH,
-                opacity: expanded ? 1 : 0,
+                opacity: inlineExpanded ? 1 : 0,
               }}
               transition={reduced ? { duration: 0 } : telemetry}
               className="pointer-events-none absolute top-1/2 -right-1 h-[30px] -translate-y-1/2 rounded-full border border-[var(--edge)] bg-[var(--well)]"
@@ -799,7 +800,7 @@ export function TelemetryStack({
                   mWidth={mWidth}
                   topWidth={topWidth}
                   expandedX={expandedX}
-                  expanded={expanded}
+                  expanded={inlineExpanded}
                   reduced={reduced}
                   cycleStep={cycleStep}
                 />
