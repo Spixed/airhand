@@ -2,7 +2,7 @@
 
 All notable changes to `Spixed/airhand` (evolved from [sqlpxc/airhand](https://github.com/sqlpxc/airhand) under the MIT license) are documented here.
 
-## [Unreleased]
+## [0.5.5] - 2026-12-07
 
 ### Desktop & Web UI Craft (Phase 1C-1 & 1C-2)
 

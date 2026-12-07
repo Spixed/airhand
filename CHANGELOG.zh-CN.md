@@ -2,7 +2,7 @@
 
 本文件记录 `Spixed/airhand` 各版本的重要变更（基于 [sqlpxc/airhand](https://github.com/sqlpxc/airhand) MIT 许可持续演进）。
 
-## [Unreleased]
+## [0.5.5] - 2026-12-07
 
 ### 桌面端与网页控制台 UI 升级（Phase 1C-1 & 1C-2）
 
