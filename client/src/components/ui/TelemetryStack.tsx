@@ -14,11 +14,15 @@ import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type { ToolbarEdge } from "../../lib/api";
 import { SPRING_TELEMETRY, useReducedMotionSpring } from "../../lib/motion-physics";
-import { orderTelemetryMetrics, type TelemetrySeverity } from "../../lib/telemetry";
+import {
+  TELEMETRY_HORIZONTAL_SLOT_WIDTH,
+  orderTelemetryMetrics,
+  type TelemetrySeverity,
+} from "../../lib/telemetry";
 import { cn } from "./cn";
 
 export type { TelemetrySeverity };
-export { orderTelemetryMetrics };
+export { TELEMETRY_HORIZONTAL_SLOT_WIDTH, orderTelemetryMetrics };
 
 export interface TelemetryMetric {
   id: string;
@@ -47,6 +51,7 @@ export interface TelemetryStackProps {
   rotationIntervalMs?: number;
   pinned?: boolean;
   onPinnedChange?: (pinned: boolean) => void;
+  onExpandedChange?: (expanded: boolean) => void;
   suppressed?: boolean;
   ariaLabel?: string;
   title?: string;
@@ -55,7 +60,7 @@ export interface TelemetryStackProps {
 }
 
 const PUSH_OUT_PX = 16;
-const VERTICAL_DROP_OUT_PX = 10;
+const VERTICAL_DROP_OUT_PX = 12;
 const PUSH_OUT_MS = 170;
 const CYCLE_TOTAL_MS = 480;
 const STACK_PEEK_PX = 5;
@@ -64,7 +69,6 @@ const MAX_STACK_PEEK_ITEMS = 3;
 const MAX_VERTICAL_PEEK_ITEMS = 2;
 const EXPANDED_GAP_PX = 6;
 const NARROW_VIEWPORT_PX = 780;
-const MAX_NARROW_PILL_WIDTH = 98;
 const EDGE_MARGIN_PX = 8;
 const CARD_GAP_PX = 10;
 
@@ -123,45 +127,36 @@ function HorizontalDeckPill({
   metric,
   rank,
   total,
-  mWidth,
   topWidth,
-  expandedX,
-  expanded,
   reduced,
   cycleStep,
 }: {
   metric: TelemetryMetric;
   rank: number;
   total: number;
-  mWidth: number;
   topWidth: number;
-  expandedX: number;
-  expanded: boolean;
   reduced: boolean;
   cycleStep: "pushOut" | "returnBack" | null;
 }) {
   const collapsedScale = collapsedScaleForRank(rank);
   const peekOffset = Math.min(MAX_STACK_PEEK_ITEMS, rank) * STACK_PEEK_PX;
   const collapsedX = rank === 0 ? 0 : topWidth * collapsedScale - (topWidth + peekOffset);
-  const collapsedWidth = rank === 0 ? mWidth : topWidth;
 
-  let targetX = expanded ? expandedX : collapsedX;
-  let targetWidth = expanded ? mWidth : collapsedWidth;
-  let targetScale = expanded ? 1 : collapsedScale;
-  let targetOpacity = expanded ? 1 : rank <= MAX_STACK_PEEK_ITEMS ? 1 : 0;
-  let targetContentOpacity = expanded || rank === 0 ? 1 : 0;
-  let zIndex = expanded ? rank + 1 : total - rank + (rank === 0 ? 1 : 0);
+  let targetX = collapsedX;
+  const targetWidth = topWidth;
+  let targetScale = collapsedScale;
+  let targetOpacity = rank <= MAX_STACK_PEEK_ITEMS ? 1 : 0;
+  let targetContentOpacity = rank === 0 ? 1 : 0;
+  let zIndex = total - rank + (rank === 0 ? 1 : 0);
 
-  if (!expanded && cycleStep === "pushOut") {
+  if (cycleStep === "pushOut") {
     targetX = PUSH_OUT_PX;
-    targetWidth = topWidth;
-    targetScale = 0.96;
-    targetOpacity = 1;
+    targetScale = 0.94;
+    targetOpacity = 0;
     targetContentOpacity = 0;
     zIndex = total + 2;
-  } else if (!expanded && cycleStep === "returnBack") {
+  } else if (cycleStep === "returnBack") {
     targetX = collapsedX;
-    targetWidth = topWidth;
     targetScale = Math.min(collapsedScale, 0.88);
     targetOpacity = rank <= MAX_STACK_PEEK_ITEMS ? 1 : 0;
     targetContentOpacity = 0;
@@ -192,7 +187,7 @@ function HorizontalDeckPill({
       }}
       title={metric.title}
       className={cn(
-        "pointer-events-none absolute top-[2px] right-0 inline-flex h-6 items-center justify-center overflow-hidden rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
+        "pointer-events-none absolute top-[2px] right-0 inline-flex h-6 items-center justify-center overflow-hidden rounded-full border px-2 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
         severityClass,
       )}
     >
@@ -200,11 +195,11 @@ function HorizontalDeckPill({
         initial={false}
         animate={{ opacity: targetContentOpacity }}
         transition={reduced ? { duration: 0 } : SPRING_TELEMETRY}
-        className="inline-flex min-w-0 items-center gap-1.5"
+        className="inline-flex min-w-0 max-w-full items-center gap-1"
       >
         <span className="shrink-0">{metric.icon}</span>
         <span className="shrink-0 text-[var(--text-3)]">{metric.label}</span>
-        <span className="truncate">{metric.value}</span>
+        <span className="min-w-0 truncate">{metric.value}</span>
       </motion.span>
     </motion.span>
   );
@@ -240,13 +235,13 @@ function VerticalDeckCard({
   let targetContentOpacity = rank === 0 ? 1 : 0;
   let zIndex = total - rank + (rank === 0 ? 1 : 0);
 
-  // 纵栏轮换时旧主卡向下方抽回并降级 zIndex 绕回牌堆底层（不往上冲，避免撞上顶部绿点）
+  // 同时间线交叉让位：旧主卡保持顶层 zIndex 向下方微缩滑出渐隐，新主卡同步从下方平滑顶起接管主位
   if (cycleStep === "pushOut") {
-    targetY = peekY + VERTICAL_DROP_OUT_PX;
-    targetScale = 0.9;
-    targetOpacity = 0.85;
+    targetY = VERTICAL_DROP_OUT_PX;
+    targetScale = 0.86;
+    targetOpacity = 0;
     targetContentOpacity = 0;
-    zIndex = 0;
+    zIndex = total + 2;
   } else if (cycleStep === "returnBack") {
     targetY = peekY;
     targetScale = collapsedScale;
@@ -305,6 +300,7 @@ export function TelemetryStack({
   rotationIntervalMs = 4000,
   pinned: controlledPinned,
   onPinnedChange,
+  onExpandedChange,
   suppressed = false,
   ariaLabel,
   title,
@@ -402,17 +398,21 @@ export function TelemetryStack({
       expandedLayout.totalExpanded > Math.max(220, viewportWidth - 460));
   const isCompact = isVertical || isNarrowHorizontal;
 
-  // 仅横向宽窗非固定态悬停横向展开；纵栏与窄窗禁用展开动画，改为轻预览统一浮卡
-  const expanded = hovered && !isCompact && !pinned && !suppressed;
+  // 仅横向宽窗非固定态悬停在遥测槽位朝画面内侧展开脱离文档流的紧凑横向指标条；纵栏与窄窗使用统一详情浮卡
+  const showHoverBar = hovered && !isCompact && !pinned && !suppressed;
   const showFloatingCard = !suppressed && (pinned || (hovered && isCompact));
-  const { reduced, snappy, telemetry } = useReducedMotionSpring();
+  const { reduced, snappy } = useReducedMotionSpring();
+
+  useEffect(() => {
+    onExpandedChange?.(showHoverBar);
+  }, [onExpandedChange, showHoverBar]);
 
   // Trigger continuous push-out -> return-back cycle (both horizontal deck and vertical deck!)
   useEffect(() => {
     const prevTopId = prevTopIdRef.current;
     prevTopIdRef.current = topId;
 
-    if (!prevTopId || !topId || prevTopId === topId || expanded || pinned || reduced || metrics.length <= 1) {
+    if (!prevTopId || !topId || prevTopId === topId || showHoverBar || pinned || reduced || metrics.length <= 1) {
       setCyclePhase(null);
       return;
     }
@@ -429,11 +429,11 @@ export function TelemetryStack({
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [expanded, metrics.length, pinned, reduced, topId]);
+  }, [metrics.length, pinned, reduced, showHoverBar, topId]);
 
   useEffect(() => {
-    if (expanded || pinned) setCyclePhase(null);
-  }, [expanded, pinned]);
+    if (showHoverBar || pinned) setCyclePhase(null);
+  }, [pinned, showHoverBar]);
 
   // Dismiss pinned floating card on outside click or Escape
   useEffect(() => {
@@ -510,13 +510,8 @@ export function TelemetryStack({
     };
   }, [dock, metricsSignature, pinned, showFloatingCard, updateCardPosition]);
 
-  const rawTopWidth = ordered[0] ? (widths[ordered[0].id] ?? 72) : 72;
-  const topWidth = isNarrowHorizontal ? Math.min(rawTopWidth, MAX_NARROW_PILL_WIDTH) : rawTopWidth;
   const stackExtra = Math.min(MAX_STACK_PEEK_ITEMS, Math.max(0, ordered.length - 1)) * STACK_PEEK_PX;
-  const collapsedWidth = topWidth + stackExtra;
-  const targetContainerWidth = expanded
-    ? Math.max(collapsedWidth, expandedLayout.totalExpanded)
-    : collapsedWidth;
+  const topWidth = Math.max(64, TELEMETRY_HORIZONTAL_SLOT_WIDTH - stackExtra);
 
   const verticalPeekExtra =
     Math.min(MAX_VERTICAL_PEEK_ITEMS, Math.max(0, ordered.length - 1)) * VERTICAL_STACK_PEEK_PX;
@@ -693,18 +688,13 @@ export function TelemetryStack({
             })}
           </span>
         ) : (
-          /* 横向（宽窗 & 窄窗共享横向牌堆推牌循环；仅宽窗悬停展开药丸） */
-          <motion.span
-            initial={false}
-            animate={{ width: targetContainerWidth }}
-            transition={telemetry}
+          /* 横向固定槽位（108px），4s 推牌轮换与悬停展开均 0px 改变工具栏宽度 */
+          <span
+            style={{ width: TELEMETRY_HORIZONTAL_SLOT_WIDTH }}
             className="pointer-events-none relative block h-7 shrink-0"
           >
             {metrics.map((m) => {
               const rank = rankById.get(m.id) ?? 0;
-              const rawW = widths[m.id] ?? 68;
-              const mWidth = isNarrowHorizontal ? Math.min(rawW, MAX_NARROW_PILL_WIDTH) : rawW;
-              const expandedX = expandedLayout.offsets[m.id] ?? 0;
               const cycleStep = cyclePhase?.id === m.id ? cyclePhase.step : null;
               return (
                 <HorizontalDeckPill
@@ -712,18 +702,53 @@ export function TelemetryStack({
                   metric={m}
                   rank={rank}
                   total={metrics.length}
-                  mWidth={mWidth}
                   topWidth={topWidth}
-                  expandedX={expandedX}
-                  expanded={expanded}
                   reduced={reduced}
                   cycleStep={cycleStep}
                 />
               );
             })}
-          </motion.span>
+          </span>
         )}
       </button>
+
+      {/* 宽窗悬停：脱离工具栏文档流朝画面内侧悬浮展开紧凑横向指标条 */}
+      <AnimatePresence>
+        {showHoverBar && (
+          <div
+            className={cn(
+              "pointer-events-none absolute left-1/2 z-50 -translate-x-1/2",
+              dock === "bottom" ? "bottom-[calc(100%+10px)]" : "top-[calc(100%+10px)]",
+            )}
+          >
+            <motion.div
+              role="tooltip"
+              aria-label={ariaLabel}
+              initial={reduced ? false : { opacity: 0, scale: 0.94, y: dock === "bottom" ? 4 : -4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={reduced ? undefined : { opacity: 0, scale: 0.94, y: dock === "bottom" ? 4 : -4 }}
+              transition={snappy}
+              style={{ transformOrigin: dock === "bottom" ? "center bottom" : "center top" }}
+              className="flex max-w-[calc(100vw-16px)] items-center gap-1.5 overflow-x-auto rounded-full border border-[var(--border-strong)] bg-[var(--surface-3)] px-2 py-1 shadow-[var(--shadow)]"
+            >
+              {metrics.map((m) => (
+                <span
+                  key={m.id}
+                  title={m.title}
+                  className={cn(
+                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums select-none",
+                    SEVERITY_CLASS[m.severity ?? "normal"],
+                  )}
+                >
+                  <span className="shrink-0">{m.icon}</span>
+                  <span className="shrink-0 text-[var(--text-3)]">{m.label}</span>
+                  <span>{m.value}</span>
+                </span>
+              ))}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {typeof document !== "undefined" ? createPortal(floatingCardPortal, document.body) : null}
     </div>

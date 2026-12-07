@@ -120,6 +120,11 @@
     overflow: hidden;
     user-select: none;
   }
+  :root[data-window="host-popup"],
+  :root[data-window="host-popup"] body,
+  :root[data-window="host-popup"] #root {
+    background: transparent !important;
+  }
   button {
     font: inherit;
     color: inherit;

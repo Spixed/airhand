@@ -41,7 +41,7 @@ import {
   VolumeX as VolumeXData,
 } from "lucide";
 import { closeTab, fmtCode, toggleFullscreen, updateToolbarDock } from "../lib/actions";
-import { api, MOUSE_MODES, type MouseMode, type Platform, type ToolbarEdge } from "../lib/api";
+import { api, MOUSE_MODES, type Codec, type MouseMode, type Platform, type ToolbarEdge } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { isValidPairingInput } from "../lib/invite";
 import { LocalFiles } from "../lib/files";
@@ -60,6 +60,12 @@ import { FluidTooltipAnchor, FluidTooltipGroup } from "./ui/FluidTooltip";
 import { MorphIcon } from "./ui/MorphIcon";
 import { Switch } from "./ui/Switch";
 import { TelemetryStack, type TelemetryDetailRow, type TelemetryMetric } from "./ui/TelemetryStack";
+
+const COMPACT_CODEC_LABEL: Record<Codec, string> = {
+  h264: "H.264",
+  h265: "HEVC",
+  av1: "AV1",
+};
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -223,6 +229,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
   const [telemetryPinned, setTelemetryPinned] = useState(false);
+  const [telemetryHoverExpanded, setTelemetryHoverExpanded] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
@@ -499,7 +506,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
     if (s.encoder) {
       list.push({
         id: "encoder",
-        label: CODEC_LABEL[s.encoder.codec],
+        label: COMPACT_CODEC_LABEL[s.encoder.codec],
         value: s.encoder.hardware ? t("session.hwShort") : t("session.swShort"),
         severity: "normal",
         title: s.encoder.name,
@@ -507,13 +514,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
       });
     }
     if (st.width > 0) {
+      const shortEdgeLabel = st.height > 0 ? `${Math.min(st.width, st.height)}p` : `${st.width}p`;
       list.push({
         id: "res",
         label: "RES",
-        value: `${st.width}×${st.height}`,
-        compactValue: st.height > 0 ? `${Math.min(st.width, st.height)}p` : `${st.width}p`,
+        value: shortEdgeLabel,
+        compactValue: shortEdgeLabel,
         severity: "normal",
-        title: t("stats.resolution"),
+        title: `${t("stats.resolution")} (${st.width}×${st.height})`,
         icon: <Monitor size={11} strokeWidth={1.7} aria-hidden />,
       });
     }
@@ -754,7 +762,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             className={`toolbar dock-${toolbarDock} ${verticalDock ? "vertical" : "horizontal"} ${compactHorizontal ? "compact" : ""} ${revealed || telemetryPinned ? "revealed" : ""} ${effectiveCollapsed ? "collapsed-ear" : ""} ${dragState ? "dragging" : ""}`}
             style={{
               pointerEvents: immersiveHidden ? "none" : "auto",
-              overflow: menu === null ? "hidden" : "visible",
+              overflow: menu === null && !telemetryHoverExpanded ? "hidden" : "visible",
             }}
           >
             <div
@@ -873,6 +881,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         if (next) setMenu(null);
                         setTelemetryPinned(next);
                       }}
+                      onExpandedChange={setTelemetryHoverExpanded}
                       suppressed={dragState !== null || effectiveCollapsed}
                       ariaLabel={t("session.statsHint")}
                       title={t("session.statsHint")}

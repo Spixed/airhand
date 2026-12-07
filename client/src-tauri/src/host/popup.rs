@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
 
 use tauri::{
-    AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 use tracing::warn;
@@ -284,7 +284,7 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     let builder = WebviewWindowBuilder::new(
         app,
         HOST_POPUP_LABEL,
-        WebviewUrl::App("host-popup.html".into()),
+        WebviewUrl::App("index.html?window=host-popup".into()),
     )
     .title(POPUP_TITLE)
     .inner_size(w as f64, h as f64)
@@ -364,6 +364,7 @@ pub fn start(app: AppHandle, hub: StatusHub) {
                     if let Some(w) = ensure_popup(&app_c, count)
                         && let Ok(json) = serde_json::to_string(&snapshot)
                     {
+                        let _ = w.emit("host-state-changed", &snapshot);
                         let _ = w.eval(&format!(
                             "window.__updateHostPopup && window.__updateHostPopup({json});"
                         ));

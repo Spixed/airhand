@@ -433,8 +433,8 @@ export function FluidTooltipGroup({
             style={{ visibility: "hidden", opacity: 0 }}
             className={cn(
               "pointer-events-none fixed top-0 left-0 z-[9999] overflow-hidden rounded-[7px] shadow-[0_6px_16px_rgba(0,0,0,0.22)]",
-              "bg-[#18181b] text-white border border-transparent",
-              "dark:bg-[#26262a] dark:text-[#f4f4f5] dark:border-[#3f3f46]",
+              "bg-[#18181b] text-white ring-1 ring-inset ring-transparent",
+              "dark:bg-[#26262a] dark:text-[#f4f4f5] dark:ring-[#3f3f46]",
             )}
           >
             <div ref={trackRef} className="pointer-events-none absolute inset-0">
@@ -447,7 +447,7 @@ export function FluidTooltipGroup({
                   }}
                   className="pointer-events-none absolute top-0 left-0 flex h-full w-max items-center justify-center whitespace-nowrap px-2.5 py-0 text-[11.5px] font-medium leading-none transition-opacity duration-150"
                 >
-                  {item.label}
+                  <span className="inline-block -translate-y-[1px]">{item.label}</span>
                 </span>
               ))}
             </div>

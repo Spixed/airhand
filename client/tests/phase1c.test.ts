@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ToolbarDock } from "../src/lib/api.ts";
-import { orderTelemetryMetrics } from "../src/lib/telemetry.ts";
+import {
+  SPRING_REDUCED,
+  sidebarGlideTransition,
+} from "../src/lib/motion-physics.ts";
+import {
+  TELEMETRY_HORIZONTAL_SLOT_WIDTH,
+  orderTelemetryMetrics,
+} from "../src/lib/telemetry.ts";
 import type { SessionTabKind } from "../src/lib/store.ts";
 import {
   TOOLBAR_DOCKS,
@@ -119,4 +126,21 @@ test("Portrait resolution shorthand picks short edge instead of height", () => {
   const formatRes = (w: number, h: number) => `${Math.min(w, h)}p`;
   assert.equal(formatRes(1280, 2800), "1280p");
   assert.equal(formatRes(1920, 1080), "1080p");
+});
+
+test("Sidebar glide transition applies concave sqrt damping and reduced-motion fallback", () => {
+  const s1 = sidebarGlideTransition(1, false) as { stiffness: number; damping: number };
+  const s2 = sidebarGlideTransition(2, false) as { stiffness: number; damping: number };
+  const s3 = sidebarGlideTransition(3, false) as { stiffness: number; damping: number };
+  assert.equal(s1.stiffness, 380);
+  assert.equal(s1.damping, 23);
+  assert.equal(s3.damping, 31);
+  // 上凸特性：1->2 增量大于 2->3 增量
+  assert.ok(s2.damping > s1.damping && s2.damping < s3.damping);
+  assert.ok(s2.damping - s1.damping > s3.damping - s2.damping);
+  assert.deepEqual(sidebarGlideTransition(2, true), SPRING_REDUCED);
+});
+
+test("Telemetry horizontal slot width is fixed to prevent toolbar jump", () => {
+  assert.equal(TELEMETRY_HORIZONTAL_SLOT_WIDTH, 108);
 });

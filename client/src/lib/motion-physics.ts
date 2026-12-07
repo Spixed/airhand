@@ -61,6 +61,24 @@ export const SPRING_REDUCED: Transition = {
   mass: 1.0,
 };
 
+/**
+ * 侧边栏高亮指示器非线性上凸阻尼映射：
+ * - 近距离切换（steps = 1）使用轻快阻尼（stiffness: 380, damping: 23）呈现微过冲；
+ * - 跨多格跳转（如直达底部「设置」）按 sqrt(steps) 上凸递增至 31，防止高亮框弹飞出窗口边缘。
+ */
+export function sidebarGlideTransition(steps: number, reduced = false): Transition {
+  if (reduced) return SPRING_REDUCED;
+  const clamped = Math.max(1, Math.min(3, Math.abs(steps)));
+  const norm = Math.min(1, Math.max(0, (Math.sqrt(clamped) - 1) / (Math.sqrt(3) - 1)));
+  const damping = Math.round((23 + norm * 8) * 10) / 10;
+  return {
+    type: "spring",
+    stiffness: 380,
+    damping,
+    mass: 0.85,
+  };
+}
+
 export const TAP_SPRING = { scale: 0.94 } as const;
 
 export const BACKDROP_MOTION = {

@@ -29,8 +29,8 @@ const SIZE_CLASSES: Record<ButtonSize, string> = {
   icon: "h-8 w-8 p-0 rounded-[8px]",
 };
 
-const BTN_SPRING = { stiffness: 600, damping: 42, mass: 0.8 } as const;
-const BASE_PRESS_SCALE = 0.96;
+const BTN_SPRING = { stiffness: 400, damping: 26, mass: 0.78 } as const;
+const BASE_PRESS_SCALE = 0.95;
 
 export function Button({
   variant = "secondary",
@@ -105,11 +105,11 @@ export function Button({
     const onMove = (ev: PointerEvent) => {
       const orig = originRef.current;
       if (!orig) return;
-      const dx = 2 * Math.tanh((ev.clientX - orig.x) / 28);
-      const dy = 2 * Math.tanh((ev.clientY - orig.y) / 28);
-      const nx = dx / 2;
-      const ny = dy / 2;
-      const axisDelta = (Math.abs(nx) - Math.abs(ny)) * 0.015;
+      const dx = 3.5 * Math.tanh((ev.clientX - orig.x) / 34);
+      const dy = 3.5 * Math.tanh((ev.clientY - orig.y) / 34);
+      const nx = dx / 3.5;
+      const ny = dy / 3.5;
+      const axisDelta = (Math.abs(nx) - Math.abs(ny)) * 0.03;
       const stretchX = 1 + axisDelta;
       const stretchY = 1 / stretchX;
 
@@ -137,7 +137,6 @@ export function Button({
 
   const handlePointerLeave = (e: React.PointerEvent<HTMLButtonElement>) => {
     onPointerLeave?.(e);
-    if (originRef.current) resetPress();
   };
 
   return (

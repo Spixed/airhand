@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { motion } from "motion/react";
 import { useReducedMotionSpring } from "../../lib/motion-physics";
 import { cn } from "./cn";
@@ -46,14 +46,25 @@ export function Slider({
   const trackRef = useRef<HTMLDivElement>(null);
   const dragSessionRef = useRef<{
     startX: number;
+    lastX: number;
+    lastMs: number;
     moved: boolean;
   } | null>(null);
+  const settleTimerRef = useRef<number | undefined>(undefined);
 
   const [dragging, setDragging] = useState(false);
   const [dragMoved, setDragMoved] = useState(false);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
   const [overshootPx, setOvershootPx] = useState(0);
+  const [dragBiasX, setDragBiasX] = useState(0);
+  const [dragStretch, setDragStretch] = useState(0);
   const { reduced, snappy } = useReducedMotionSpring();
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(settleTimerRef.current);
+    };
+  }, []);
 
   const span = Math.max(1e-6, max - min);
   const clampedValue = clamp(value, min, max);
@@ -90,10 +101,15 @@ export function Slider({
 
     dragSessionRef.current = {
       startX: e.clientX,
+      lastX: e.clientX,
+      lastMs: performance.now(),
       moved: false,
     };
+    window.clearTimeout(settleTimerRef.current);
     setDragging(true);
     setDragMoved(false);
+    setDragBiasX(0);
+    setDragStretch(0);
 
     const { ratio, overshoot, snapped } = samplePointer(e.clientX);
     setDragRatio(ratio);
@@ -110,6 +126,25 @@ export function Slider({
       setDragMoved(true);
     }
 
+    const now = performance.now();
+    const dt = Math.max(4, now - sess.lastMs);
+    const dx = e.clientX - sess.lastX;
+    sess.lastX = e.clientX;
+    sess.lastMs = now;
+
+    if (!reduced) {
+      const vxPxPerSec = (dx / dt) * 1000;
+      const bias = 2 * Math.tanh(vxPxPerSec / 900);
+      const stretch = Math.min(0.04, (Math.abs(bias) / 2) * 0.04);
+      setDragBiasX(bias);
+      setDragStretch(stretch);
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = window.setTimeout(() => {
+        setDragBiasX(0);
+        setDragStretch(0);
+      }, 80);
+    }
+
     const { ratio, overshoot, snapped } = samplePointer(e.clientX);
     setDragRatio(ratio);
     setOvershootPx(overshoot);
@@ -119,6 +154,7 @@ export function Slider({
   const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragSessionRef.current && !dragging) return;
     dragSessionRef.current = null;
+    window.clearTimeout(settleTimerRef.current);
     if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
@@ -126,6 +162,8 @@ export function Slider({
     setDragMoved(false);
     setDragRatio(null);
     setOvershootPx(0);
+    setDragBiasX(0);
+    setDragStretch(0);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -151,6 +189,9 @@ export function Slider({
   };
 
   const thumbScale = dragging && !reduced ? 1.24 : 1;
+  const activeStretch = dragging && !reduced ? dragStretch : 0;
+  const thumbScaleX = thumbScale * (1 + activeStretch);
+  const thumbScaleY = thumbScale / (1 + activeStretch);
   const liveFollowTransition = dragMoved && !reduced ? { duration: 0 } : snappy;
 
   return (
@@ -198,13 +239,14 @@ export function Slider({
 
         <motion.div
           initial={false}
-          animate={{ left: `${displayPct}%` }}
-          transition={liveFollowTransition}
-          className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
+          animate={{ left: `${displayPct}%`, x: dragging && !reduced ? dragBiasX : 0 }}
+          transition={{ left: liveFollowTransition, x: reduced ? { duration: 0 } : snappy }}
+          style={{ top: "50%", marginTop: -7, marginLeft: -7 }}
+          className="pointer-events-none absolute"
         >
           <motion.span
             initial={false}
-            animate={{ scale: thumbScale }}
+            animate={{ scaleX: thumbScaleX, scaleY: thumbScaleY }}
             transition={snappy}
             className={cn(
               "block h-3.5 w-3.5 rounded-full border bg-white",
