@@ -382,7 +382,7 @@ export function HostPopup() {
     return () => ro.disconnect();
   }, [reportHitRect]);
 
-  // 展开触发右下角微弹（0.92 -> 1）；收起不做多余形变，改为向右下角轻沉 3px 后按 SPRING_MORPH 弹性回位
+  // 展开触发右下角微弹（0.92 -> 1）；收起延迟约 140ms 后向右下角轻沉 5px 再按弹性回位
   useEffect(() => {
     const wasCollapsed = prevCollapsedRef.current;
     prevCollapsedRef.current = collapsed;
@@ -410,26 +410,32 @@ export function HostPopup() {
 
     cardScaleMv.jump(1);
     let stopped = false;
+    let sinkXCtrl: ReturnType<typeof animate> | null = null;
+    let sinkYCtrl: ReturnType<typeof animate> | null = null;
     let retX: ReturnType<typeof animate> | null = null;
     let retY: ReturnType<typeof animate> | null = null;
-    const sinkXCtrl = animate(cardSinkX, 3, {
-      duration: 0.08,
-      ease: "easeOut",
-      onComplete: () => {
-        if (!stopped) retX = animate(cardSinkX, 0, HOST_POPUP_CARD_SPRING);
-      },
-    });
-    const sinkYCtrl = animate(cardSinkY, 3, {
-      duration: 0.08,
-      ease: "easeOut",
-      onComplete: () => {
-        if (!stopped) retY = animate(cardSinkY, 0, HOST_POPUP_CARD_SPRING);
-      },
-    });
+    const delayTimer = window.setTimeout(() => {
+      if (stopped) return;
+      sinkXCtrl = animate(cardSinkX, 5, {
+        duration: 0.08,
+        ease: "easeOut",
+        onComplete: () => {
+          if (!stopped) retX = animate(cardSinkX, 0, HOST_POPUP_CARD_SPRING);
+        },
+      });
+      sinkYCtrl = animate(cardSinkY, 5, {
+        duration: 0.08,
+        ease: "easeOut",
+        onComplete: () => {
+          if (!stopped) retY = animate(cardSinkY, 0, HOST_POPUP_CARD_SPRING);
+        },
+      });
+    }, 140);
     return () => {
       stopped = true;
-      sinkXCtrl.stop();
-      sinkYCtrl.stop();
+      window.clearTimeout(delayTimer);
+      sinkXCtrl?.stop();
+      sinkYCtrl?.stop();
       retX?.stop();
       retY?.stop();
     };
