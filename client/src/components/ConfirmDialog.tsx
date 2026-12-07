@@ -4,12 +4,14 @@ import { Power } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { quit } from "../lib/actions";
 import { useT } from "../lib/i18n";
+import { BACKDROP_MOTION, MODAL_MOTION, useReducedMotionSpring } from "../lib/motion-physics";
 import { store, useStore } from "../lib/store";
 import { Button } from "./ui/Button";
 
 export function ConfirmDialog() {
   const t = useT();
   const c = useStore((s) => s.confirm);
+  const { reduced, snappy, morph } = useReducedMotionSpring();
 
   useEffect(() => {
     if (!c) return;
@@ -27,20 +29,20 @@ export function ConfirmDialog() {
       {c && (
         <motion.div
           key="confirm-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.14, ease: "easeOut" }}
+          initial={BACKDROP_MOTION.initial}
+          animate={BACKDROP_MOTION.animate}
+          exit={BACKDROP_MOTION.exit}
+          transition={snappy}
           className="modal-backdrop"
           data-tauri-drag-region="false"
           onPointerDown={(e) => e.target === e.currentTarget && cancel()}
         >
           <motion.div
             key="confirm-dialog"
-            initial={{ opacity: 0, scale: 0.97 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.97 }}
-            transition={{ duration: 0.14, ease: "easeOut" }}
+            initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+            animate={MODAL_MOTION.animate}
+            exit={reduced ? { opacity: 0 } : MODAL_MOTION.exit}
+            transition={morph}
             className="modal"
             role="alertdialog"
             aria-modal="true"

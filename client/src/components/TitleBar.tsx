@@ -6,10 +6,12 @@
 // 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：按钮、标签（role="tab"）不会触发拖动。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { AlertTriangle, FolderOpen, LayoutGrid, Monitor, Moon, Plus, Sun, Terminal, X } from "lucide-react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
+import { ICON_MORPH_MOTION, TAP_SPRING, useReducedMotionSpring } from "../lib/motion-physics";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import { toggleQuickTheme, useThemeMode } from "../lib/theme";
 import type { RemoteSession } from "../lib/session";
@@ -19,6 +21,7 @@ import { Logo } from "./Logo";
 export function TitleBar() {
   const t = useT();
   const themeMode = useThemeMode();
+  const { reduced, snappy } = useReducedMotionSpring();
   const themeTitle =
     themeMode === "system"
       ? t("theme.system")
@@ -35,22 +38,35 @@ export function TitleBar() {
       )}
       <TabStrip />
       <div className="title-actions">
-        <button
+        <motion.button
           type="button"
           className="title-btn"
           title={themeTitle}
           aria-label={themeTitle}
+          whileTap={reduced ? undefined : TAP_SPRING}
+          transition={snappy}
           onMouseDown={keepFocus}
           onClick={toggleQuickTheme}
         >
-          {themeMode === "system" ? (
-            <Monitor size={15} strokeWidth={1.5} aria-hidden />
-          ) : themeMode === "light" ? (
-            <Sun size={15} strokeWidth={1.5} aria-hidden />
-          ) : (
-            <Moon size={15} strokeWidth={1.5} aria-hidden />
-          )}
-        </button>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={themeMode}
+              initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
+              animate={ICON_MORPH_MOTION.animate}
+              exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
+              transition={snappy}
+              className="inline-flex items-center justify-center"
+            >
+              {themeMode === "system" ? (
+                <Monitor size={15} strokeWidth={1.5} aria-hidden />
+              ) : themeMode === "light" ? (
+                <Sun size={15} strokeWidth={1.5} aria-hidden />
+              ) : (
+                <Moon size={15} strokeWidth={1.5} aria-hidden />
+              )}
+            </motion.span>
+          </AnimatePresence>
+        </motion.button>
       </div>
       {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
     </header>
@@ -70,6 +86,7 @@ function TabStrip() {
   const draft = useStore((s) => s.draft);
   const grid = useStore(showGrid);
   const strip = useRef<HTMLDivElement>(null);
+  const { snappy } = useReducedMotionSpring();
 
   const consoleTabTitle =
     nav === "devices"
@@ -150,46 +167,64 @@ function TabStrip() {
   };
 
   return (
-    <div className="tabstrip" ref={strip} role="tablist">
-      {grid && (
-        <div
-          role="tab"
-          aria-selected={view === "grid"}
-          className={`tab pinned ${view === "grid" ? "active" : ""}`}
-          title={t("tabs.grid")}
-          onPointerDown={(e) => e.button === 0 && store.setView("grid")}
-          onMouseDown={keepFocus}
-        >
-          <LayoutGrid size={14} strokeWidth={1.5} aria-hidden />
-          <span className="tab-count">{sessions.length}</span>
-        </div>
-      )}
-      {sessions.map((s) => (
-        <SessionTab key={s.id} s={s} active={view === s.id} onPress={press} />
-      ))}
-      {draft && (
-        <div
-          role="tab"
-          aria-selected={view === "new"}
-          className={`tab draft ${view === "new" ? "active" : ""}`}
-          title={consoleTabTitle}
-          onPointerDown={(e) => e.button === 0 && store.setView("new")}
-          {...middleClickCloses("new")}
-        >
-          <span className="tab-icon">
-            {draft.busy ? <span className="spinner tiny" /> : <Monitor size={14} strokeWidth={1.5} aria-hidden />}
-          </span>
-          <span className="tab-title">{consoleTabTitle}</span>
-          {/* 没有会话时它是唯一的标签，不能关 */}
-          {sessions.length > 0 && <CloseButton view="new" title={t("tabs.closeDraft")} />}
-        </div>
-      )}
-      {!draft && (
-        <button type="button" className="tab-add" title={t("tabs.newTip")} onMouseDown={keepFocus} onClick={store.newTab}>
-          <Plus size={15} strokeWidth={1.5} aria-hidden />
-        </button>
-      )}
-    </div>
+    <LayoutGroup id="titlebar-tabs">
+      <div className="tabstrip" ref={strip} role="tablist">
+        {grid && (
+          <div
+            role="tab"
+            aria-selected={view === "grid"}
+            className={`tab pinned ${view === "grid" ? "active" : ""}`}
+            title={t("tabs.grid")}
+            onPointerDown={(e) => e.button === 0 && store.setView("grid")}
+            onMouseDown={keepFocus}
+          >
+            <LayoutGrid size={14} strokeWidth={1.5} aria-hidden />
+            <span className="tab-count">{sessions.length}</span>
+            {view === "grid" && (
+              <motion.span
+                layoutId="titlebar-active-tab"
+                transition={snappy}
+                aria-hidden
+                className="pointer-events-none absolute inset-x-2.5 bottom-0 h-[2px] rounded-full bg-[var(--emerald)]"
+              />
+            )}
+          </div>
+        )}
+        {sessions.map((s) => (
+          <SessionTab key={s.id} s={s} active={view === s.id} onPress={press} />
+        ))}
+        {draft && (
+          <div
+            role="tab"
+            aria-selected={view === "new"}
+            className={`tab draft ${view === "new" ? "active" : ""}`}
+            title={consoleTabTitle}
+            onPointerDown={(e) => e.button === 0 && store.setView("new")}
+            {...middleClickCloses("new")}
+          >
+            <span className="tab-icon">
+              {draft.busy ? <span className="spinner tiny" /> : <Monitor size={14} strokeWidth={1.5} aria-hidden />}
+            </span>
+            <span className="tab-title">{consoleTabTitle}</span>
+            {/* 没有会话时它是唯一的标签，不能关 */}
+            {sessions.length > 0 && <CloseButton view="new" title={t("tabs.closeDraft")} />}
+            {view === "new" && (
+              <motion.span
+                layoutId="titlebar-active-tab"
+                transition={snappy}
+                aria-hidden
+                className="pointer-events-none absolute inset-x-2.5 bottom-0 h-[2px] rounded-full bg-[var(--emerald)]"
+              />
+            )}
+          </div>
+        )}
+        {!draft && (
+          <button type="button" className="tab-add" title={t("tabs.newTip")} onMouseDown={keepFocus} onClick={store.newTab}>
+            <Plus size={15} strokeWidth={1.5} aria-hidden />
+          </button>
+        )}
+      </div>
+    </LayoutGroup>
   );
 }
 
@@ -205,6 +240,7 @@ function SessionTab({
   onPress: (e: ReactPointerEvent<HTMLElement>, id: string) => void;
 }) {
   const t = useT();
+  const { snappy } = useReducedMotionSpring();
   useSession(s);
   const name = useSessionTitle(s);
   const kind = s.kind ?? "desktop";
@@ -234,6 +270,14 @@ function SessionTab({
       </span>
       <span className="tab-title">{name}</span>
       <CloseButton view={s.id} title={t("tabs.closeSession")} />
+      {active && (
+        <motion.span
+          layoutId="titlebar-active-tab"
+          transition={snappy}
+          aria-hidden
+          className="pointer-events-none absolute inset-x-2.5 bottom-0 h-[2px] rounded-full bg-[var(--emerald)]"
+        />
+      )}
     </div>
   );
 }

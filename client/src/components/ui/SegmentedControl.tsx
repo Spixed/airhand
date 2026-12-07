@@ -1,5 +1,6 @@
-import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { motion } from "motion/react";
+import { useReducedMotionSpring } from "../../lib/motion-physics";
 import { cn } from "./cn";
 
 export interface SegmentedOption<T extends string> {
@@ -32,6 +33,19 @@ export function SegmentedControl<T extends string>({
 }: SegmentedControlProps<T>) {
   const sliderId = useId();
   const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [pressedValue, setPressedValue] = useState<T | null>(null);
+  const { reduced, snappy } = useReducedMotionSpring();
+
+  useEffect(() => {
+    if (pressedValue === null) return;
+    const release = () => setPressedValue(null);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+  }, [pressedValue]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
     const enabledIndices = options
@@ -75,6 +89,7 @@ export function SegmentedControl<T extends string>({
     >
       {options.map((opt, i) => {
         const active = opt.value === value;
+        const squishing = active && pressedValue === opt.value && !reduced;
         return (
           <button
             key={opt.value}
@@ -87,6 +102,9 @@ export function SegmentedControl<T extends string>({
             tabIndex={active ? 0 : -1}
             disabled={opt.disabled}
             title={opt.title}
+            onPointerDown={() => {
+              if (!opt.disabled) setPressedValue(opt.value);
+            }}
             onKeyDown={(e) => handleKeyDown(e, i)}
             onClick={() => {
               if (!opt.disabled && opt.value !== value) onChange(opt.value);
@@ -103,7 +121,8 @@ export function SegmentedControl<T extends string>({
             {active && (
               <motion.span
                 layoutId={sliderId}
-                transition={{ duration: 0.14, ease: "easeOut" }}
+                animate={squishing ? { scaleX: 1.04, scaleY: 0.96 } : { scaleX: 1, scaleY: 1 }}
+                transition={snappy}
                 className="absolute inset-0 rounded-[6px] border border-[var(--border)] bg-[var(--seg-active)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
                 aria-hidden
               />

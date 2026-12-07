@@ -9,6 +9,7 @@ import {
   isVerticalDock,
   nearestToolbarDock,
   parseToolbarDock,
+  resolveAutoToolbarDock,
 } from "../src/lib/toolbar-dock.ts";
 
 test("TelemetryStack ordering: normal state rotates across all metrics", () => {
@@ -97,4 +98,11 @@ test("nearestToolbarDock snaps to closest edge and inwardPlacement points inward
   assert.equal(inwardPlacement("bottom"), "top");
   assert.equal(inwardPlacement("left"), "right");
   assert.equal(inwardPlacement("right"), "left");
+});
+
+test("resolveAutoToolbarDock picks top for landscape and left for portrait", () => {
+  assert.equal(resolveAutoToolbarDock(1280, 720), "top");
+  assert.equal(resolveAutoToolbarDock(800, 800), "top");
+  assert.equal(resolveAutoToolbarDock(430, 932), "left");
+  assert.equal(resolveAutoToolbarDock(560, 800), "left");
 });

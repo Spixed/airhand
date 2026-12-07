@@ -1,15 +1,20 @@
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
 import {
+  Activity,
   AlertTriangle,
   ArrowDownLeft,
+  ArrowUpDown,
   ArrowUpRight,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Clipboard,
+  Clock,
   Cpu,
   Gamepad2,
+  Gauge,
   GripHorizontal,
   GripVertical,
   Hand,
@@ -27,6 +32,7 @@ import {
   Shield,
   ShieldOff,
   SlidersHorizontal,
+  TriangleAlert,
   Volume2,
   VolumeX,
   X,
@@ -41,14 +47,15 @@ import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, type ToolbarDock, useSession, useSessionTitle, useStore } from "../lib/store";
-import { inwardPlacement, isVerticalDock, nearestToolbarDock } from "../lib/toolbar-dock";
+import { SPRING_MORPH, useReducedMotionSpring } from "../lib/motion-physics";
+import { inwardPlacement, isVerticalDock, nearestToolbarDock, resolveAutoToolbarDock } from "../lib/toolbar-dock";
 import { Popover, PopoverDockProvider } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { FluidTooltipAnchor, FluidTooltipGroup } from "./ui/FluidTooltip";
 import { Switch } from "./ui/Switch";
-import { TelemetryStack, type TelemetryMetric } from "./ui/TelemetryStack";
+import { TelemetryStack, type TelemetryDetailRow, type TelemetryMetric } from "./ui/TelemetryStack";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -114,7 +121,7 @@ const combosFor = (platform: Platform | null, os: string) => {
   return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
 };
 
-type Menu = null | "stats" | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
+type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof Mouse> = { auto: Mouse, desktop: MousePointer, game: Gamepad2 };
@@ -203,10 +210,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useT();
   useSession(s);
   const immersive = useStore((st) => st.immersive);
-  const toolbarDock = useStore((st) => st.toolbarDock);
+  const toolbarDockPref = useStore((st) => st.toolbarDock);
+  const toolbarDockManual = useStore((st) => st.toolbarDockManual);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
+  const [telemetryPinned, setTelemetryPinned] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
@@ -220,15 +229,46 @@ export function SessionView({ s }: { s: RemoteSession }) {
       s.closedReason?.kind === "hostKeyChanged");
   const sessionViewRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
-  const [revealed, setRevealed] = useToolbarReveal(immersive, toolbarRef, window, toolbarDock);
+  const suppressClickRef = useRef(false);
+  const [sessionManualDock, setSessionManualDock] = useState<ToolbarDock | null>(null);
+  const [containerSize, setContainerSize] = useState({ width: 1280, height: 720 });
   const [collapsed, setCollapsed] = useState(false);
   const [dragState, setDragState] = useState<{
     dx: number;
     dy: number;
     previewDock: ToolbarDock;
+    source: "toolbar" | "ear";
   } | null>(null);
+
+  useLayoutEffect(() => {
+    const el = sessionViewRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setContainerSize((prev) =>
+          prev.width === Math.round(r.width) && prev.height === Math.round(r.height)
+            ? prev
+            : { width: Math.round(r.width), height: Math.round(r.height) },
+        );
+      }
+    };
+    syncSize();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncSize) : null;
+    ro?.observe(el);
+    window.addEventListener("resize", syncSize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncSize);
+    };
+  }, []);
+
+  const autoDock = resolveAutoToolbarDock(containerSize.width, containerSize.height);
+  const toolbarDock: ToolbarDock = sessionManualDock ?? (toolbarDockManual ? toolbarDockPref : autoDock);
+  const [revealed, setRevealed] = useToolbarReveal(immersive, toolbarRef, window, toolbarDock);
   const verticalDock = isVerticalDock(toolbarDock);
-  const effectiveCollapsed = !immersive && collapsed && !dragState;
+  const compactHorizontal = !verticalDock && containerSize.width < 780;
+  const effectiveCollapsed = !immersive && collapsed && dragState?.source !== "toolbar";
   const tooltipPlacement = inwardPlacement(toolbarDock);
 
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
@@ -236,13 +276,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
     setMenu(null);
     s.focus();
   }, [s]);
-  const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+  const toggleMenu = (m: Menu) => {
+    setTelemetryPinned(false);
+    setMenu((cur) => (cur === m ? null : m));
+  };
 
-  const startDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+  const beginEdgeDrag = (e: React.PointerEvent<HTMLElement>, source: "toolbar" | "ear") => {
     if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setMenu(null);
+    const target = e.target as HTMLElement | null;
+    if (source === "toolbar" && target?.closest(".popover, input, textarea, select, button:disabled")) {
+      return;
+    }
+    if (source === "ear") e.preventDefault();
     const startX = e.clientX;
     const startY = e.clientY;
     let active = false;
@@ -253,12 +298,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
       if (!active) {
         if (Math.hypot(dx, dy) < 4) return;
         active = true;
+        suppressClickRef.current = true;
+        setMenu(null);
+        setTelemetryPinned(false);
       }
       const rect = sessionViewRef.current?.getBoundingClientRect();
       const previewDock = rect
         ? nearestToolbarDock(ev.clientX - rect.left, ev.clientY - rect.top, rect.width, rect.height)
         : toolbarDock;
-      setDragState({ dx, dy, previewDock });
+      setDragState({ dx, dy, previewDock, source });
     };
 
     const onUp = (ev: PointerEvent) => {
@@ -271,14 +319,26 @@ export function SessionView({ s }: { s: RemoteSession }) {
           ? nearestToolbarDock(ev.clientX - rect.left, ev.clientY - rect.top, rect.width, rect.height)
           : toolbarDock;
         setDragState(null);
-        if (nextDock !== toolbarDock) updateToolbarDock(nextDock);
+        setSessionManualDock(nextDock);
+        updateToolbarDock(nextDock);
         s.focus();
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
       }
     };
 
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
+  };
+
+  const blockDragClick = (e: React.MouseEvent) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
 
   useEffect(() => {
@@ -338,15 +398,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
         id: "rtt",
         label: "RTT",
         value: rtt != null ? `${rtt} ms` : "— ms",
+        compactValue: rtt != null ? `${rtt}ms` : "—",
         severity: rtt != null && rtt > 200 ? "danger" : rtt != null && rtt > 100 ? "warning" : "normal",
         title: t("stats.rtt"),
+        icon: <Activity size={11} strokeWidth={1.7} aria-hidden />,
       },
       {
         id: "fps",
         label: "FPS",
         value: `${Math.round(st.fps)}`,
+        compactValue: `${Math.round(st.fps)}`,
         severity: "normal",
         title: t("stats.fps"),
+        icon: <Gauge size={11} strokeWidth={1.7} aria-hidden />,
       },
       {
         id: "bitrate",
@@ -354,6 +418,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         value: fmtKbps(st.kbps),
         severity: "normal",
         title: t("session.pathTitle"),
+        icon: <ArrowUpDown size={11} strokeWidth={1.7} aria-hidden />,
       },
       {
         id: "stall",
@@ -361,6 +426,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         value: `${st.stallPct.toFixed(1)}%`,
         severity: st.stallPct > 5 ? "danger" : st.stallPct > 2 ? "warning" : "normal",
         title: t("stats.stall"),
+        icon: <TriangleAlert size={11} strokeWidth={1.7} aria-hidden />,
       },
     ];
     if (s.encoder) {
@@ -370,7 +436,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         value: s.encoder.hardware ? t("session.hwShort") : t("session.swShort"),
         severity: "normal",
         title: s.encoder.name,
-        icon: <Cpu size={11.5} strokeWidth={1.5} aria-hidden />,
+        icon: <Cpu size={11} strokeWidth={1.7} aria-hidden />,
       });
     }
     if (st.width > 0) {
@@ -380,6 +446,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         value: `${st.width}×${st.height}`,
         severity: "normal",
         title: t("stats.resolution"),
+        icon: <Monitor size={11} strokeWidth={1.7} aria-hidden />,
       });
     }
     if (s.syncActive && s.syncStats.videoDelayMs >= 5) {
@@ -389,6 +456,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         value: `+${Math.round(s.syncStats.videoDelayMs)} ms`,
         severity: "normal",
         title: t("session.syncTitle"),
+        icon: <Clock size={11} strokeWidth={1.7} aria-hidden />,
       });
     }
     return list;
@@ -401,6 +469,100 @@ export function SessionView({ s }: { s: RemoteSession }) {
     st.direct,
     st.fps,
     st.height,
+    st.kbps,
+    st.stallPct,
+    st.width,
+  ]);
+
+  const telemetryDetails = useMemo<TelemetryDetailRow[]>(() => {
+    if (!live) return [];
+    const enc = s.encoder;
+    const jitter = st.jitterMs != null ? `${st.jitterMs.toFixed(1)} ms` : "—";
+    const decode = st.decodeMs > 0 ? `${st.decodeMs.toFixed(1)} ms` : "—";
+    const res = st.width > 0 ? `${st.width}×${st.height}` : enc ? `${enc.width}×${enc.height}` : "—";
+    const codecLine = enc
+      ? `${CODEC_LABEL[enc.codec]} · ${enc.name} (${enc.hardware ? t("quality.hardware") : t("quality.software")})`
+      : CODEC_LABEL[s.settings.codec];
+    const rows: TelemetryDetailRow[] = [
+      {
+        id: "path",
+        label: t("stats.path"),
+        value: st.direct ? t("stats.directUdp") : t("session.relayed"),
+        icon: <ArrowUpDown size={11.5} strokeWidth={1.6} aria-hidden />,
+      },
+      {
+        id: "encoder",
+        label: t("stats.encoder"),
+        value: codecLine,
+        icon: <Cpu size={11.5} strokeWidth={1.6} aria-hidden />,
+        wrap: true,
+      },
+      {
+        id: "resolution",
+        label: t("stats.resolution"),
+        value: res,
+        icon: <Monitor size={11.5} strokeWidth={1.6} aria-hidden />,
+      },
+      {
+        id: "fps",
+        label: t("stats.fps"),
+        value: `${Math.round(st.fps)} fps`,
+        icon: <Gauge size={11.5} strokeWidth={1.6} aria-hidden />,
+      },
+      {
+        id: "bitrate",
+        label: t("stats.bitrate"),
+        value: fmtKbps(st.kbps),
+        icon: <ArrowUpDown size={11.5} strokeWidth={1.6} aria-hidden />,
+      },
+      {
+        id: "rtt",
+        label: t("stats.rtt"),
+        value: rtt != null ? `${rtt} ms` : "—",
+        severity: rtt != null && rtt > 200 ? "danger" : rtt != null && rtt > 100 ? "warning" : "normal",
+        icon: <Activity size={11.5} strokeWidth={1.6} aria-hidden />,
+      },
+      {
+        id: "decode",
+        label: t("stats.decode"),
+        value: decode,
+        icon: <Cpu size={11.5} strokeWidth={1.6} aria-hidden />,
+      },
+      {
+        id: "jitter",
+        label: t("stats.jitter"),
+        value: jitter,
+        icon: <Activity size={11.5} strokeWidth={1.6} aria-hidden />,
+      },
+      {
+        id: "stall",
+        label: t("stats.stall"),
+        value: `${st.stallPct.toFixed(1)}%`,
+        severity: st.stallPct > 5 ? "danger" : st.stallPct > 2 ? "warning" : "normal",
+        icon: <TriangleAlert size={11.5} strokeWidth={1.6} aria-hidden />,
+      },
+    ];
+    if (s.syncActive && s.syncStats.videoDelayMs >= 5) {
+      rows.push({
+        id: "sync",
+        label: "SYNC",
+        value: `+${Math.round(s.syncStats.videoDelayMs)} ms`,
+        icon: <Clock size={11.5} strokeWidth={1.6} aria-hidden />,
+      });
+    }
+    return rows;
+  }, [
+    live,
+    rtt,
+    s.encoder,
+    s.settings.codec,
+    s.syncActive,
+    s.syncStats.videoDelayMs,
+    st.decodeMs,
+    st.direct,
+    st.fps,
+    st.height,
+    st.jitterMs,
     st.kbps,
     st.stallPct,
     st.width,
@@ -424,18 +586,40 @@ export function SessionView({ s }: { s: RemoteSession }) {
           ? ChevronRight
           : ChevronUp;
 
-  const dragStyle = dragState
-    ? {
-        transform: verticalDock
-          ? `translate3d(${dragState.dx}px, calc(-50% + ${dragState.dy}px), 0)`
-          : `translate3d(calc(-50% + ${dragState.dx}px), ${dragState.dy}px, 0)`,
-      }
-    : undefined;
+  const { reduced: reducedMotion, morph: toolbarMorphSpring, settle: toolbarSettleSpring } = useReducedMotionSpring();
+  const immersiveHidden = immersive && !revealed && menu === null && !telemetryPinned && dragState === null;
+  const hiddenOffset =
+    toolbarDock === "bottom"
+      ? { x: 0, y: 76 }
+      : toolbarDock === "left"
+        ? { x: -84, y: 0 }
+        : toolbarDock === "right"
+          ? { x: 84, y: 0 }
+          : { x: 0, y: -96 };
+
+  const toolbarAnimate = dragState
+    ? { x: dragState.dx, y: dragState.dy, opacity: 1 }
+    : immersiveHidden
+      ? { x: hiddenOffset.x, y: hiddenOffset.y, opacity: 0 }
+      : { x: 0, y: 0, opacity: 1 };
+
+  const toolbarTransition = reducedMotion
+    ? { layout: toolbarMorphSpring, default: toolbarMorphSpring }
+    : dragState
+      ? { x: { duration: 0 }, y: { duration: 0 }, opacity: { duration: 0.08 } }
+      : {
+          layout: toolbarMorphSpring,
+          x: toolbarSettleSpring,
+          y: toolbarSettleSpring,
+          opacity: toolbarMorphSpring,
+        };
+
+  const itemLayoutProp = reducedMotion ? false : ("position" as const);
 
   return (
     <div ref={sessionViewRef} className={`session-view ${immersive ? "immersive" : ""}`}>
       {immersive && <div className={`hot-edge ${toolbarDock}`} />}
-      {immersive && !revealed && !menu && (
+      {immersive && !revealed && !menu && !telemetryPinned && (
         <button
           className={`fullscreen-grabber ${toolbarDock}`}
           onClick={() => setRevealed(true)}
@@ -445,129 +629,139 @@ export function SessionView({ s }: { s: RemoteSession }) {
           {!verticalDock && <span>{title}</span>}
         </button>
       )}
-      {!immersive && (
-        <button
-          type="button"
-          className={`toolbar-ear dock-${toolbarDock} ${effectiveCollapsed ? "visible" : ""}`}
-          onClick={() => {
-            setCollapsed(false);
-            s.focus();
-          }}
-          tabIndex={effectiveCollapsed ? 0 : -1}
-          aria-hidden={!effectiveCollapsed}
-          aria-label={t("toolbar.expand")}
-          title={t("toolbar.expand")}
-        >
-          <span className={`dot ${s.state}`} />
-          <EarArrowIcon size={13} strokeWidth={1.75} aria-hidden />
-        </button>
-      )}
       {dragState && <div className={`toolbar-snap-preview edge-${dragState.previewDock}`} aria-hidden />}
       <PopoverDockProvider dock={toolbarDock}>
-        <header
+        <motion.header
           ref={toolbarRef}
-          style={dragStyle}
-          inert={effectiveCollapsed || undefined}
-          aria-hidden={effectiveCollapsed}
-          className={`toolbar dock-${toolbarDock} ${verticalDock ? "vertical" : "horizontal"} ${revealed ? "revealed" : ""} ${effectiveCollapsed ? "collapsed" : ""} ${dragState ? "dragging" : ""}`}
+          layout={!dragState && !reducedMotion}
+          initial={false}
+          animate={toolbarAnimate}
+          transition={toolbarTransition}
+          onPointerDown={(e) => beginEdgeDrag(e, effectiveCollapsed ? "ear" : "toolbar")}
+          onClickCapture={blockDragClick}
+          className={`toolbar dock-${toolbarDock} ${verticalDock ? "vertical" : "horizontal"} ${compactHorizontal ? "compact" : ""} ${revealed || telemetryPinned ? "revealed" : ""} ${effectiveCollapsed ? "collapsed-ear" : ""} ${dragState ? "dragging" : ""}`}
+          style={{ pointerEvents: immersiveHidden ? "none" : "auto" }}
         >
-          <button
-            type="button"
-            className="tb-drag-handle"
-            onPointerDown={startDrag}
-            aria-label={t("toolbar.dragHandle")}
-            title={t("toolbar.dragHandle")}
-            data-tauri-drag-region="false"
-          >
-            {verticalDock ? (
-              <GripHorizontal size={14} strokeWidth={1.6} aria-hidden />
-            ) : (
-              <GripVertical size={14} strokeWidth={1.6} aria-hidden />
-            )}
-          </button>
-
-          {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
-          <div className="addr">
-            {immersive && multi ? (
-              // 全屏时看不到标签栏：在这里切换到其它连接
-              <div className="menu-anchor addr-switch">
-                <button
-                  type="button"
-                  className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
-                  title={t("session.switchSession")}
-                  onClick={() => toggleMenu("sessions")}
-                >
-                  <span className={`dot ${s.state}`} />
-                  {!verticalDock && (
-                    <>
-                      <span className="host">{title}</span>
-                      <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
-                    </>
-                  )}
-                </button>
-                {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
-              </div>
-            ) : (
-              <div className="addr-title" title={verticalDock ? `${title} · ${fmtCode(s.code)}` : undefined}>
-                <span className={`dot ${s.state}`} />
-                {!verticalDock && <span className="host">{title}</span>}
-              </div>
-            )}
-            {!verticalDock && (
-              <span
-                className="addr-code"
-                title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}
+          {effectiveCollapsed ? (
+            <button
+              type="button"
+              className="toolbar-ear-btn"
+              onClick={() => {
+                setCollapsed(false);
+                s.focus();
+              }}
+              aria-label={t("toolbar.expand")}
+              title={t("toolbar.expand")}
+            >
+              <span className={`dot ${s.state}`} />
+              <EarArrowIcon size={13} strokeWidth={1.75} aria-hidden />
+            </button>
+          ) : (
+            <>
+              <motion.button
+                layout={itemLayoutProp}
+                transition={{ layout: SPRING_MORPH }}
+                type="button"
+                className="tb-drag-handle"
+                aria-label={t("toolbar.dragHandle")}
+                title={t("toolbar.dragHandle")}
+                data-tauri-drag-region="false"
               >
-                {fmtCode(s.code)}
-              </span>
-            )}
+                {verticalDock ? (
+                  <GripHorizontal size={14} strokeWidth={1.6} aria-hidden />
+                ) : (
+                  <GripVertical size={14} strokeWidth={1.6} aria-hidden />
+                )}
+              </motion.button>
 
-            <div className="menu-anchor addr-stats-anchor">
-              {live ? (
-                <TelemetryStack
-                  metrics={telemetryMetrics}
-                  dock={toolbarDock}
-                  ariaExpanded={menu === "stats"}
-                  ariaLabel={t("session.statsHint")}
-                  title={t("session.statsHint")}
-                  onClick={() => toggleMenu("stats")}
-                />
-              ) : (
-                <div className="addr-stats" title={sessionStateText(s)}>
-                  <span className="muted">{verticalDock ? "…" : sessionStateText(s)}</span>
-                </div>
-              )}
-              {menu === "stats" && live && <StatsPopover s={s} onClose={closeMenu} />}
-            </div>
-          </div>
-
-          <span className="tb-sep" />
-
-          <FluidTooltipGroup
-            placement={tooltipPlacement}
-            suppressed={menu !== null || dragState !== null || effectiveCollapsed}
-            className="tb-right"
-          >
-            {s.displays.length > 1 && (
-              <div className="menu-anchor">
-                <FluidTooltipAnchor id="display" label={t("session.switchDisplay")}>
-                  <button
-                    type="button"
-                    className={`tb-btn ${verticalDock ? "icon" : ""}`}
-                    onClick={() => toggleMenu("display")}
-                    aria-label={t("session.switchDisplay")}
+              {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
+              <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="addr">
+                {immersive && multi ? (
+                  // 全屏时看不到标签栏：在这里切换到其它连接
+                  <div className="menu-anchor addr-switch">
+                    <button
+                      type="button"
+                      className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
+                      title={t("session.switchSession")}
+                      onClick={() => toggleMenu("sessions")}
+                    >
+                      <span className={`dot ${s.state}`} />
+                      {!verticalDock && (
+                        <>
+                          <span className="host">{title}</span>
+                          <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
+                        </>
+                      )}
+                    </button>
+                    {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
+                  </div>
+                ) : (
+                  <div className="addr-title" title={verticalDock ? `${title} · ${fmtCode(s.code)}` : undefined}>
+                    <span className={`dot ${s.state}`} />
+                    {!verticalDock && <span className="host">{title}</span>}
+                  </div>
+                )}
+                {!verticalDock && !compactHorizontal && (
+                  <span
+                    className="addr-code"
+                    title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}
                   >
-                    <Monitor size={16} strokeWidth={1.5} aria-hidden />
-                    {!verticalDock && (
-                      <>
-                        <span className="tb-btn-label">
-                          {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
-                        </span>
-                        <ChevronDown size={13} strokeWidth={1.5} className="tb-btn-label" aria-hidden />
-                      </>
-                    )}
-                  </button>
-                </FluidTooltipAnchor>
+                    {fmtCode(s.code)}
+                  </span>
+                )}
+
+                <div className="addr-stats-anchor">
+                  {live ? (
+                    <TelemetryStack
+                      metrics={telemetryMetrics}
+                      details={telemetryDetails}
+                      detailTitle={t("stats.title")}
+                      dock={toolbarDock}
+                      pinned={telemetryPinned}
+                      onPinnedChange={(next) => {
+                        if (next) setMenu(null);
+                        setTelemetryPinned(next);
+                      }}
+                      suppressed={dragState !== null || effectiveCollapsed}
+                      ariaLabel={t("session.statsHint")}
+                      title={t("session.statsHint")}
+                      closeLabel={t("session.close")}
+                    />
+                  ) : (
+                    <div className="addr-stats" title={sessionStateText(s)}>
+                      <span className="muted">{verticalDock || compactHorizontal ? "…" : sessionStateText(s)}</span>
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+
+              <motion.span layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="tb-sep" />
+
+              <FluidTooltipGroup
+                placement={tooltipPlacement}
+                suppressed={menu !== null || dragState !== null || effectiveCollapsed}
+                className="tb-right"
+              >
+                {s.displays.length > 1 && (
+                  <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+                    <FluidTooltipAnchor id="display" label={t("session.switchDisplay")}>
+                      <button
+                        type="button"
+                        className={`tb-btn ${verticalDock || compactHorizontal ? "icon" : ""}`}
+                        onClick={() => toggleMenu("display")}
+                        aria-label={t("session.switchDisplay")}
+                      >
+                        <Monitor size={16} strokeWidth={1.5} aria-hidden />
+                        {!verticalDock && !compactHorizontal && (
+                          <>
+                            <span className="tb-btn-label">
+                              {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
+                            </span>
+                            <ChevronDown size={13} strokeWidth={1.5} className="tb-btn-label" aria-hidden />
+                          </>
+                        )}
+                      </button>
+                    </FluidTooltipAnchor>
               {menu === "display" && (
                 <Dropdown onClose={closeMenu} className="display-menu">
                   {s.displays.map((d) => {
@@ -642,25 +836,25 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   )}
                 </Dropdown>
               )}
-            </div>
+            </motion.div>
           )}
 
-          <div className="menu-anchor">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
             <FluidTooltipAnchor id="quality" label={t("session.quality")}>
               <button
                 type="button"
-                className={`tb-btn ${verticalDock ? "icon" : ""} ${menu === "quality" ? "on" : ""}`}
+                className={`tb-btn ${verticalDock || compactHorizontal ? "icon" : ""} ${menu === "quality" ? "on" : ""}`}
                 aria-label={t("session.quality")}
                 onClick={() => toggleMenu("quality")}
               >
                 <SlidersHorizontal size={16} strokeWidth={1.5} aria-hidden />
-                {!verticalDock && <span className="tb-btn-label">{t("session.quality")}</span>}
+                {!verticalDock && !compactHorizontal && <span className="tb-btn-label">{t("session.quality")}</span>}
               </button>
             </FluidTooltipAnchor>
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
-          </div>
+          </motion.div>
 
-          <div className="menu-anchor">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
             <FluidTooltipAnchor id="keys" label={t("session.shortcuts")}>
               <button
                 type="button"
@@ -719,9 +913,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 )}
               </Dropdown>
             )}
-          </div>
+          </motion.div>
 
-          <div className="menu-anchor">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
             <FluidTooltipAnchor id="clipboard" label={t("session.clipboard")}>
               <button
                 type="button"
@@ -764,8 +958,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 </button>
               </Dropdown>
             )}
-          </div>
-          <div className="menu-anchor">
+          </motion.div>
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
             <FluidTooltipAnchor id="audio" label={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}>
               <button
                 type="button"
@@ -807,10 +1001,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 </label>
               </Dropdown>
             )}
-          </div>
+          </motion.div>
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
-            <div className="menu-anchor">
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
               <FluidTooltipAnchor id="mic" label={s.micLive ? t("session.micOn") : t("session.mic")}>
                 <button
                   type="button"
@@ -836,11 +1030,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   </label>
                 </Dropdown>
               )}
-            </div>
+            </motion.div>
           )}
           {s.privacyState !== null && (
             // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
-            <div className="menu-anchor">
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
               <FluidTooltipAnchor id="privacy" label={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}>
                 <button
                   type="button"
@@ -877,11 +1071,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   )}
                 </Dropdown>
               )}
-            </div>
+            </motion.div>
           )}
           {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
             // 鼠标：自动 / 桌面 / 游戏（见 input.ts），还有画面里有光标时显不显示本机光标。手机是点触屏的，没有这些
-            <div className="menu-anchor">
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
               <FluidTooltipAnchor id="mouse" label={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}>
                 <button
                   type="button"
@@ -893,9 +1087,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 </button>
               </FluidTooltipAnchor>
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
-            </div>
+            </motion.div>
           )}
-          <div className="menu-anchor">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
             <FluidTooltipAnchor id="scale" label={t("scale.title")}>
               <button
                 type="button"
@@ -907,67 +1101,78 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </button>
             </FluidTooltipAnchor>
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
-          </div>
+          </motion.div>
           {!s.canControl && (
-            verticalDock ? (
-              <FluidTooltipAnchor id="upgrade" label={t("session.requestUpgrade")}>
-                <button
-                  type="button"
-                  className="tb-btn icon"
-                  aria-label={t("session.requestUpgrade")}
-                  onClick={() => s.requestControlUpgrade()}
-                >
-                  <Hand size={16} strokeWidth={1.5} aria-hidden />
-                </button>
-              </FluidTooltipAnchor>
-            ) : (
-              <>
-                <Badge>{t("session.watchOnlyBadge")}</Badge>
-                <Button variant="secondary" size="sm" className="h-7 px-2.5 text-[12px]" onClick={() => s.requestControlUpgrade()}>
-                  {t("session.requestUpgrade")}
-                </Button>
-              </>
-            )
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="inline-flex items-center gap-1.5">
+              {verticalDock || compactHorizontal ? (
+                <FluidTooltipAnchor id="upgrade" label={`${t("session.watchOnlyBadge")} · ${t("session.requestUpgrade")}`}>
+                  <button
+                    type="button"
+                    className="tb-btn icon"
+                    aria-label={t("session.requestUpgrade")}
+                    onClick={() => s.requestControlUpgrade()}
+                  >
+                    <Hand size={16} strokeWidth={1.5} aria-hidden />
+                  </button>
+                </FluidTooltipAnchor>
+              ) : (
+                <>
+                  <Badge>{t("session.watchOnlyBadge")}</Badge>
+                  <Button variant="secondary" size="sm" className="h-7 px-2.5 text-[12px]" onClick={() => s.requestControlUpgrade()}>
+                    {t("session.requestUpgrade")}
+                  </Button>
+                </>
+              )}
+            </motion.div>
           )}
-          <FluidTooltipAnchor id="fullscreen" label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}>
-            <button
-              type="button"
-              className={`tb-btn icon ${immersive ? "on" : ""}`}
-              aria-label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
-              onClick={fullscreen}
-            >
-              {immersive ? <Minimize2 size={16} strokeWidth={1.5} aria-hidden /> : <Maximize2 size={16} strokeWidth={1.5} aria-hidden />}
-            </button>
-          </FluidTooltipAnchor>
-          <span className="tb-sep" />
-          <FluidTooltipAnchor id="disconnect" label={t("session.disconnect")}>
-            <button
-              type="button"
-              className="tb-btn icon danger"
-              aria-label={t("session.disconnect")}
-              onClick={() => closeTab(s.id)}
-            >
-              <Power size={16} strokeWidth={1.5} aria-hidden />
-            </button>
-          </FluidTooltipAnchor>
-          {!immersive && (
-            <FluidTooltipAnchor id="collapse" label={t("toolbar.collapse")}>
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="inline-flex items-center">
+            <FluidTooltipAnchor id="fullscreen" label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}>
               <button
                 type="button"
-                className="tb-btn icon tb-collapse-btn"
-                aria-label={t("toolbar.collapse")}
-                onClick={() => {
-                  setMenu(null);
-                  setCollapsed(true);
-                  s.focus();
-                }}
+                className={`tb-btn icon ${immersive ? "on" : ""}`}
+                aria-label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
+                onClick={fullscreen}
               >
-                <CollapseArrowIcon size={15} strokeWidth={1.6} aria-hidden />
+                {immersive ? <Minimize2 size={16} strokeWidth={1.5} aria-hidden /> : <Maximize2 size={16} strokeWidth={1.5} aria-hidden />}
               </button>
             </FluidTooltipAnchor>
+          </motion.div>
+          <span className="tb-sep" />
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="inline-flex items-center">
+            <FluidTooltipAnchor id="disconnect" label={t("session.disconnect")}>
+              <button
+                type="button"
+                className="tb-btn icon danger"
+                aria-label={t("session.disconnect")}
+                onClick={() => closeTab(s.id)}
+              >
+                <Power size={16} strokeWidth={1.5} aria-hidden />
+              </button>
+            </FluidTooltipAnchor>
+          </motion.div>
+          {!immersive && (
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="inline-flex items-center">
+              <FluidTooltipAnchor id="collapse" label={t("toolbar.collapse")}>
+                <button
+                  type="button"
+                  className="tb-btn icon tb-collapse-btn"
+                  aria-label={t("toolbar.collapse")}
+                  onClick={() => {
+                    setMenu(null);
+                    setTelemetryPinned(false);
+                    setCollapsed(true);
+                    s.focus();
+                  }}
+                >
+                  <CollapseArrowIcon size={15} strokeWidth={1.6} aria-hidden />
+                </button>
+              </FluidTooltipAnchor>
+            </motion.div>
           )}
         </FluidTooltipGroup>
-      </header>
+            </>
+          )}
+        </motion.header>
       </PopoverDockProvider>
 
       <div
@@ -1303,53 +1508,6 @@ function SwitcherItem({ s, active, onPick }: { s: RemoteSession; active: boolean
       </span>
       <span className="muted small">{s.state === "live" ? fmtCode(s.code) : sessionStateText(s)}</span>
     </button>
-  );
-}
-
-function StatsPopover({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
-  useSession(s);
-  const st = s.stats;
-  const enc = s.encoder;
-  const rtt = st.rttMs != null ? `${Math.round(st.rttMs)} ms` : "—";
-  const jitter = st.jitterMs != null ? `${st.jitterMs.toFixed(1)} ms` : "—";
-  const decode = st.decodeMs > 0 ? `${st.decodeMs.toFixed(1)} ms` : "—";
-  const res = st.width > 0 ? `${st.width}×${st.height}` : enc ? `${enc.width}×${enc.height}` : "—";
-  const codecLine = enc
-    ? `${CODEC_LABEL[enc.codec]} · ${enc.name} (${enc.hardware ? t("quality.hardware") : t("quality.software")})`
-    : CODEC_LABEL[s.settings.codec];
-
-  return (
-    <Popover className="stats-popover" onClose={onClose}>
-      <div className="stats-head pop-title">{t("stats.title")}</div>
-      <div className="stats-grid">
-        <span className="muted">{t("stats.path")}</span>
-        <span>{st.direct ? t("stats.directUdp") : t("session.relayed")}</span>
-
-        <span className="muted">{t("stats.encoder")}</span>
-        <span className="stats-val-wrap">{codecLine}</span>
-
-        <span className="muted">{t("stats.resolution")}</span>
-        <span>{res}</span>
-
-        <span className="muted">{t("stats.fps")}</span>
-        <span>{Math.round(st.fps)} fps</span>
-
-        <span className="muted">{t("stats.bitrate")}</span>
-        <span>{fmtKbps(st.kbps)}</span>
-
-        <span className="muted">{t("stats.rtt")}</span>
-        <span>{rtt}</span>
-
-        <span className="muted">{t("stats.decode")}</span>
-        <span>{decode}</span>
-
-        <span className="muted">{t("stats.jitter")}</span>
-        <span>{jitter}</span>
-
-        <span className="muted">{t("stats.stall")}</span>
-        <span>{`${st.stallPct.toFixed(1)}%`}</span>
-      </div>
-    </Popover>
   );
 }
 

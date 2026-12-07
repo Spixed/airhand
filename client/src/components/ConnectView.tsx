@@ -40,6 +40,12 @@ import {
   normalizeCodeDigits,
   parseInviteText,
 } from "../lib/invite";
+import {
+  BACKDROP_MOTION,
+  ICON_MORPH_MOTION,
+  MODAL_MOTION,
+  useReducedMotionSpring,
+} from "../lib/motion-physics";
 import { errorText, problemText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { store, useStore } from "../lib/store";
@@ -97,6 +103,7 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
   const [err, setErr] = useState<string | null>(null);
   const idTimer = useRef<number | undefined>(undefined);
   const shareTimer = useRef<number | undefined>(undefined);
+  const { reduced, snappy } = useReducedMotionSpring();
 
   useEffect(() => {
     return () => {
@@ -234,10 +241,10 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
                     {copiedId ? (
                       <motion.span
                         key="check"
-                        initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
-                        animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                        exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
-                        transition={{ duration: 0.14 }}
+                        initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
+                        animate={ICON_MORPH_MOTION.animate}
+                        exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
+                        transition={snappy}
                         className="inline-flex items-center justify-center"
                       >
                         <Check size={14} strokeWidth={1.75} aria-hidden />
@@ -245,10 +252,10 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
                     ) : (
                       <motion.span
                         key="copy"
-                        initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
-                        animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                        exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
-                        transition={{ duration: 0.14 }}
+                        initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
+                        animate={ICON_MORPH_MOTION.animate}
+                        exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
+                        transition={snappy}
                         className="inline-flex items-center justify-center"
                       >
                         <Copy size={14} strokeWidth={1.5} aria-hidden />
@@ -357,10 +364,10 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
               {copiedShare ? (
                 <motion.span
                   key="check"
-                  initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
-                  animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                  exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
-                  transition={{ duration: 0.14 }}
+                  initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
+                  animate={ICON_MORPH_MOTION.animate}
+                  exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
+                  transition={snappy}
                   className="inline-flex items-center justify-center"
                 >
                   <Check size={14} strokeWidth={1.75} aria-hidden />
@@ -368,10 +375,10 @@ function ThisDeviceCard({ host }: { host: HostStateSnapshot | null }) {
               ) : (
                 <motion.span
                   key="copy"
-                  initial={{ scale: 0.6, opacity: 0, rotate: -15 }}
-                  animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                  exit={{ scale: 0.6, opacity: 0, rotate: 15 }}
-                  transition={{ duration: 0.14 }}
+                  initial={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.initial}
+                  animate={ICON_MORPH_MOTION.animate}
+                  exit={reduced ? { opacity: 0 } : ICON_MORPH_MOTION.exit}
+                  transition={snappy}
                   className="inline-flex items-center justify-center"
                 >
                   <Copy size={14} strokeWidth={1.5} aria-hidden />
@@ -478,6 +485,7 @@ function ControllerPermissionsModal({
   const t = useT();
   const [perms, setPerms] = useState<SessionPermissions>(controller.permissions);
   const [busy, setBusy] = useState(false);
+  const { reduced, snappy, morph } = useReducedMotionSpring();
 
   const keys: (keyof SessionPermissions)[] = OS === "win"
     ? ["watch", "control", "clipboard", "files", "terminal", "privacy", "adminUac"]
@@ -485,17 +493,17 @@ function ControllerPermissionsModal({
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.14, ease: "easeOut" }}
+      initial={BACKDROP_MOTION.initial}
+      animate={BACKDROP_MOTION.animate}
+      transition={snappy}
       className="modal-backdrop"
       data-tauri-drag-region="false"
       onMouseDown={() => !busy && onClose()}
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.97 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.14, ease: "easeOut" }}
+        initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+        animate={MODAL_MOTION.animate}
+        transition={morph}
         className="modal"
         role="dialog"
         aria-modal="true"
@@ -564,6 +572,7 @@ function PartnerConnectCard() {
   const [invalidFlash, setInvalidFlash] = useState(false);
   const flashTimer = useRef<number | undefined>(undefined);
   const prevErrorRef = useRef<unknown>(null);
+  const { reduced } = useReducedMotionSpring();
 
   const triggerShake = useCallback(() => {
     setShakeCount((c) => c + 1);
@@ -626,9 +635,9 @@ function PartnerConnectCard() {
 
       <motion.form
         key={shakeCount}
-        initial={shakeCount > 0 ? { x: 0 } : false}
-        animate={shakeCount > 0 ? { x: [0, -5, 5, -4, 4, -2, 0] } : undefined}
-        transition={{ duration: 0.32, ease: "easeOut" }}
+        initial={shakeCount > 0 && !reduced ? { x: 0 } : false}
+        animate={shakeCount > 0 && !reduced ? { x: [0, -7, 6, -4, 3, -1.5, 0] } : undefined}
+        transition={reduced ? { duration: 0 } : { duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
         className={cn(
           "flex h-12 w-full items-center rounded-[12px] border border-[var(--border)] bg-[var(--surface-0)] pl-3.5 pr-1.5 transition-colors duration-150",
           "focus-within:border-[var(--text-2)] focus-within:bg-[var(--surface-1)]",
@@ -720,6 +729,7 @@ function SavedDevicesGrid() {
   const sessions = useStore((s) => s.sessions);
   const draft = useStore((s) => s.draft);
   const [confirmClear, setConfirmClear] = useState(false);
+  const { reduced, snappy, morph } = useReducedMotionSpring();
 
   // 按设备控制码去重，保留最近一条记录
   const deduped = useMemo(() => {
@@ -758,7 +768,8 @@ function SavedDevicesGrid() {
             <Card
               key={d.code}
               padding="sm"
-              className="min-w-0 w-full flex flex-col justify-between gap-3 transition-colors duration-150 hover:border-[var(--border-strong)]"
+              interactive
+              className="min-w-0 w-full flex flex-col justify-between gap-3"
             >
               <div className="flex items-start justify-between gap-2 min-w-0">
                 <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -862,20 +873,20 @@ function SavedDevicesGrid() {
         {confirmClear && (
           <motion.div
             key="clear-recent-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.14, ease: "easeOut" }}
+            initial={BACKDROP_MOTION.initial}
+            animate={BACKDROP_MOTION.animate}
+            exit={BACKDROP_MOTION.exit}
+            transition={snappy}
             className="modal-backdrop"
             data-tauri-drag-region="false"
             onMouseDown={() => setConfirmClear(false)}
           >
             <motion.div
               key="clear-recent-modal"
-              initial={{ opacity: 0, scale: 0.97 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.97 }}
-              transition={{ duration: 0.14, ease: "easeOut" }}
+              initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+              animate={MODAL_MOTION.animate}
+              exit={reduced ? { opacity: 0 } : MODAL_MOTION.exit}
+              transition={morph}
               className="modal"
               role="dialog"
               aria-modal="true"

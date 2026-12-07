@@ -7,6 +7,16 @@ export function parseToolbarDock(v: string | null | undefined): ToolbarDock {
 }
 
 /**
+ * Default dock direction based on session container aspect ratio:
+ * - width >= height (landscape) -> "top"
+ * - height > width (portrait, e.g. mobile remote) -> "left"
+ */
+export function resolveAutoToolbarDock(width: number, height: number): ToolbarDock {
+  if (width > 0 && height > width) return "left";
+  return "top";
+}
+
+/**
  * Given pointer coordinates `(x, y)` inside a container of size `(width, height)`,
  * return the nearest edge (`top` | `bottom` | `left` | `right`).
  */

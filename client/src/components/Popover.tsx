@@ -1,10 +1,16 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { motion } from "motion/react";
 import type { ToolbarDock } from "../lib/api";
+import {
+  popoverMotionForDirection,
+  useReducedMotionSpring,
+  type PopoverDirection,
+} from "../lib/motion-physics";
 import { cn } from "../components/ui/cn";
 
-/** 弹出层与窗口边缘至少留这么多间距 */
-const EDGE_MARGIN = 12;
+/** 弹出层与视口四边至少留这么多间距 */
+const EDGE_MARGIN = 8;
+const POPOVER_GAP = 10;
 
 export type PopoverPlacement = "bottom-right" | "bottom-left" | "top-left" | "top-right";
 
@@ -20,8 +26,8 @@ export function PopoverDockProvider({ dock, children }: { dock: ToolbarDock; chi
  * 放在 `.menu-anchor` 里，和打开它的按钮在一起：点那个按钮不算"点击外面"，
  * 由按钮自己切换开 / 关（否则这里先关掉，按钮的 click 又把它打开）。
  *
- * 根据工具栏当前停靠方向（top / bottom / left / right）自动朝画面内侧弹出并做窗口边界夹紧，
- * 剩余可用高度写入 CSS 变量 `--pop-max-h`。
+ * 使用 `SPRING_MORPH` 弹簧按指向触发源的 `transformOrigin` 生长弹出，
+ * 并在 `useLayoutEffect` 中将坐标严格夹紧在 `[8px, innerWidth - 8px]` × `[8px, innerHeight - 8px]`。
  */
 export function Popover({
   className,
@@ -38,11 +44,21 @@ export function Popover({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const ctxDock = useContext(PopoverDockContext);
+  const { reduced, morph } = useReducedMotionSpring();
   const dock: ToolbarDock = dockProp ?? ctxDock ?? "top";
   const opensUp = dock === "bottom" || placement === "top-left" || placement === "top-right";
   const opensRight = dock === "left";
   const opensLeft = dock === "right";
   const alignLeft = placement === "bottom-left" || placement === "top-left";
+
+  const direction: PopoverDirection = opensRight
+    ? "right"
+    : opensLeft
+      ? "left"
+      : opensUp
+        ? "top"
+        : "bottom";
+  const pm = popoverMotionForDirection(direction, alignLeft);
 
   useEffect(() => {
     const close = (e: PointerEvent) => {
@@ -68,73 +84,80 @@ export function Popover({
     if (!el || !anchor) return;
 
     const fit = () => {
-      el.style.marginTop = "";
-      el.style.marginLeft = "";
-
+      const anchorRect = anchor.getBoundingClientRect();
       const domDockBottom = Boolean(el.closest(".dock-bottom"));
       const domDockLeft = Boolean(el.closest(".dock-left"));
       const domDockRight = Boolean(el.closest(".dock-right"));
-      const sideMode = opensRight || opensLeft || domDockLeft || domDockRight;
+      const sideRight = opensRight || domDockLeft;
+      const sideLeft = opensLeft || domDockRight;
+      const up = !sideRight && !sideLeft && (opensUp || domDockBottom);
 
-      if (sideMode) {
+      if (sideRight || sideLeft) {
         el.style.setProperty("--pop-max-h", `${Math.max(160, window.innerHeight - EDGE_MARGIN * 2)}px`);
-        const rect = el.getBoundingClientRect();
-        if (rect.bottom > window.innerHeight - EDGE_MARGIN) {
-          const shiftY = Math.max(EDGE_MARGIN - rect.top, window.innerHeight - EDGE_MARGIN - rect.bottom);
-          el.style.marginTop = `${Math.round(shiftY)}px`;
-        } else if (rect.top < EDGE_MARGIN) {
-          el.style.marginTop = `${Math.round(EDGE_MARGIN - rect.top)}px`;
-        }
-        const rectAfterY = el.getBoundingClientRect();
-        if (rectAfterY.right > window.innerWidth - 8) {
-          el.style.marginLeft = `${Math.round(window.innerWidth - 8 - rectAfterY.right)}px`;
-        } else if (rectAfterY.left < 8) {
-          el.style.marginLeft = `${Math.round(8 - rectAfterY.left)}px`;
-        }
-        return;
-      }
-
-      if (domDockBottom || opensUp) {
-        const anchorTop = anchor.getBoundingClientRect().top;
-        el.style.setProperty("--pop-max-h", `${Math.max(160, anchorTop - EDGE_MARGIN)}px`);
+      } else if (up) {
+        el.style.setProperty("--pop-max-h", `${Math.max(160, anchorRect.top - POPOVER_GAP - EDGE_MARGIN)}px`);
       } else {
-        const top = anchor.getBoundingClientRect().top + el.offsetTop;
-        el.style.setProperty("--pop-max-h", `${Math.max(160, window.innerHeight - top - EDGE_MARGIN)}px`);
+        el.style.setProperty(
+          "--pop-max-h",
+          `${Math.max(160, window.innerHeight - anchorRect.bottom - POPOVER_GAP - EDGE_MARGIN)}px`,
+        );
       }
 
-      const rect = el.getBoundingClientRect();
-      if (rect.left < 8) {
-        el.style.marginLeft = `${Math.round(8 - rect.left)}px`;
-      } else if (rect.right > window.innerWidth - 8) {
-        el.style.marginLeft = `${Math.round(window.innerWidth - 8 - rect.right)}px`;
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      if (w <= 0 || h <= 0) return;
+
+      const effectiveAlignLeft = alignLeft || el.classList.contains("left");
+      let targetLeft: number;
+      let targetTop: number;
+
+      if (sideRight) {
+        targetLeft = anchorRect.right + POPOVER_GAP;
+        targetTop = anchorRect.top;
+      } else if (sideLeft) {
+        targetLeft = anchorRect.left - POPOVER_GAP - w;
+        targetTop = anchorRect.top;
+      } else if (up) {
+        targetLeft = effectiveAlignLeft ? anchorRect.left : anchorRect.right - w;
+        targetTop = anchorRect.top - POPOVER_GAP - h;
+      } else {
+        targetLeft = effectiveAlignLeft ? anchorRect.left : anchorRect.right - w;
+        targetTop = anchorRect.bottom + POPOVER_GAP;
       }
+
+      const maxLeft = Math.max(EDGE_MARGIN, window.innerWidth - EDGE_MARGIN - w);
+      const maxTop = Math.max(EDGE_MARGIN, window.innerHeight - EDGE_MARGIN - h);
+      const clampedLeft = Math.max(EDGE_MARGIN, Math.min(maxLeft, targetLeft));
+      const clampedTop = Math.max(EDGE_MARGIN, Math.min(maxTop, targetTop));
+
+      el.style.left = `${Math.round(clampedLeft - anchorRect.left)}px`;
+      el.style.right = "auto";
+      el.style.top = `${Math.round(clampedTop - anchorRect.top)}px`;
+      el.style.bottom = "auto";
     };
 
     fit();
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(fit) : null;
     ro?.observe(el);
+    ro?.observe(anchor);
     window.addEventListener("resize", fit);
     return () => {
       ro?.disconnect();
       window.removeEventListener("resize", fit);
     };
-  }, [opensUp, opensRight, opensLeft]);
-
-  const initialOffset = opensRight
-    ? { x: -4, y: 0 }
-    : opensLeft
-      ? { x: 4, y: 0 }
-      : { x: 0, y: opensUp ? 4 : -4 };
+  }, [alignLeft, opensLeft, opensRight, opensUp]);
 
   return (
     // 标签栏整个是窗口的拖动区域：弹出层里的空白处不能拖动窗口
     <motion.div
       ref={ref}
-      initial={{ opacity: 0, scale: 0.97, ...initialOffset }}
-      animate={{ opacity: 1, scale: 1, x: 0, y: 0 }}
-      transition={{ duration: 0.14, ease: "easeOut" }}
+      initial={reduced ? { opacity: 0 } : pm.initial}
+      animate={pm.animate}
+      exit={reduced ? { opacity: 0 } : pm.exit}
+      transition={morph}
+      style={{ transformOrigin: pm.transformOrigin }}
       className={cn(
-        "popover bg-[var(--surface-3)] border border-[var(--border)] text-[var(--text)]",
+        "popover max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] bg-[var(--surface-3)] border border-[var(--border)] text-[var(--text)]",
         opensUp && "top",
         alignLeft && "left",
         opensRight && "side-right",

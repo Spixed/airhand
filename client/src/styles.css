@@ -602,7 +602,6 @@ html.os-web .title-actions {
   background: var(--well);
   font-size: 12px;
   color: var(--text-2);
-  animation: pop 0.14s ease-out;
 }
 .keys {
   display: flex;
@@ -953,9 +952,11 @@ html.os-web .title-actions {
 }
 .popover {
   position: absolute;
-  top: calc(100% + 8px);
+  top: calc(100% + 10px);
   right: 0;
   z-index: 50;
+  max-width: calc(100vw - 16px);
+  max-height: var(--pop-max-h, calc(100vh - 16px));
   background: var(--surface-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
@@ -973,7 +974,6 @@ html.os-web .title-actions {
   bottom: auto;
   left: calc(100% + 10px);
   right: auto;
-  max-width: calc(100vw - 76px);
 }
 .dock-right .popover,
 .popover.side-left {
@@ -981,7 +981,6 @@ html.os-web .title-actions {
   bottom: auto;
   right: calc(100% + 10px);
   left: auto;
-  max-width: calc(100vw - 76px);
 }
 .popover.left {
   left: 0;
@@ -995,18 +994,15 @@ html.os-web .title-actions {
   right: calc(100% + 10px);
   left: auto;
 }
-@keyframes pop {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-}
 .pop-title {
   font-weight: 650;
   font-size: 14.5px;
 }
 .dropdown {
   min-width: 240px;
+  max-height: var(--pop-max-h, calc(100vh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 5px;
   display: flex;
   flex-direction: column;
@@ -1121,11 +1117,6 @@ html.os-web .title-actions {
   place-items: center;
   background: rgba(0, 0, 0, 0.55);
 }
-@keyframes fade {
-  from {
-    opacity: 0;
-  }
-}
 .modal {
   width: min(420px, calc(100% - 40px));
   padding: 22px 22px 18px;
@@ -1204,7 +1195,7 @@ html.os-web .title-actions {
   position: relative;
   overflow: hidden;
 }
-/* 悬浮胶囊工具栏（极简黑白 + 高对比实色/轻半透明底，禁用 backdrop-filter） */
+/* 悬浮胶囊工具栏（极简黑白 + 高对比实色/轻半透明底，禁用 backdrop-filter；位置由 inset + margin:auto 居中以无冲突配合 motion layout） */
 .toolbar {
   position: absolute;
   z-index: 20;
@@ -1214,10 +1205,7 @@ html.os-web .title-actions {
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   box-shadow: var(--shadow);
-  transition:
-    transform 0.28s cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 0.22s ease,
-    background-color 0.15s ease;
+  transition: background-color 0.15s ease;
 }
 .toolbar:hover,
 .toolbar.dragging,
@@ -1225,30 +1213,37 @@ html.os-web .title-actions {
   background: var(--toolbar-bg-hover);
 }
 .toolbar.dragging {
-  transition: background-color 0.15s ease;
   cursor: grabbing;
 }
 .toolbar.horizontal {
   flex-direction: row;
   width: max-content;
-  max-width: calc(100% - 20px);
+  max-width: calc(100% - 16px);
   height: var(--toolbar-h);
   padding: 0 6px;
   gap: 6px;
 }
+.toolbar.horizontal.compact {
+  padding: 0 5px;
+  gap: 4px;
+}
 .toolbar.dock-top {
   top: 10px;
-  left: 50%;
-  transform: translate3d(-50%, 0, 0);
+  bottom: auto;
+  left: 0;
+  right: 0;
+  margin-inline: auto;
 }
 .toolbar.dock-bottom {
   bottom: 10px;
-  left: 50%;
-  transform: translate3d(-50%, 0, 0);
+  top: auto;
+  left: 0;
+  right: 0;
+  margin-inline: auto;
 }
 .toolbar.vertical {
   flex-direction: column;
-  width: 46px;
+  width: 54px;
   height: max-content;
   max-height: calc(100% - 20px);
   padding: 6px 4px;
@@ -1256,29 +1251,72 @@ html.os-web .title-actions {
 }
 .toolbar.dock-left {
   left: 10px;
-  top: 50%;
-  transform: translate3d(0, -50%, 0);
+  right: auto;
+  top: 0;
+  bottom: 0;
+  margin-block: auto;
 }
 .toolbar.dock-right {
   right: 10px;
-  top: 50%;
-  transform: translate3d(0, -50%, 0);
+  left: auto;
+  top: 0;
+  bottom: 0;
+  margin-block: auto;
 }
-.toolbar.collapsed {
-  opacity: 0;
-  pointer-events: none;
+/* 展开 ↔ 收起耳标液态融合（同一个外框容器） */
+.toolbar.collapsed-ear {
+  padding: 0;
+  gap: 0;
+  box-shadow: var(--shadow-soft);
 }
-.toolbar.collapsed.dock-top {
-  transform: translate3d(-50%, calc(-100% - 16px), 0) scale(0.94);
+.toolbar.collapsed-ear.dock-top {
+  top: 0;
+  height: 26px;
+  width: max-content;
+  border-top: none;
+  border-radius: 0 0 10px 10px;
 }
-.toolbar.collapsed.dock-bottom {
-  transform: translate3d(-50%, calc(100% + 16px), 0) scale(0.94);
+.toolbar.collapsed-ear.dock-bottom {
+  bottom: 0;
+  height: 26px;
+  width: max-content;
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
 }
-.toolbar.collapsed.dock-left {
-  transform: translate3d(calc(-100% - 16px), -50%, 0) scale(0.94);
+.toolbar.collapsed-ear.dock-left {
+  left: 0;
+  width: 26px;
+  height: max-content;
+  border-left: none;
+  border-radius: 0 10px 10px 0;
 }
-.toolbar.collapsed.dock-right {
-  transform: translate3d(calc(100% + 16px), -50%, 0) scale(0.94);
+.toolbar.collapsed-ear.dock-right {
+  right: 0;
+  width: 26px;
+  height: max-content;
+  border-right: none;
+  border-radius: 10px 0 0 10px;
+}
+.toolbar-ear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+.toolbar.horizontal .toolbar-ear-btn {
+  height: 26px;
+  padding: 0 10px;
+}
+.toolbar.vertical .toolbar-ear-btn {
+  width: 26px;
+  padding: 10px 0;
+  flex-direction: column;
+}
+.toolbar-ear-btn:hover {
+  color: var(--text);
 }
 /* 拖拽把手 */
 .tb-drag-handle {
@@ -1344,85 +1382,6 @@ html.os-web .title-actions {
   transform: translateY(-50%);
   width: 3px;
   height: min(220px, 42%);
-}
-/* 收起后的贴边迷你耳标（厚约 26px，仅状态圆点 + 向内侧箭头） */
-.toolbar-ear {
-  position: absolute;
-  z-index: 20;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  background: var(--toolbar-bg);
-  border: 1px solid var(--border-strong);
-  color: var(--text-2);
-  box-shadow: var(--shadow-soft);
-  opacity: 0;
-  pointer-events: none;
-  cursor: pointer;
-  transition:
-    transform 0.28s cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 0.2s ease,
-    color 0.14s ease,
-    background-color 0.14s ease;
-}
-.toolbar-ear:hover {
-  background: var(--toolbar-bg-hover);
-  color: var(--text);
-}
-.toolbar-ear.visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-.toolbar-ear.dock-top {
-  top: 0;
-  left: 50%;
-  height: 26px;
-  padding: 0 10px;
-  border-top: none;
-  border-radius: 0 0 10px 10px;
-  transform: translate3d(-50%, -100%, 0);
-}
-.toolbar-ear.dock-top.visible {
-  transform: translate3d(-50%, 0, 0);
-}
-.toolbar-ear.dock-bottom {
-  bottom: 0;
-  left: 50%;
-  height: 26px;
-  padding: 0 10px;
-  border-bottom: none;
-  border-radius: 10px 10px 0 0;
-  transform: translate3d(-50%, 100%, 0);
-}
-.toolbar-ear.dock-bottom.visible {
-  transform: translate3d(-50%, 0, 0);
-}
-.toolbar-ear.dock-left {
-  left: 0;
-  top: 50%;
-  width: 26px;
-  padding: 10px 0;
-  flex-direction: column;
-  border-left: none;
-  border-radius: 0 10px 10px 0;
-  transform: translate3d(-100%, -50%, 0);
-}
-.toolbar-ear.dock-left.visible {
-  transform: translate3d(0, -50%, 0);
-}
-.toolbar-ear.dock-right {
-  right: 0;
-  top: 50%;
-  width: 26px;
-  padding: 10px 0;
-  flex-direction: column;
-  border-right: none;
-  border-radius: 10px 0 0 10px;
-  transform: translate3d(100%, -50%, 0);
-}
-.toolbar-ear.dock-right.visible {
-  transform: translate3d(0, -50%, 0);
 }
 /* 像地址栏：连的是哪台、现在怎么样 */
 .addr {
@@ -1495,6 +1454,35 @@ html.os-web .title-actions {
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.toolbar.horizontal.compact .addr {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+  padding: 0 4px 0 8px;
+}
+.toolbar.horizontal.compact .addr-title {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.toolbar.horizontal.compact .addr-title .host {
+  max-width: 84px;
+}
+.toolbar.horizontal.compact .addr-stats-anchor {
+  max-width: 120px;
+}
+.toolbar.horizontal.compact .tb-right {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 1px;
+}
+.toolbar.horizontal.compact .tb-btn.icon {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+.toolbar.horizontal.compact .tb-sep {
+  margin: 0 2px;
 }
 @media (max-width: 680px) {
   .toolbar.horizontal .addr-code,
@@ -1808,26 +1796,12 @@ html.os-web .title-actions {
   }
 }
 
-/* 全屏（沉浸模式）：标签栏隐藏，工具栏沿停靠边缘自动隐藏，macOS 顶部全屏保留菜单栏安全区 */
-.session-view.immersive .toolbar.dock-top {
-  top: 10px;
-  transform: translate3d(-50%, calc(-100% - 20px), 0);
-}
+/* 全屏（沉浸模式）：标签栏隐藏，工具栏沿停靠边缘自动隐藏，macOS 顶部全屏保留菜单栏安全区；位移由 Motion animate 控制 */
 html.os-mac .session-view.immersive .toolbar.dock-top {
   top: max(38px, calc(var(--fullscreen-top, 0px) + 6px));
-  transform: translate3d(-50%, calc(-100% - 56px), 0);
 }
 .session-view.immersive .toolbar.dock-bottom {
   bottom: 12px;
-  transform: translate3d(-50%, calc(100% + 24px), 0);
-}
-.session-view.immersive .toolbar.dock-left {
-  left: 10px;
-  transform: translate3d(calc(-100% - 24px), -50%, 0);
-}
-.session-view.immersive .toolbar.dock-right {
-  right: 10px;
-  transform: translate3d(calc(100% + 24px), -50%, 0);
 }
 .hot-edge {
   position: absolute;
@@ -1915,18 +1889,6 @@ html.os-mac .fullscreen-grabber:not(.bottom):not(.left):not(.right) {
   border-radius: 8px 0 0 8px;
   border-right: none;
   border-top: 1px solid var(--border-strong);
-}
-.session-view.immersive .toolbar.horizontal.revealed,
-.session-view.immersive:has(.popover) .toolbar.horizontal {
-  transform: translate3d(-50%, 0, 0);
-}
-html.os-mac .session-view.immersive .toolbar.dock-top.revealed,
-html.os-mac .session-view.immersive:has(.popover) .toolbar.dock-top {
-  transform: translate3d(-50%, 0, 0);
-}
-.session-view.immersive .toolbar.vertical.revealed,
-.session-view.immersive:has(.popover) .toolbar.vertical {
-  transform: translate3d(0, -50%, 0);
 }
 
 /* ───────── 弹出窗口 ───────── */
@@ -2254,24 +2216,13 @@ input[type="range"]::-webkit-slider-thumb {
   text-align: left;
   transition: background 0.12s, color 0.12s;
 }
-.sb-item:hover {
+.sb-item:not(.active):hover {
   background: var(--surface-3);
   color: var(--text);
 }
 .sb-item.active {
-  background: var(--surface-3);
   color: var(--text);
   font-weight: 600;
-}
-.sb-item.active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--emerald);
 }
 .sb-footer {
   border-top: 1px solid var(--divider);
@@ -2395,21 +2346,29 @@ input[type="range"]::-webkit-slider-thumb {
   border-bottom: 1px solid var(--border);
 }
 .tab-line-btn {
+  position: relative;
   padding: 10px 4px;
   font-size: 14px;
   font-weight: 500;
   color: var(--text-2);
-  border-bottom: 2px solid transparent;
   margin-bottom: -1px;
-  transition: color 0.12s, border-color 0.12s;
+  transition: color 0.12s;
 }
 .tab-line-btn:hover {
   color: var(--text);
 }
 .tab-line-btn.active {
   color: var(--text);
-  border-bottom-color: var(--text);
   font-weight: 600;
+}
+.tab-line-indicator {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--text);
 }
 .settings-sticky-head {
   position: sticky;
@@ -2461,10 +2420,8 @@ input[type="range"]::-webkit-slider-thumb {
 .select-chevron {
   flex-shrink: 0;
   color: var(--text-3);
-  transition: transform 0.15s ease;
 }
 .select-trigger.open .select-chevron {
-  transform: rotate(180deg);
   color: var(--text-2);
 }
 .select-popover {

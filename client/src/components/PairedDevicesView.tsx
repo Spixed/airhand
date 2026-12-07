@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { api, type PairedDevice, type SessionPermissions } from "../lib/api";
 import { type MsgKey, useLang, useT } from "../lib/i18n";
 import { errorText } from "../lib/messages";
+import { BACKDROP_MOTION, MODAL_MOTION, useReducedMotionSpring } from "../lib/motion-physics";
 import { OS } from "../lib/platform";
 import { store, useStore } from "../lib/store";
 import { Badge } from "./ui/Badge";
@@ -28,6 +29,7 @@ export function PairedDevicesView() {
   const [err, setErr] = useState<string | null>(null);
   const [confirmForgetAll, setConfirmForgetAll] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState<PairedDevice | null>(null);
+  const { reduced, snappy, morph } = useReducedMotionSpring();
 
   useEffect(() => {
     if (hostState?.pairedDevices) setList(hostState.pairedDevices);
@@ -202,20 +204,20 @@ export function PairedDevicesView() {
         {confirmRevoke && (
           <motion.div
             key="revoke-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.14, ease: "easeOut" }}
+            initial={BACKDROP_MOTION.initial}
+            animate={BACKDROP_MOTION.animate}
+            exit={BACKDROP_MOTION.exit}
+            transition={snappy}
             className="modal-backdrop"
             data-tauri-drag-region="false"
             onMouseDown={() => setConfirmRevoke(null)}
           >
             <motion.div
               key="revoke-modal"
-              initial={{ opacity: 0, scale: 0.97 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.97 }}
-              transition={{ duration: 0.14, ease: "easeOut" }}
+              initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+              animate={MODAL_MOTION.animate}
+              exit={reduced ? { opacity: 0 } : MODAL_MOTION.exit}
+              transition={morph}
               className="modal"
               role="dialog"
               aria-modal="true"
@@ -246,20 +248,20 @@ export function PairedDevicesView() {
         {confirmForgetAll && (
           <motion.div
             key="forget-all-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.14, ease: "easeOut" }}
+            initial={BACKDROP_MOTION.initial}
+            animate={BACKDROP_MOTION.animate}
+            exit={BACKDROP_MOTION.exit}
+            transition={snappy}
             className="modal-backdrop"
             data-tauri-drag-region="false"
             onMouseDown={() => setConfirmForgetAll(false)}
           >
             <motion.div
               key="forget-all-modal"
-              initial={{ opacity: 0, scale: 0.97 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.97 }}
-              transition={{ duration: 0.14, ease: "easeOut" }}
+              initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+              animate={MODAL_MOTION.animate}
+              exit={reduced ? { opacity: 0 } : MODAL_MOTION.exit}
+              transition={morph}
               className="modal"
               role="dialog"
               aria-modal="true"

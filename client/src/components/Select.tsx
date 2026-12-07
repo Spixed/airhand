@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState, type KeyboardEvent } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { useReducedMotionSpring } from "../lib/motion-physics";
 import { cn } from "./ui/cn";
 import { Popover } from "./Popover";
 
@@ -9,7 +11,7 @@ export interface SelectOption<T extends string> {
 }
 
 /**
- * 自定义下拉选择框：L3 纯实色浮层、1px 细边框，支持选中高亮、对勾、键盘导航、外部点击与 Esc 关闭。
+ * 自定义下拉选择框：L3 纯实色浮层、1px 细边框，支持 SPRING_MORPH 弹出、弹簧箭头旋转、键盘导航与外部点击关闭。
  */
 export function Select<T extends string>({
   value,
@@ -31,6 +33,7 @@ export function Select<T extends string>({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const { snappy } = useReducedMotionSpring();
   const close = useCallback(() => setOpen(false), []);
   const current = options.find((o) => o.value === value) ?? options[0];
 
@@ -84,41 +87,51 @@ export function Select<T extends string>({
         onClick={() => setOpen((v) => !v)}
       >
         <span className="ellipsis">{current?.label ?? value}</span>
-        <ChevronDown size={14} strokeWidth={1.5} className="select-chevron" aria-hidden />
-      </button>
-      {open && (
-        <Popover
-          placement={align === "left" ? "bottom-left" : "bottom-right"}
-          className="dropdown select-popover"
-          onClose={close}
+        <motion.span
+          animate={{ rotate: open ? 180 : 0 }}
+          transition={snappy}
+          className="select-chevron inline-flex items-center justify-center"
+          aria-hidden
         >
-          <div role="listbox" aria-label={ariaLabel}>
-            {options.map((opt, idx) => {
-              const selected = opt.value === value;
-              return (
-                <button
-                  key={opt.value}
-                  ref={(el) => {
-                    optionRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  className={cn("dd-item select-option", selected && "active")}
-                  onKeyDown={(e) => handleOptionKeyDown(e, idx)}
-                  onClick={() => {
-                    close();
-                    if (opt.value !== value) onChange(opt.value);
-                  }}
-                >
-                  <span className="ellipsis">{opt.label}</span>
-                  {selected && <Check size={14} strokeWidth={1.5} className="select-check" aria-hidden />}
-                </button>
-              );
-            })}
-          </div>
-        </Popover>
-      )}
+          <ChevronDown size={14} strokeWidth={1.5} />
+        </motion.span>
+      </button>
+      <AnimatePresence>
+        {open && (
+          <Popover
+            key="select-popover"
+            placement={align === "left" ? "bottom-left" : "bottom-right"}
+            className="dropdown select-popover"
+            onClose={close}
+          >
+            <div role="listbox" aria-label={ariaLabel}>
+              {options.map((opt, idx) => {
+                const selected = opt.value === value;
+                return (
+                  <button
+                    key={opt.value}
+                    ref={(el) => {
+                      optionRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className={cn("dd-item select-option", selected && "active")}
+                    onKeyDown={(e) => handleOptionKeyDown(e, idx)}
+                    onClick={() => {
+                      close();
+                      if (opt.value !== value) onChange(opt.value);
+                    }}
+                  >
+                    <span className="ellipsis">{opt.label}</span>
+                    {selected && <Check size={14} strokeWidth={1.5} className="select-check" aria-hidden />}
+                  </button>
+                );
+              })}
+            </div>
+          </Popover>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

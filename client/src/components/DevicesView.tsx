@@ -16,6 +16,7 @@ import { openSession, removeRecentDevice, starDevice, updateDeviceMeta } from ".
 import type { SavedDevice } from "../lib/api";
 import { deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
 import { useLang, useT } from "../lib/i18n";
+import { BACKDROP_MOTION, MODAL_MOTION, useReducedMotionSpring } from "../lib/motion-physics";
 import { store, useStore } from "../lib/store";
 import { Select } from "./Select";
 import { Badge } from "./ui/Badge";
@@ -180,7 +181,8 @@ export function DevicesView() {
             <Card
               key={d.code}
               padding="sm"
-              className="min-w-0 w-full flex flex-col justify-between gap-3 transition-colors duration-150 hover:border-[var(--border-strong)]"
+              interactive
+              className="min-w-0 w-full flex flex-col justify-between gap-3"
             >
               <div className="flex items-start justify-between gap-2 min-w-0">
                 <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -361,6 +363,7 @@ function EditDeviceModal({ device, onClose }: { device: SavedDevice; onClose: ()
   const [alias, setAlias] = useState(device.alias ?? "");
   const [group, setGroup] = useState(device.group ?? "");
   const [busy, setBusy] = useState(false);
+  const { reduced, snappy, morph } = useReducedMotionSpring();
 
   const save = async () => {
     setBusy(true);
@@ -374,17 +377,17 @@ function EditDeviceModal({ device, onClose }: { device: SavedDevice; onClose: ()
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.14, ease: "easeOut" }}
+      initial={BACKDROP_MOTION.initial}
+      animate={BACKDROP_MOTION.animate}
+      transition={snappy}
       className="modal-backdrop"
       data-tauri-drag-region="false"
       onMouseDown={() => !busy && onClose()}
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.97 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.14, ease: "easeOut" }}
+        initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+        animate={MODAL_MOTION.animate}
+        transition={morph}
         className="modal"
         role="dialog"
         aria-modal="true"

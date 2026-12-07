@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { motion } from "motion/react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectView } from "./components/ConnectView";
 import { DevicesView } from "./components/DevicesView";
@@ -22,6 +23,7 @@ import {
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
+import { useReducedMotionSpring, VIEW_SWITCH_MOTION } from "./lib/motion-physics";
 import { markPlatform } from "./lib/platform";
 import { store, useStore } from "./lib/store";
 import "./lib/theme";
@@ -65,6 +67,7 @@ function Console() {
   const nav = useStore((s) => s.nav);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
+  const { reduced, morph } = useReducedMotionSpring();
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
@@ -162,15 +165,22 @@ function Console() {
           <div className="console-shell">
             <Sidebar />
             <div className="console-content">
-              {nav === "devices" ? (
-                <DevicesView />
-              ) : nav === "paired" && api.kind === "desktop" ? (
-                <PairedDevicesView />
-              ) : nav === "settings" ? (
-                <SettingsView />
-              ) : (
-                <ConnectView />
-              )}
+              <motion.div
+                key={nav}
+                initial={reduced ? { opacity: 0 } : VIEW_SWITCH_MOTION.initial}
+                animate={VIEW_SWITCH_MOTION.animate}
+                transition={morph}
+              >
+                {nav === "devices" ? (
+                  <DevicesView />
+                ) : nav === "paired" && api.kind === "desktop" ? (
+                  <PairedDevicesView />
+                ) : nav === "settings" ? (
+                  <SettingsView />
+                ) : (
+                  <ConnectView />
+                )}
+              </motion.div>
             </div>
           </div>
         )}

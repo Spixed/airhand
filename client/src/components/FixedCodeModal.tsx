@@ -4,6 +4,7 @@ import { motion } from "motion/react";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { errorText } from "../lib/messages";
+import { BACKDROP_MOTION, MODAL_MOTION, useReducedMotionSpring } from "../lib/motion-physics";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Switch } from "./ui/Switch";
@@ -16,6 +17,7 @@ export function FixedCodeModal({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const permId = useId();
+  const { reduced, snappy, morph } = useReducedMotionSpring();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -40,17 +42,18 @@ export function FixedCodeModal({ onClose }: { onClose: () => void }) {
   if (confirmPermanent) {
     return (
       <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.14, ease: "easeOut" }}
+        initial={BACKDROP_MOTION.initial}
+        animate={BACKDROP_MOTION.animate}
+        transition={snappy}
         className="modal-backdrop"
         data-tauri-drag-region="false"
         onMouseDown={() => !busy && onClose()}
       >
         <motion.div
-          initial={{ opacity: 0, scale: 0.97 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.14, ease: "easeOut" }}
+          key="fixed-code-confirm"
+          initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+          animate={MODAL_MOTION.animate}
+          transition={morph}
           className="modal"
           role="dialog"
           aria-modal="true"
@@ -82,17 +85,18 @@ export function FixedCodeModal({ onClose }: { onClose: () => void }) {
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.14, ease: "easeOut" }}
+      initial={BACKDROP_MOTION.initial}
+      animate={BACKDROP_MOTION.animate}
+      transition={snappy}
       className="modal-backdrop"
       data-tauri-drag-region="false"
       onMouseDown={() => !busy && onClose()}
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.97 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.14, ease: "easeOut" }}
+        key="fixed-code-edit"
+        initial={reduced ? { opacity: 0 } : MODAL_MOTION.initial}
+        animate={MODAL_MOTION.animate}
+        transition={morph}
         className="modal"
         role="dialog"
         aria-modal="true"

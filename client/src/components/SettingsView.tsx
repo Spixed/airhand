@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { updateDefaultMouseMode, updateDefaultQuality, updateGeneralSettings, updateToolbarDock } from "../lib/actions";
 import {
   api,
@@ -32,6 +33,7 @@ import {
 import { CODEC_PRIORITY } from "../lib/codec";
 import { setLang, useLang, useT, type Lang } from "../lib/i18n";
 import { errorText } from "../lib/messages";
+import { useReducedMotionSpring } from "../lib/motion-physics";
 import { OS } from "../lib/platform";
 import {
   CODEC_LABEL,
@@ -65,6 +67,7 @@ const SECTIONS: SettingsTab[] = ["general", "security", "network", "about"];
 export function SettingsView() {
   const t = useT();
   const activeTab = useStore((s) => s.settingsTab);
+  const { snappy } = useReducedMotionSpring();
   const rootRef = useRef<HTMLDivElement>(null);
   const stickyRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<Record<SettingsTab, HTMLElement | null>>({
@@ -118,20 +121,33 @@ export function SettingsView() {
         <div className="page-head">
           <h1>{t("nav.settings")}</h1>
         </div>
-        <div className="tabs-underline" role="tablist">
-          {SECTIONS.map((k) => (
-            <button
-              key={k}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === k}
-              className={`tab-line-btn ${activeTab === k ? "active" : ""}`}
-              onClick={() => scrollToSection(k)}
-            >
-              {t(`settings.tab.${k}`)}
-            </button>
-          ))}
-        </div>
+        <LayoutGroup id="settings-tabs">
+          <div className="tabs-underline" role="tablist">
+            {SECTIONS.map((k) => {
+              const active = activeTab === k;
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`tab-line-btn ${active ? "active" : ""}`}
+                  onClick={() => scrollToSection(k)}
+                >
+                  <span>{t(`settings.tab.${k}`)}</span>
+                  {active && (
+                    <motion.span
+                      layoutId="settings-tab-underline"
+                      transition={snappy}
+                      aria-hidden
+                      className="tab-line-indicator"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </LayoutGroup>
       </div>
 
       <section
@@ -222,6 +238,7 @@ function GeneralSection() {
   const toolbarDock = useStore((s) => s.toolbarDock);
   const [err, setErr] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const { reduced, snappy, morph } = useReducedMotionSpring();
 
   const patch = async (p: GeneralSettingsPatch) => {
     setErr(null);
@@ -412,24 +429,35 @@ function GeneralSection() {
                   <div className="mt-0.5 text-[12px] leading-snug text-[var(--text-2)]">{t("settings.comboNoteDesc")}</div>
                 </div>
               </div>
-              <ChevronDown
-                size={15}
-                strokeWidth={1.5}
-                className={cn("shrink-0 text-[var(--text-3)] transition-transform duration-150", shortcutsOpen && "rotate-180")}
+              <motion.span
+                animate={{ rotate: shortcutsOpen ? 180 : 0 }}
+                transition={snappy}
+                className="inline-flex shrink-0 text-[var(--text-3)]"
                 aria-hidden
-              />
+              >
+                <ChevronDown size={15} strokeWidth={1.5} />
+              </motion.span>
             </button>
-            {shortcutsOpen && (
-              <div className="p-3.5">
-                <div className="am-keys m-0">
-                  <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
-                  <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
-                  <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
-                  <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
-                  <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
-                </div>
-              </div>
-            )}
+            <AnimatePresence initial={false}>
+              {shortcutsOpen && (
+                <motion.div
+                  key="shortcuts-panel"
+                  initial={reduced ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.98 }}
+                  transition={morph}
+                  className="p-3.5"
+                >
+                  <div className="am-keys m-0">
+                    <Keys keys={["Ctrl", "T"]}>{t("shortcut.newTab")}</Keys>
+                    <Keys keys={["Ctrl", "W"]}>{t("shortcut.closeTab")}</Keys>
+                    <Keys keys={["Ctrl", "Tab"]}>{t("shortcut.nextTab")}</Keys>
+                    <Keys keys={["Ctrl", "1~9"]}>{t("shortcut.nthTab")}</Keys>
+                    <Keys keys={["Ctrl", "Shift", "T"]}>{t("shortcut.reopen")}</Keys>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         </Card>
       </div>

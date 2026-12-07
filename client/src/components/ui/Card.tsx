@@ -1,4 +1,6 @@
 import type { HTMLAttributes, ReactNode, Ref } from "react";
+import { motion } from "motion/react";
+import { useReducedMotionSpring } from "../../lib/motion-physics";
 import { cn } from "./cn";
 
 export interface CardProps extends Omit<HTMLAttributes<HTMLElement>, "title"> {
@@ -6,6 +8,7 @@ export interface CardProps extends Omit<HTMLAttributes<HTMLElement>, "title"> {
   description?: ReactNode;
   actions?: ReactNode;
   padding?: "none" | "sm" | "md" | "lg";
+  interactive?: boolean;
   ref?: Ref<HTMLElement>;
 }
 
@@ -21,22 +24,17 @@ export function Card({
   description,
   actions,
   padding = "md",
+  interactive = false,
   className,
   children,
   ref,
   ...rest
 }: CardProps) {
+  const { reduced, snappy } = useReducedMotionSpring();
   const hasHeader = title !== undefined || description !== undefined || actions !== undefined;
-  return (
-    <section
-      ref={ref}
-      className={cn(
-        "bg-[var(--surface-2)] border border-[var(--border)] rounded-[10px] text-[var(--text)]",
-        !hasHeader && PADDING_CLASSES[padding],
-        className,
-      )}
-      {...rest}
-    >
+
+  const content = (
+    <>
       {hasHeader && (
         <div
           className={cn(
@@ -52,6 +50,33 @@ export function Card({
         </div>
       )}
       {hasHeader ? <div className={PADDING_CLASSES[padding]}>{children}</div> : children}
+    </>
+  );
+
+  const baseClass = cn(
+    "bg-[var(--surface-2)] border border-[var(--border)] rounded-[10px] text-[var(--text)] transition-colors duration-150",
+    interactive && "hover:border-[var(--border-strong)]",
+    !hasHeader && PADDING_CLASSES[padding],
+    className,
+  );
+
+  if (interactive) {
+    return (
+      <motion.section
+        ref={ref}
+        whileHover={reduced ? undefined : { y: -1.5 }}
+        transition={snappy}
+        className={baseClass}
+        {...(rest as Record<string, unknown>)}
+      >
+        {content}
+      </motion.section>
+    );
+  }
+
+  return (
+    <section ref={ref} className={baseClass} {...rest}>
+      {content}
     </section>
   );
 }

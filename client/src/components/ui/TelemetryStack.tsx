@@ -1,14 +1,19 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
+import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type { ToolbarDock } from "../../lib/api";
+import { SPRING_MORPH, SPRING_SETTLE, useReducedMotionSpring } from "../../lib/motion-physics";
 import { orderTelemetryMetrics, type TelemetrySeverity } from "../../lib/telemetry";
 import { cn } from "./cn";
 
@@ -19,30 +24,49 @@ export interface TelemetryMetric {
   id: string;
   label: string;
   value: string;
+  compactValue?: string;
   severity?: TelemetrySeverity;
   title?: string;
   icon?: ReactNode;
 }
 
+export interface TelemetryDetailRow {
+  id: string;
+  label: string;
+  value: string;
+  severity?: TelemetrySeverity;
+  icon?: ReactNode;
+  wrap?: boolean;
+}
+
 export interface TelemetryStackProps {
   metrics: readonly TelemetryMetric[];
+  details?: readonly TelemetryDetailRow[];
+  detailTitle?: string;
   dock?: ToolbarDock;
   rotationIntervalMs?: number;
-  onClick?: () => void;
-  ariaExpanded?: boolean;
+  pinned?: boolean;
+  onPinnedChange?: (pinned: boolean) => void;
+  suppressed?: boolean;
   ariaLabel?: string;
   title?: string;
+  closeLabel?: string;
   className?: string;
 }
 
-const SPRING_CONFIG = { stiffness: 185, damping: 22, mass: 0.95 };
 const PUSH_OUT_PX = 16;
+const VERTICAL_PUSH_OUT_PX = 12;
 const PUSH_OUT_MS = 170;
 const CYCLE_TOTAL_MS = 480;
 const STACK_PEEK_PX = 5;
+const VERTICAL_STACK_PEEK_PX = 4;
 const MAX_STACK_PEEK_ITEMS = 3;
+const MAX_VERTICAL_PEEK_ITEMS = 2;
 const EXPANDED_GAP_PX = 6;
-const NARROW_VIEWPORT_PX = 760;
+const NARROW_VIEWPORT_PX = 780;
+const MAX_NARROW_PILL_WIDTH = 98;
+const EDGE_MARGIN_PX = 8;
+const CARD_GAP_PX = 10;
 
 const SEVERITY_CLASS: Record<TelemetrySeverity, string> = {
   normal: "border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]",
@@ -58,15 +82,13 @@ const VALUE_SEVERITY_CLASS: Record<TelemetrySeverity, string> = {
 
 type CyclePhase = { id: string; step: "pushOut" | "returnBack" } | null;
 
-function prefersReducedMotion(): boolean {
-  try {
-    return Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-  } catch {
-    return false;
-  }
+function clamp(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.max(min, Math.min(max, value));
 }
 
 export function compactMetricValue(metric: TelemetryMetric): string {
+  if (metric.compactValue) return metric.compactValue;
   const v = metric.value.trim();
   if (metric.id === "res") {
     const parts = v.split("×");
@@ -76,7 +98,10 @@ export function compactMetricValue(metric: TelemetryMetric): string {
     return v.replace(/\s*Mbps$/i, "M").replace(/\s*kbps$/i, "k");
   }
   if (metric.id === "fps") {
-    return `${v}f`;
+    return v;
+  }
+  if (metric.id === "stall") {
+    return v.replace(/\.0%$/, "%");
   }
   if (metric.id === "rtt" || metric.id === "sync") {
     return v.replace(/\s+ms$/i, "ms");
@@ -89,7 +114,7 @@ function collapsedScaleForRank(rank: number): number {
   return Math.max(0.88, 0.94 - (rank - 1) * 0.03);
 }
 
-function DeckPill({
+function HorizontalDeckPill({
   metric,
   rank,
   total,
@@ -144,8 +169,8 @@ function DeckPill({
     : cycleStep === "pushOut"
       ? { duration: PUSH_OUT_MS / 1000, ease: [0.22, 1, 0.36, 1] as const }
       : cycleStep === "returnBack"
-        ? { duration: (CYCLE_TOTAL_MS - PUSH_OUT_MS) / 1000, ease: [0.32, 0.72, 0, 1] as const }
-        : { type: "spring" as const, ...SPRING_CONFIG };
+        ? SPRING_SETTLE
+        : SPRING_MORPH;
 
   return (
     <motion.span
@@ -171,12 +196,94 @@ function DeckPill({
       <motion.span
         initial={false}
         animate={{ opacity: targetContentOpacity }}
-        transition={{ duration: reduced ? 0 : 0.14, ease: "easeOut" }}
-        className="inline-flex items-center gap-1.5"
+        transition={reduced ? { duration: 0 } : SPRING_MORPH}
+        className="inline-flex min-w-0 items-center gap-1.5"
       >
-        {metric.icon}
-        <span className="text-[var(--text-3)]">{metric.label}</span>
-        <span>{metric.value}</span>
+        <span className="shrink-0">{metric.icon}</span>
+        <span className="shrink-0 text-[var(--text-3)]">{metric.label}</span>
+        <span className="truncate">{metric.value}</span>
+      </motion.span>
+    </motion.span>
+  );
+}
+
+function VerticalDeckCard({
+  metric,
+  rank,
+  total,
+  pinned,
+  reduced,
+  cycleStep,
+}: {
+  metric: TelemetryMetric;
+  rank: number;
+  total: number;
+  pinned: boolean;
+  reduced: boolean;
+  cycleStep: "pushOut" | "returnBack" | null;
+}) {
+  const collapsedScale = collapsedScaleForRank(rank);
+  const peekY = Math.min(MAX_VERTICAL_PEEK_ITEMS, rank) * VERTICAL_STACK_PEEK_PX;
+
+  let targetY = peekY;
+  let targetScale = collapsedScale;
+  let targetOpacity = rank <= MAX_VERTICAL_PEEK_ITEMS ? 1 : 0;
+  let targetContentOpacity = rank === 0 ? 1 : 0;
+  let zIndex = total - rank + (rank === 0 ? 1 : 0);
+
+  if (cycleStep === "pushOut") {
+    targetY = -VERTICAL_PUSH_OUT_PX;
+    targetScale = 0.96;
+    targetOpacity = 1;
+    targetContentOpacity = 0;
+    zIndex = total + 2;
+  } else if (cycleStep === "returnBack") {
+    targetY = peekY;
+    targetScale = Math.min(collapsedScale, 0.88);
+    targetOpacity = rank <= MAX_VERTICAL_PEEK_ITEMS ? 1 : 0;
+    targetContentOpacity = 0;
+    zIndex = 0;
+  }
+
+  const severityClass = SEVERITY_CLASS[metric.severity ?? "normal"];
+  const cardTransition = reduced
+    ? { duration: 0 }
+    : cycleStep === "pushOut"
+      ? { duration: PUSH_OUT_MS / 1000, ease: [0.22, 1, 0.36, 1] as const }
+      : cycleStep === "returnBack"
+        ? SPRING_SETTLE
+        : SPRING_MORPH;
+
+  return (
+    <motion.span
+      initial={false}
+      animate={{
+        x: 0,
+        y: targetY,
+        scale: targetScale,
+        opacity: targetOpacity,
+      }}
+      transition={cardTransition}
+      style={{
+        zIndex,
+        transformOrigin: "center top",
+      }}
+      className={cn(
+        "pointer-events-none absolute top-0 left-0 flex h-[34px] w-[44px] flex-col items-center justify-center gap-0.5 overflow-hidden rounded-[10px] border px-1 select-none",
+        severityClass,
+        rank === 0 && pinned && "ring-1 ring-[var(--emerald)]",
+      )}
+    >
+      <motion.span
+        initial={false}
+        animate={{ opacity: targetContentOpacity }}
+        transition={reduced ? { duration: 0 } : SPRING_MORPH}
+        className="flex w-full flex-col items-center justify-center gap-0.5 leading-none"
+      >
+        <span className="flex h-[11px] items-center justify-center opacity-85">{metric.icon}</span>
+        <span className="max-w-full truncate text-[10.5px] font-semibold leading-none tabular-nums">
+          {compactMetricValue(metric)}
+        </span>
       </motion.span>
     </motion.span>
   );
@@ -184,23 +291,40 @@ function DeckPill({
 
 export function TelemetryStack({
   metrics,
+  details,
+  detailTitle,
   dock = "top",
   rotationIntervalMs = 4000,
-  onClick,
-  ariaExpanded,
+  pinned: controlledPinned,
+  onPinnedChange,
+  suppressed = false,
   ariaLabel,
   title,
+  closeLabel = "Close",
   className,
 }: TelemetryStackProps) {
   const [hovered, setHovered] = useState(false);
+  const [uncontrolledPinned, setUncontrolledPinned] = useState(false);
   const [tick, setTick] = useState(0);
   const [cyclePhase, setCyclePhase] = useState<CyclePhase>(null);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1280,
   );
-  const measureRefs = useRef(new Map<string, HTMLSpanElement>());
+  const [cardPos, setCardPos] = useState<{ x: number; y: number } | null>(null);
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const measureRefs = useRef(new Map<string, HTMLSpanElement>());
   const [widths, setWidths] = useState<Record<string, number>>({});
+
+  const pinned = controlledPinned !== undefined ? controlledPinned : uncontrolledPinned;
+  const setPinned = useCallback(
+    (next: boolean) => {
+      if (controlledPinned === undefined) setUncontrolledPinned(next);
+      onPinnedChange?.(next);
+    },
+    [controlledPinned, onPinnedChange],
+  );
 
   const isVertical = dock === "left" || dock === "right";
 
@@ -210,17 +334,24 @@ export function TelemetryStack({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  useEffect(() => {
+    if (suppressed) {
+      setHovered(false);
+      if (pinned) setPinned(false);
+    }
+  }, [pinned, setPinned, suppressed]);
+
   const anomalyCount = useMemo(
     () => metrics.filter((m) => m.severity === "warning" || m.severity === "danger").length,
     [metrics],
   );
 
-  // Rotate every 4s unless paused by hover/focus, open popover, or single anomaly lock
+  // Rotate every 4s unless paused by hover/focus, pinned card, or single anomaly lock
   useEffect(() => {
-    if (hovered || ariaExpanded || metrics.length <= 1 || anomalyCount === 1) return;
+    if (hovered || pinned || metrics.length <= 1 || anomalyCount === 1) return;
     const id = window.setInterval(() => setTick((t) => t + 1), rotationIntervalMs);
     return () => window.clearInterval(id);
-  }, [anomalyCount, ariaExpanded, hovered, metrics.length, rotationIntervalMs]);
+  }, [anomalyCount, hovered, metrics.length, pinned, rotationIntervalMs]);
 
   const ordered = useMemo(() => orderTelemetryMetrics(metrics, tick), [metrics, tick]);
   const topId = ordered[0]?.id ?? null;
@@ -257,29 +388,23 @@ export function TelemetryStack({
     return { offsets, totalExpanded };
   }, [metrics, widths]);
 
-  const isCompact =
-    isVertical ||
-    viewportWidth < NARROW_VIEWPORT_PX ||
-    expandedLayout.totalExpanded > Math.max(220, viewportWidth - 460);
+  const isNarrowHorizontal =
+    !isVertical &&
+    (viewportWidth < NARROW_VIEWPORT_PX ||
+      expandedLayout.totalExpanded > Math.max(220, viewportWidth - 460));
+  const isCompact = isVertical || isNarrowHorizontal;
 
-  const expanded = hovered && !isCompact && !ariaExpanded;
-  const showFloatingCard = hovered && isCompact && !ariaExpanded;
-  const reduced = prefersReducedMotion();
+  // 仅横向宽窗非固定态悬停横向展开；纵栏与窄窗禁用展开动画，改为轻预览统一浮卡
+  const expanded = hovered && !isCompact && !pinned && !suppressed;
+  const showFloatingCard = !suppressed && (pinned || (hovered && isCompact));
+  const { reduced, snappy, morph } = useReducedMotionSpring();
 
-  // Trigger continuous push-out -> return-back cycle when top metric rotates in collapsed deck
+  // Trigger continuous push-out -> return-back cycle (both horizontal deck and vertical deck!)
   useEffect(() => {
     const prevTopId = prevTopIdRef.current;
     prevTopIdRef.current = topId;
 
-    if (
-      !prevTopId ||
-      !topId ||
-      prevTopId === topId ||
-      expanded ||
-      reduced ||
-      isVertical ||
-      metrics.length <= 1
-    ) {
+    if (!prevTopId || !topId || prevTopId === topId || expanded || pinned || reduced || metrics.length <= 1) {
       setCyclePhase(null);
       return;
     }
@@ -296,40 +421,98 @@ export function TelemetryStack({
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [expanded, isVertical, metrics.length, reduced, topId]);
+  }, [expanded, metrics.length, pinned, reduced, topId]);
 
   useEffect(() => {
-    if (expanded) setCyclePhase(null);
-  }, [expanded]);
+    if (expanded || pinned) setCyclePhase(null);
+  }, [expanded, pinned]);
 
-  // Clamp compact L3 hover card inside viewport edges
-  useLayoutEffect(() => {
+  // Dismiss pinned floating card on outside click or Escape
+  useEffect(() => {
+    if (!pinned) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target) || cardRef.current?.contains(target)) return;
+      setPinned(false);
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setPinned(false);
+    };
+    const timer = window.setTimeout(() => window.addEventListener("pointerdown", onPointerDown), 0);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pinned, setPinned]);
+
+  // Compute Portal fixed viewport position & clamp strictly within 8px margins
+  const updateCardPosition = useCallback(() => {
+    const triggerEl = triggerRef.current;
     const cardEl = cardRef.current;
-    if (!showFloatingCard || !cardEl) return;
-    cardEl.style.marginLeft = "";
-    cardEl.style.marginTop = "";
-    const rect = cardEl.getBoundingClientRect();
-    if (isVertical) {
-      if (rect.bottom > window.innerHeight - 8) {
-        cardEl.style.marginTop = `${Math.round(window.innerHeight - 8 - rect.bottom)}px`;
-      } else if (rect.top < 8) {
-        cardEl.style.marginTop = `${Math.round(8 - rect.top)}px`;
-      }
-    } else {
-      if (rect.left < 8) {
-        cardEl.style.marginLeft = `${Math.round(8 - rect.left)}px`;
-      } else if (rect.right > window.innerWidth - 8) {
-        cardEl.style.marginLeft = `${Math.round(window.innerWidth - 8 - rect.right)}px`;
-      }
-    }
-  }, [dock, isVertical, metricsSignature, showFloatingCard]);
+    if (!triggerEl || !cardEl) return;
 
-  const topWidth = ordered[0] ? (widths[ordered[0].id] ?? 72) : 72;
+    const tr = triggerEl.getBoundingClientRect();
+    const cw = cardEl.offsetWidth;
+    const ch = cardEl.offsetHeight;
+    if (cw <= 0 || ch <= 0) return;
+
+    let targetX: number;
+    let targetY: number;
+
+    if (dock === "left") {
+      targetX = tr.right + CARD_GAP_PX;
+      targetY = tr.top + tr.height / 2 - ch / 2;
+    } else if (dock === "right") {
+      targetX = tr.left - CARD_GAP_PX - cw;
+      targetY = tr.top + tr.height / 2 - ch / 2;
+    } else if (dock === "bottom") {
+      targetX = tr.right - cw;
+      targetY = tr.top - CARD_GAP_PX - ch;
+    } else {
+      targetX = tr.right - cw;
+      targetY = tr.bottom + CARD_GAP_PX;
+    }
+
+    const maxX = Math.max(EDGE_MARGIN_PX, window.innerWidth - EDGE_MARGIN_PX - cw);
+    const maxY = Math.max(EDGE_MARGIN_PX, window.innerHeight - EDGE_MARGIN_PX - ch);
+    const x = Math.round(clamp(targetX, EDGE_MARGIN_PX, maxX));
+    const y = Math.round(clamp(targetY, EDGE_MARGIN_PX, maxY));
+
+    setCardPos((prev) => (prev && prev.x === x && prev.y === y ? prev : { x, y }));
+  }, [dock]);
+
+  useLayoutEffect(() => {
+    if (!showFloatingCard) {
+      setCardPos(null);
+      return;
+    }
+    updateCardPosition();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateCardPosition) : null;
+    if (cardRef.current) ro?.observe(cardRef.current);
+    if (triggerRef.current) ro?.observe(triggerRef.current);
+    window.addEventListener("resize", updateCardPosition);
+    window.addEventListener("scroll", updateCardPosition, true);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", updateCardPosition);
+      window.removeEventListener("scroll", updateCardPosition, true);
+    };
+  }, [dock, metricsSignature, pinned, showFloatingCard, updateCardPosition]);
+
+  const rawTopWidth = ordered[0] ? (widths[ordered[0].id] ?? 72) : 72;
+  const topWidth = isNarrowHorizontal ? Math.min(rawTopWidth, MAX_NARROW_PILL_WIDTH) : rawTopWidth;
   const stackExtra = Math.min(MAX_STACK_PEEK_ITEMS, Math.max(0, ordered.length - 1)) * STACK_PEEK_PX;
   const collapsedWidth = topWidth + stackExtra;
   const targetContainerWidth = expanded
     ? Math.max(collapsedWidth, expandedLayout.totalExpanded)
     : collapsedWidth;
+
+  const verticalPeekExtra =
+    Math.min(MAX_VERTICAL_PEEK_ITEMS, Math.max(0, ordered.length - 1)) * VERTICAL_STACK_PEEK_PX;
+  const verticalContainerHeight = 34 + verticalPeekExtra;
 
   const rankById = useMemo(() => {
     const map = new Map<string, number>();
@@ -337,24 +520,31 @@ export function TelemetryStack({
     return map;
   }, [ordered]);
 
+  const handleFocus = (e: FocusEvent<HTMLButtonElement>) => {
+    if (e.currentTarget.matches(":focus-visible")) {
+      setHovered(true);
+    }
+  };
+
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === "Escape" && hovered) {
-      setHovered(false);
+    if (e.key === "Escape") {
+      if (pinned) setPinned(false);
+      if (hovered) setHovered(false);
     }
   };
 
   if (metrics.length === 0) return null;
 
-  const topMetric = ordered[0];
-
-  const floatingCardPlacementClass =
-    dock === "bottom"
-      ? "bottom-[calc(100%+10px)] right-0"
-      : dock === "left"
-        ? "left-[calc(100%+10px)] top-1/2 -translate-y-1/2"
-        : dock === "right"
-          ? "right-[calc(100%+10px)] top-1/2 -translate-y-1/2"
-          : "top-[calc(100%+10px)] right-0";
+  const cardRows: readonly TelemetryDetailRow[] =
+    details && details.length > 0
+      ? details
+      : metrics.map((m) => ({
+          id: m.id,
+          label: m.label,
+          value: m.value,
+          severity: m.severity,
+          icon: m.icon,
+        }));
 
   const cardMotionOffset =
     dock === "bottom"
@@ -365,6 +555,71 @@ export function TelemetryStack({
           ? { x: 4, y: 0 }
           : { y: -4, x: 0 };
 
+  const floatingCardPortal = (
+    <AnimatePresence>
+      {showFloatingCard && (
+        <div
+          ref={cardRef}
+          style={{
+            transform: cardPos ? `translate3d(${cardPos.x}px, ${cardPos.y}px, 0)` : undefined,
+            visibility: cardPos ? "visible" : "hidden",
+          }}
+          className={cn("fixed top-0 left-0 z-60", pinned ? "pointer-events-auto" : "pointer-events-none")}
+          data-tauri-drag-region="false"
+        >
+          <motion.div
+            role={pinned ? "dialog" : "tooltip"}
+            aria-label={detailTitle ?? ariaLabel}
+            initial={reduced ? false : { opacity: 0, scale: 0.94, ...cardMotionOffset }}
+            animate={{ opacity: 1, scale: 1, x: 0, y: 0 }}
+            exit={reduced ? undefined : { opacity: 0, scale: 0.94, ...cardMotionOffset }}
+            transition={snappy}
+            className="min-w-[248px] max-w-[min(340px,calc(100vw-16px))] max-h-[calc(100vh-16px)] overflow-y-auto rounded-[10px] border border-[var(--border-strong)] bg-[var(--surface-3)] px-3.5 py-2.5 text-[12px] text-[var(--text)] shadow-[var(--shadow)]"
+          >
+            {(detailTitle || pinned) && (
+              <div className="mb-2 flex items-center justify-between gap-3 border-b border-[var(--divider)] pb-1.5">
+                <span className="text-[12.5px] font-semibold text-[var(--text)]">{detailTitle ?? ariaLabel}</span>
+                {pinned && (
+                  <button
+                    type="button"
+                    onClick={() => setPinned(false)}
+                    aria-label={closeLabel}
+                    title={closeLabel}
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-[6px] text-[var(--text-3)] transition-colors hover:bg-[var(--hover-2)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    <X size={13} strokeWidth={1.75} aria-hidden />
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="flex flex-col gap-1.5">
+              {cardRows.map((row) => {
+                const sev = row.severity ?? "normal";
+                return (
+                  <div key={row.id} className="flex items-baseline justify-between gap-4 leading-[1.35]">
+                    <span className="inline-flex shrink-0 items-center gap-1.5 text-[var(--text-2)] whitespace-nowrap">
+                      {row.icon}
+                      <span>{row.label}</span>
+                    </span>
+                    <span
+                      className={cn(
+                        "font-medium tabular-nums text-right",
+                        row.wrap ? "break-words max-w-[190px]" : "whitespace-nowrap",
+                        VALUE_SEVERITY_CLASS[sev],
+                      )}
+                    >
+                      {row.value}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+
   return (
     <div
       className={cn("relative inline-flex items-center", isVertical && "w-full justify-center", className)}
@@ -372,18 +627,21 @@ export function TelemetryStack({
       onPointerLeave={() => setHovered(false)}
     >
       <button
+        ref={triggerRef}
         type="button"
-        onClick={onClick}
-        onFocus={() => setHovered(true)}
+        onClick={() => setPinned(!pinned)}
+        onFocus={handleFocus}
         onBlur={() => setHovered(false)}
         onKeyDown={handleKeyDown}
-        aria-expanded={ariaExpanded}
+        aria-expanded={pinned}
+        aria-pressed={pinned}
         aria-label={ariaLabel}
         title={title}
+        style={isVertical ? { height: verticalContainerHeight } : undefined}
         className={cn(
           "relative inline-flex items-center cursor-pointer rounded-full p-0 text-left",
           "focus-visible:outline-2 focus-visible:outline-[var(--border-strong)] focus-visible:outline-offset-2",
-          isVertical ? "h-7 w-9 justify-center" : "h-7 justify-end",
+          isVertical ? "w-[44px] justify-center rounded-[10px]" : "h-7 justify-end",
         )}
       >
         {/* Hidden measurements for exact pill widths */}
@@ -405,55 +663,43 @@ export function TelemetryStack({
         </span>
 
         {isVertical ? (
-          /* 竖直工具栏下的紧凑指示器：固定 36px 宽，绝不横向撑破竖直图标条 */
-          <span className="pointer-events-none relative inline-flex h-6 w-9 items-center justify-center">
-            {ordered
-              .slice(1, 3)
-              .reverse()
-              .map((m, idx, arr) => {
-                const rank = arr.length - idx;
-                const scale = collapsedScaleForRank(rank);
-                return (
-                  <span
-                    key={m.id}
-                    aria-hidden
-                    style={{
-                      transform: `translate3d(${-rank * 2}px, 0, 0) scale(${scale})`,
-                      zIndex: idx + 1,
-                    }}
-                    className={cn(
-                      "absolute inset-0 rounded-full border",
-                      SEVERITY_CLASS[m.severity ?? "normal"],
-                    )}
-                  />
-                );
-              })}
-            {topMetric && (
-              <span
-                style={{ zIndex: 5 }}
-                className={cn(
-                  "relative inline-flex h-6 w-9 items-center justify-center rounded-full border px-1 text-[10px] font-semibold leading-none tabular-nums truncate",
-                  SEVERITY_CLASS[topMetric.severity ?? "normal"],
-                )}
-              >
-                <span className="truncate">{compactMetricValue(topMetric)}</span>
-              </span>
-            )}
+          /* 纵栏双行小卡（44×34px）+ 纵向牌堆后推前循环，绝不贴边裁切 */
+          <span
+            style={{ height: verticalContainerHeight }}
+            className="pointer-events-none relative block w-[44px] shrink-0"
+          >
+            {metrics.map((m) => {
+              const rank = rankById.get(m.id) ?? 0;
+              const cycleStep = cyclePhase?.id === m.id ? cyclePhase.step : null;
+              return (
+                <VerticalDeckCard
+                  key={m.id}
+                  metric={m}
+                  rank={rank}
+                  total={metrics.length}
+                  pinned={pinned}
+                  reduced={reduced}
+                  cycleStep={cycleStep}
+                />
+              );
+            })}
           </span>
         ) : (
+          /* 横向（宽窗 & 窄窗共享横向牌堆推牌循环；仅宽窗悬停展开药丸） */
           <motion.span
             initial={false}
             animate={{ width: targetContainerWidth }}
-            transition={reduced ? { duration: 0 } : { type: "spring", ...SPRING_CONFIG }}
+            transition={morph}
             className="pointer-events-none relative block h-7 shrink-0"
           >
             {metrics.map((m) => {
               const rank = rankById.get(m.id) ?? 0;
-              const mWidth = widths[m.id] ?? 68;
+              const rawW = widths[m.id] ?? 68;
+              const mWidth = isNarrowHorizontal ? Math.min(rawW, MAX_NARROW_PILL_WIDTH) : rawW;
               const expandedX = expandedLayout.offsets[m.id] ?? 0;
               const cycleStep = cyclePhase?.id === m.id ? cyclePhase.step : null;
               return (
-                <DeckPill
+                <HorizontalDeckPill
                   key={m.id}
                   metric={m}
                   rank={rank}
@@ -471,38 +717,7 @@ export function TelemetryStack({
         )}
       </button>
 
-      {/* 窄宽 / 竖栏紧凑模式：悬停时朝画面内侧弹出 L3 实色浮卡 */}
-      <AnimatePresence>
-        {showFloatingCard && (
-          <div ref={cardRef} className={cn("pointer-events-none absolute z-40", floatingCardPlacementClass)}>
-            <motion.div
-              role="tooltip"
-              initial={reduced ? false : { opacity: 0, scale: 0.97, ...cardMotionOffset }}
-              animate={{ opacity: 1, scale: 1, x: 0, y: 0 }}
-              exit={reduced ? undefined : { opacity: 0, scale: 0.97, ...cardMotionOffset }}
-              transition={{ duration: reduced ? 0 : 0.14, ease: "easeOut" }}
-              className="min-w-[204px] max-w-[260px] rounded-[10px] border border-[var(--border-strong)] bg-[var(--surface-3)] px-3 py-2 text-[12px] text-[var(--text)] shadow-[var(--shadow)]"
-            >
-              <div className="flex flex-col gap-1">
-                {metrics.map((m) => {
-                  const sev = m.severity ?? "normal";
-                  return (
-                    <div key={m.id} className="flex items-center justify-between gap-4 leading-[1.35]">
-                      <span className="inline-flex items-center gap-1.5 text-[var(--text-2)] whitespace-nowrap">
-                        {m.icon}
-                        <span>{m.label}</span>
-                      </span>
-                      <span className={cn("font-medium tabular-nums whitespace-nowrap", VALUE_SEVERITY_CLASS[sev])}>
-                        {m.value}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {typeof document !== "undefined" ? createPortal(floatingCardPortal, document.body) : null}
     </div>
   );
 }
