@@ -116,6 +116,7 @@ export function HostPopup() {
   const [openPillId, setOpenPillId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState("");
   const [drawerHeight, setDrawerHeight] = useState(140);
+  const [baseCapsuleWidth, setBaseCapsuleWidth] = useState(210);
   const [labelWidths, setLabelWidths] = useState<Record<string, number>>({});
 
   const { reduced, snappy } = useReducedMotionSpring();
@@ -125,6 +126,7 @@ export function HostPopup() {
 
   const cardRef = useRef<HTMLDivElement>(null);
   const drawerInnerRef = useRef<HTMLDivElement>(null);
+  const baseCapsuleMeasureRef = useRef<HTMLDivElement>(null);
   const labelMeasureRefs = useRef(new Map<string, HTMLSpanElement>());
   const capsuleActionsRef = useRef<HTMLDivElement>(null);
   const capsuleBtnRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -320,9 +322,15 @@ export function HostPopup() {
     ];
   }, [decideWithPreset, first, runCommand]);
 
-  // 测量各胶囊按钮标签自然宽度（包含常驻展开/收起按钮），避免把所有按钮拉成同宽
-  const capsuleMeasureKey = capsuleActions.map((a) => `${a.id}:${a.label}`).join("|");
+  // 测量收起态紧凑胶囊基础宽度与各按钮标签自然宽度，确保从第 1 帧起平滑过渡到紧凑胶囊宽
+  const capsuleMeasureKey = `${capsuleSummary}|${capsuleActions.map((a) => `${a.id}:${a.label}`).join("|")}`;
   useLayoutEffect(() => {
+    if (baseCapsuleMeasureRef.current) {
+      const measured = Math.ceil(baseCapsuleMeasureRef.current.getBoundingClientRect().width) + 4;
+      if (measured > 4) {
+        setBaseCapsuleWidth((prev) => (prev === measured ? prev : measured));
+      }
+    }
     const nextWidths: Record<string, number> = {};
     for (const act of capsuleActions) {
       const el = labelMeasureRefs.current.get(act.id);
@@ -527,11 +535,34 @@ export function HostPopup() {
     : { ...snappy, delay: collapsed ? 0.2 : 0.28 };
   const expandLabelOpen = collapsed && openPillId === "expand";
   const expandLabelW = labelWidths.expand ?? 0;
+  const activeHoverLabelW = openPillId ? (labelWidths[openPillId] ?? 0) : 0;
+  const measuredCollapsedWidth = Math.min(360, baseCapsuleWidth + activeHoverLabelW);
+  const widthTransition: Transition =
+    collapsed && prevCollapsedRef.current === collapsed ? pillHoverTransition : cardTransition;
 
   return (
     <div className="h-screen w-screen bg-transparent">
-      {/* 离屏测量各胶囊按钮标签自然宽度（避免把所有按钮拉成同宽） */}
+      {/* 离屏测量收起胶囊真实紧凑宽度与各按钮标签自然宽度 */}
       <div className="pointer-events-none fixed -top-[9999px] left-0 opacity-0" aria-hidden>
+        <div
+          ref={baseCapsuleMeasureRef}
+          className="inline-flex items-center justify-between gap-2 border py-[5px] pr-[7px] pl-[11px]"
+        >
+          <div className="flex min-w-0 items-center gap-[7px]">
+            <span className="h-[7px] w-[7px] shrink-0 rounded-full" />
+            <span className="max-w-[165px] truncate text-[12px] font-semibold">{capsuleSummary}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-[2px]">
+            {capsuleActions.map((act) => (
+              <span key={act.id} className="inline-flex h-7 items-center justify-center border px-1.5">
+                <span className="h-[14px] w-[14px]" />
+              </span>
+            ))}
+            <span className="inline-flex h-7 items-center justify-center border px-1.5">
+              <span className="h-[14px] w-[14px]" />
+            </span>
+          </div>
+        </div>
         {capsuleActions.map((act) => (
           <span
             key={act.id}
@@ -560,14 +591,17 @@ export function HostPopup() {
         id="card"
         initial={false}
         animate={{
-          width: collapsed ? "auto" : EXPANDED_CARD_WIDTH,
+          width: collapsed ? measuredCollapsedWidth : EXPANDED_CARD_WIDTH,
           borderRadius: collapsed ? 22 : 16,
           paddingTop: collapsed ? 5 : 10,
           paddingBottom: collapsed ? 5 : 10,
           paddingLeft: collapsed ? 11 : 12,
           paddingRight: collapsed ? 7 : 12,
         }}
-        transition={cardTransition}
+        transition={{
+          ...cardTransition,
+          width: widthTransition,
+        }}
         onUpdate={reportHitRect}
         onAnimationComplete={reportHitRect}
         onPointerDown={collapsed ? handleCapsulePointerDown : undefined}
@@ -579,9 +613,8 @@ export function HostPopup() {
           y: cardSinkY,
         }}
         className={cn(
-          "fixed right-2 bottom-2 border border-[var(--border-strong)] bg-[var(--surface-1)] text-[var(--text)] shadow-[var(--shadow)] select-none",
+          "fixed right-2 bottom-2 overflow-hidden border border-[var(--border-strong)] bg-[var(--surface-1)] text-[var(--text)] shadow-[var(--shadow)] select-none",
           "transition-colors duration-150 hover:bg-[var(--surface-2)]",
-          collapsed && "min-w-[210px] max-w-[360px]",
         )}
       >
         {/* 统一顶栏：收起态为胶囊行（三按钮同一水平中轴对齐），展开态为头部栏；箭头按钮常驻不卸载重建 */}
@@ -604,8 +637,8 @@ export function HostPopup() {
             <span
               data-tauri-drag-region={!collapsed || undefined}
               className={cn(
-                "truncate font-semibold text-[var(--text)]",
-                collapsed ? "max-w-[165px] text-[12px]" : "text-[12.5px]",
+                "font-semibold text-[var(--text)]",
+                collapsed ? "shrink-0 max-w-[165px] truncate text-[12px]" : "truncate text-[12.5px]",
               )}
             >
               {collapsed ? capsuleSummary : "Airhand"}
@@ -730,7 +763,7 @@ export function HostPopup() {
           </div>
         </div>
 
-        {/* 展开态内容抽屉：收起瞬间置 width: 0 避免支撑外框宽度导致左标题二次跳动 */}
+        {/* 展开态内容抽屉：保留在正常纵向文档流，与外框宽度从第 1 帧起同步平滑收缩 */}
         <motion.div
           initial={false}
           animate={{
@@ -740,11 +773,10 @@ export function HostPopup() {
           transition={cardTransition}
           style={{
             pointerEvents: collapsed ? "none" : "auto",
-            width: collapsed ? 0 : "100%",
           }}
-          className="overflow-hidden"
+          className="w-full min-w-0 overflow-hidden"
         >
-          <div ref={drawerInnerRef} className="min-h-0">
+          <div ref={drawerInnerRef} className="w-full min-w-0">
 
             <div className="flex flex-col">
               {list.map((c, idx) => {

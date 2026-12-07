@@ -175,15 +175,12 @@ export function Slider({
         className,
       )}
     >
-      <div className="relative h-4 w-full">
+      <div className="relative grid h-[16px] w-full items-center">
         <motion.div
           initial={false}
-          animate={{
-            top: dragging && !reduced ? 5 : 6,
-            height: dragging && !reduced ? 6 : 4,
-          }}
+          animate={{ height: dragging && !reduced ? 6 : 4 }}
           transition={snappy}
-          className="absolute right-0 left-0 overflow-hidden rounded-full bg-[var(--border)]"
+          className="col-start-1 row-start-1 w-full overflow-hidden rounded-full bg-[var(--border)]"
         >
           <motion.div
             initial={false}
@@ -193,23 +190,25 @@ export function Slider({
           />
         </motion.div>
 
-        <motion.div
-          initial={false}
-          animate={{ left: `${displayPct}%`, x: dragging && !reduced ? endPullX : 0 }}
-          transition={{ left: liveFollowTransition, x: reduced ? { duration: 0 } : snappy }}
-          style={{ marginLeft: -8 }}
-          className="pointer-events-none absolute top-0 leading-none"
-        >
-          <motion.span
+        <div className="pointer-events-none relative col-start-1 row-start-1 h-[16px] w-full">
+          <motion.div
             initial={false}
-            animate={{ scale: thumbScale }}
-            transition={snappy}
-            className={cn(
-              "block h-4 w-4 shrink-0 rounded-full border bg-white shadow-[0_0_4px_rgba(0,0,0,0.32)]",
-              dragging ? "border-[var(--text)]" : "border-[var(--border-strong)]",
-            )}
-          />
-        </motion.div>
+            animate={{ left: `${displayPct}%`, x: dragging && !reduced ? endPullX : 0 }}
+            transition={{ left: liveFollowTransition, x: reduced ? { duration: 0 } : snappy }}
+            style={{ marginLeft: -8 }}
+            className="pointer-events-none absolute top-0 bottom-0 my-auto flex h-[16px] w-[16px] items-center justify-center leading-none"
+          >
+            <motion.span
+              initial={false}
+              animate={{ scale: thumbScale }}
+              transition={snappy}
+              className={cn(
+                "block h-[16px] w-[16px] shrink-0 rounded-full border bg-white shadow-[0_0_4px_rgba(0,0,0,0.32)]",
+                dragging ? "border-[var(--text)]" : "border-[var(--border-strong)]",
+              )}
+            />
+          </motion.div>
+        </div>
       </div>
     </div>
   );
