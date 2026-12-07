@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type { ToolbarEdge } from "../../lib/api";
-import { SPRING_MORPH, SPRING_SETTLE, useReducedMotionSpring } from "../../lib/motion-physics";
+import { SPRING_TELEMETRY, useReducedMotionSpring } from "../../lib/motion-physics";
 import { orderTelemetryMetrics, type TelemetrySeverity } from "../../lib/telemetry";
 import { cn } from "./cn";
 
@@ -92,6 +92,11 @@ export function compactMetricValue(metric: TelemetryMetric): string {
   const v = metric.value.trim();
   if (metric.id === "res") {
     const parts = v.split("×");
+    if (parts.length === 2 && parts[0] && parts[1]) {
+      const w = Number(parts[0]);
+      const h = Number(parts[1]);
+      if (Number.isFinite(w) && Number.isFinite(h)) return `${Math.min(w, h)}p`;
+    }
     if (parts.length === 2 && parts[1]) return `${parts[1]}p`;
   }
   if (metric.id === "bitrate") {
@@ -168,9 +173,7 @@ function HorizontalDeckPill({
     ? { duration: 0 }
     : cycleStep === "pushOut"
       ? { duration: PUSH_OUT_MS / 1000, ease: [0.22, 1, 0.36, 1] as const }
-      : cycleStep === "returnBack"
-        ? SPRING_SETTLE
-        : SPRING_MORPH;
+      : SPRING_TELEMETRY;
 
   return (
     <motion.span
@@ -196,7 +199,7 @@ function HorizontalDeckPill({
       <motion.span
         initial={false}
         animate={{ opacity: targetContentOpacity }}
-        transition={reduced ? { duration: 0 } : SPRING_MORPH}
+        transition={reduced ? { duration: 0 } : SPRING_TELEMETRY}
         className="inline-flex min-w-0 items-center gap-1.5"
       >
         <span className="shrink-0">{metric.icon}</span>
@@ -257,9 +260,7 @@ function VerticalDeckCard({
     ? { duration: 0 }
     : cycleStep === "pushOut"
       ? { duration: PUSH_OUT_MS / 1000, ease: [0.22, 1, 0.36, 1] as const }
-      : cycleStep === "returnBack"
-        ? SPRING_SETTLE
-        : SPRING_MORPH;
+      : SPRING_TELEMETRY;
 
   return (
     <motion.span
@@ -284,7 +285,7 @@ function VerticalDeckCard({
       <motion.span
         initial={false}
         animate={{ opacity: targetContentOpacity }}
-        transition={reduced ? { duration: 0 } : SPRING_MORPH}
+        transition={reduced ? { duration: 0 } : SPRING_TELEMETRY}
         className="flex w-full flex-col items-center justify-center gap-0.5 leading-none"
       >
         <span className="flex h-[11px] items-center justify-center opacity-85">{metric.icon}</span>
@@ -404,7 +405,7 @@ export function TelemetryStack({
   // 仅横向宽窗非固定态悬停横向展开；纵栏与窄窗禁用展开动画，改为轻预览统一浮卡
   const expanded = hovered && !isCompact && !pinned && !suppressed;
   const showFloatingCard = !suppressed && (pinned || (hovered && isCompact));
-  const { reduced, snappy, morph } = useReducedMotionSpring();
+  const { reduced, snappy, telemetry } = useReducedMotionSpring();
 
   // Trigger continuous push-out -> return-back cycle (both horizontal deck and vertical deck!)
   useEffect(() => {
@@ -696,7 +697,7 @@ export function TelemetryStack({
           <motion.span
             initial={false}
             animate={{ width: targetContainerWidth }}
-            transition={morph}
+            transition={telemetry}
             className="pointer-events-none relative block h-7 shrink-0"
           >
             {metrics.map((m) => {

@@ -29,9 +29,9 @@ function snapToStep(v: number, min: number, max: number, step: number): number {
 }
 
 /**
- * 60fps 连续液态滑块：
- * - 拖动期间使用原始连续比例 `dragRatio` 实时渲染，消除 `step` 顿挫感，松手后弹簧吸附到最终刻度；
- * - 按住/拖动时轨道 6px → 9px，圆点抬起放大至 1.28 并随拖动速度微压扁，超界施加 20% 橡皮筋阻力。
+ * 极简黑白 60fps 连续液态滑块：
+ * - 拖动期间使用原始连续比例 `dragRatio` 实时渲染，松手弹簧吸附到最近刻度；
+ * - 轨道静息 4px / 拖动增粗 6px；圆点保持等比正圆仅做 1 → 1.24 抬起；超界对整条轨道施加 ±3px 橡皮筋微位移。
  */
 export function Slider({
   value,
@@ -47,15 +47,12 @@ export function Slider({
   const dragSessionRef = useRef<{
     startX: number;
     moved: boolean;
-    lastX: number;
-    lastT: number;
   } | null>(null);
 
   const [dragging, setDragging] = useState(false);
   const [dragMoved, setDragMoved] = useState(false);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
   const [overshootPx, setOvershootPx] = useState(0);
-  const [dragSpeed, setDragSpeed] = useState(0);
   const { reduced, snappy } = useReducedMotionSpring();
 
   const span = Math.max(1e-6, max - min);
@@ -71,14 +68,13 @@ export function Slider({
         return { ratio: committedRatio, overshoot: 0, snapped: clampedValue };
       }
       const relX = clientX - rect.left;
-      const rawRatio = relX / rect.width;
-      const ratio = clamp(rawRatio, 0, 1);
-      // 拖过 0% 或 100% 两端时施加 20% 橡皮筋微位移
+      const ratio = clamp(relX / rect.width, 0, 1);
+      // 拖过 0% 或 100% 两端时对整条轨道施加极克制的 ±3px 水平橡皮筋微位移
       const overshoot =
         relX < 0
-          ? Math.max(-8, relX * 0.2)
+          ? Math.max(-3, relX * 0.15)
           : relX > rect.width
-            ? Math.min(8, (relX - rect.width) * 0.2)
+            ? Math.min(3, (relX - rect.width) * 0.15)
             : 0;
       const snapped = snapToStep(min + ratio * span, min, max, step);
       return { ratio, overshoot, snapped };
@@ -95,12 +91,9 @@ export function Slider({
     dragSessionRef.current = {
       startX: e.clientX,
       moved: false,
-      lastX: e.clientX,
-      lastT: performance.now(),
     };
     setDragging(true);
     setDragMoved(false);
-    setDragSpeed(0);
 
     const { ratio, overshoot, snapped } = samplePointer(e.clientX);
     setDragRatio(ratio);
@@ -112,12 +105,6 @@ export function Slider({
     const sess = dragSessionRef.current;
     if (!sess || disabled) return;
 
-    const now = performance.now();
-    const dt = Math.max(4, now - sess.lastT);
-    const vx = Math.abs(e.clientX - sess.lastX) / dt;
-    sess.lastX = e.clientX;
-    sess.lastT = now;
-
     if (!sess.moved && Math.abs(e.clientX - sess.startX) >= 2) {
       sess.moved = true;
       setDragMoved(true);
@@ -126,7 +113,6 @@ export function Slider({
     const { ratio, overshoot, snapped } = samplePointer(e.clientX);
     setDragRatio(ratio);
     setOvershootPx(overshoot);
-    setDragSpeed(Math.min(1, vx / 1.6));
     if (snapped !== clampedValue) onChange(snapped);
   };
 
@@ -140,7 +126,6 @@ export function Slider({
     setDragMoved(false);
     setDragRatio(null);
     setOvershootPx(0);
-    setDragSpeed(0);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -165,9 +150,7 @@ export function Slider({
     }
   };
 
-  const thumbBaseScale = dragging && !reduced ? 1.28 : 1;
-  const thumbScaleX = dragging && !reduced ? thumbBaseScale * (1 + dragSpeed * 0.08) : thumbBaseScale;
-  const thumbScaleY = dragging && !reduced ? thumbBaseScale * (1 - dragSpeed * 0.06) : thumbBaseScale;
+  const thumbScale = dragging && !reduced ? 1.24 : 1;
   const liveFollowTransition = dragMoved && !reduced ? { duration: 0 } : snappy;
 
   return (
@@ -192,45 +175,45 @@ export function Slider({
         className,
       )}
     >
-      {/* 实色轨道：默认 6px，按住/拖动微增粗至 9px */}
+      {/* 整条轨道 + 正圆滑块一起承载极克制的 ±3px 超界橡皮筋位移，禁止圆点非等比变形 */}
       <motion.div
         initial={false}
-        animate={{ height: dragging && !reduced ? 9 : 6 }}
-        transition={snappy}
-        className="relative w-full overflow-hidden rounded-full bg-[var(--border-strong)]"
+        animate={{ x: reduced ? 0 : overshootPx }}
+        transition={dragMoved && !reduced ? { duration: 0 } : snappy}
+        className="relative flex w-full items-center"
       >
         <motion.div
           initial={false}
-          animate={{ width: `${displayPct}%` }}
-          transition={liveFollowTransition}
-          className="h-full rounded-full bg-[var(--emerald)]"
-        />
-      </motion.div>
-
-      {/* 滑块定位与弹性形变分离，橡皮筋位移 + 速度水平微压扁均走 GPU 合成 */}
-      <motion.div
-        initial={false}
-        animate={{
-          left: `${displayPct}%`,
-          x: reduced ? 0 : overshootPx,
-        }}
-        transition={{
-          left: liveFollowTransition,
-          x: dragMoved && !reduced ? { duration: 0 } : snappy,
-        }}
-        className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
-      >
-        <motion.span
-          initial={false}
-          animate={{ scaleX: thumbScaleX, scaleY: thumbScaleY }}
+          animate={{ height: dragging && !reduced ? 6 : 4 }}
           transition={snappy}
-          className={cn(
-            "block h-3.5 w-3.5 rounded-full border border-[var(--border-strong)] bg-white",
-            dragging
-              ? "shadow-[0_3px_10px_rgba(0,0,0,0.28)] border-[var(--emerald)]"
-              : "shadow-[0_1px_3px_rgba(0,0,0,0.22)]",
-          )}
-        />
+          className="relative w-full overflow-hidden rounded-full bg-[var(--border)]"
+        >
+          <motion.div
+            initial={false}
+            animate={{ width: `${displayPct}%` }}
+            transition={liveFollowTransition}
+            className="h-full rounded-full bg-[var(--text)]"
+          />
+        </motion.div>
+
+        <motion.div
+          initial={false}
+          animate={{ left: `${displayPct}%` }}
+          transition={liveFollowTransition}
+          className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
+        >
+          <motion.span
+            initial={false}
+            animate={{ scale: thumbScale }}
+            transition={snappy}
+            className={cn(
+              "block h-3.5 w-3.5 rounded-full border bg-white",
+              dragging
+                ? "border-[var(--text)] shadow-[0_3px_10px_rgba(0,0,0,0.28)]"
+                : "border-[var(--border-strong)] shadow-[0_1px_3px_rgba(0,0,0,0.2)]",
+            )}
+          />
+        </motion.div>
       </motion.div>
     </div>
   );

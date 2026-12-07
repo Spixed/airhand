@@ -50,7 +50,7 @@ import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore } from "../lib/store";
-import { SPRING_MORPH, useReducedMotionSpring } from "../lib/motion-physics";
+import { SPRING_TOOLBAR, useReducedMotionSpring } from "../lib/motion-physics";
 import { inwardPlacement, isVerticalDock, nearestToolbarDock, resolveToolbarDock } from "../lib/toolbar-dock";
 import { Popover, PopoverDockProvider } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
@@ -511,6 +511,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         id: "res",
         label: "RES",
         value: `${st.width}×${st.height}`,
+        compactValue: st.height > 0 ? `${Math.min(st.width, st.height)}p` : `${st.width}p`,
         severity: "normal",
         title: t("stats.resolution"),
         icon: <Monitor size={11} strokeWidth={1.7} aria-hidden />,
@@ -653,7 +654,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           ? ChevronRightData
           : ChevronUpData;
 
-  const { reduced: reducedMotion, morph: toolbarMorphSpring, settle: toolbarSettleSpring } = useReducedMotionSpring();
+  const { reduced: reducedMotion, toolbar: toolbarSpring } = useReducedMotionSpring();
   const immersiveHidden = immersive && !revealed && menu === null && !telemetryPinned && dragState === null;
 
   const boxWidth = toolbarContentSize?.width ?? (effectiveCollapsed ? (verticalDock ? 27 : 56) : verticalDock ? 56 : 560);
@@ -706,23 +707,23 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const relVel = releaseVelocityRef.current;
   const toolbarTransition = reducedMotion
-    ? toolbarMorphSpring
+    ? toolbarSpring
     : dragState
       ? {
           x: { duration: 0 },
           y: { duration: 0 },
-          width: toolbarMorphSpring,
-          height: toolbarMorphSpring,
-          borderRadius: toolbarMorphSpring,
+          width: toolbarSpring,
+          height: toolbarSpring,
+          borderRadius: toolbarSpring,
           opacity: { duration: 0.08 },
         }
       : {
-          x: { ...toolbarSettleSpring, velocity: relVel.x },
-          y: { ...toolbarSettleSpring, velocity: relVel.y },
-          width: toolbarMorphSpring,
-          height: toolbarMorphSpring,
-          borderRadius: toolbarMorphSpring,
-          opacity: toolbarMorphSpring,
+          x: { ...toolbarSpring, velocity: relVel.x },
+          y: { ...toolbarSpring, velocity: relVel.y },
+          width: toolbarSpring,
+          height: toolbarSpring,
+          borderRadius: toolbarSpring,
+          opacity: toolbarSpring,
         };
 
   const itemLayoutProp = reducedMotion ? false : ("position" as const);
@@ -778,7 +779,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <>
                 {verticalDock ? (
                   <>
-                    <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="tb-vertical-head">
+                    <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="tb-vertical-head">
                       <button
                         type="button"
                         className="tb-drag-handle"
@@ -808,12 +809,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         </span>
                       )}
                     </motion.div>
-                    <motion.span layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="tb-sep" />
+                    <motion.span layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="tb-sep" />
                   </>
                 ) : (
                   <motion.button
                     layout={itemLayoutProp}
-                    transition={{ layout: SPRING_MORPH }}
+                    transition={{ layout: SPRING_TOOLBAR }}
                     type="button"
                     className="tb-drag-handle"
                     aria-label={t("toolbar.dragHandle")}
@@ -825,7 +826,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 )}
 
                 {/* 像浏览器的地址栏：连的是哪台、现在怎么样（纵栏时绿点已并入顶部把手旁） */}
-                <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="addr">
+                <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="addr">
                   {!verticalDock && (
                     immersive && multi ? (
                       // 全屏时看不到标签栏：在这里切换到其它连接
@@ -885,7 +886,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 </div>
               </motion.div>
 
-              <motion.span layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="tb-sep" />
+              <motion.span layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="tb-sep" />
 
               <FluidTooltipGroup
                 placement={tooltipPlacement}
@@ -893,7 +894,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 className="tb-right"
               >
                 {s.displays.length > 1 && (
-                  <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+                  <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="menu-anchor">
                     <FluidTooltipAnchor id="display" label={t("session.switchDisplay")}>
                       <button
                         type="button"
@@ -991,7 +992,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </motion.div>
           )}
 
-          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="menu-anchor">
             <FluidTooltipAnchor id="quality" label={t("session.quality")}>
               <button
                 type="button"
@@ -1008,7 +1009,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </AnimatePresence>
           </motion.div>
 
-          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="menu-anchor">
             <FluidTooltipAnchor id="keys" label={t("session.shortcuts")}>
               <button
                 type="button"
@@ -1071,7 +1072,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </AnimatePresence>
           </motion.div>
 
-          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="menu-anchor">
             <FluidTooltipAnchor id="clipboard" label={t("session.clipboard")}>
               <button
                 type="button"
@@ -1117,7 +1118,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </AnimatePresence>
           </motion.div>
-          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="menu-anchor">
             <FluidTooltipAnchor id="audio" label={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}>
               <button
                 type="button"
@@ -1164,7 +1165,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </motion.div>
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
-            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="menu-anchor">
               <FluidTooltipAnchor id="mic" label={s.micLive ? t("session.micOn") : t("session.mic")}>
                 <button
                   type="button"
@@ -1196,7 +1197,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           {s.privacyState !== null && (
             // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
-            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="menu-anchor">
               <FluidTooltipAnchor id="privacy" label={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}>
                 <button
                   type="button"
@@ -1239,7 +1240,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
             // 鼠标：自动 / 桌面 / 游戏（见 input.ts），还有画面里有光标时显不显示本机光标。手机是点触屏的，没有这些
-            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="menu-anchor">
               <FluidTooltipAnchor id="mouse" label={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}>
                 <button
                   type="button"
@@ -1255,7 +1256,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </AnimatePresence>
             </motion.div>
           )}
-          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="menu-anchor">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="menu-anchor">
             <FluidTooltipAnchor id="scale" label={t("scale.title")}>
               <button
                 type="button"
@@ -1271,7 +1272,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </AnimatePresence>
           </motion.div>
           {!s.canControl && (
-            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="inline-flex items-center gap-1.5">
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="inline-flex items-center gap-1.5">
               {verticalDock || compactHorizontal ? (
                 <FluidTooltipAnchor id="upgrade" label={`${t("session.watchOnlyBadge")} · ${t("session.requestUpgrade")}`}>
                   <button
@@ -1293,7 +1294,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </motion.div>
           )}
-          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="inline-flex items-center">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="inline-flex items-center">
             <FluidTooltipAnchor id="fullscreen" label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}>
               <button
                 type="button"
@@ -1306,7 +1307,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </FluidTooltipAnchor>
           </motion.div>
           <span className="tb-sep" />
-          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="inline-flex items-center">
+          <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="inline-flex items-center">
             <FluidTooltipAnchor id="disconnect" label={t("session.disconnect")}>
               <button
                 type="button"
@@ -1319,7 +1320,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </FluidTooltipAnchor>
           </motion.div>
           {!immersive && (
-            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_MORPH }} className="inline-flex items-center">
+            <motion.div layout={itemLayoutProp} transition={{ layout: SPRING_TOOLBAR }} className="inline-flex items-center">
               <FluidTooltipAnchor id="collapse" label={t("toolbar.collapse")}>
                 <button
                   type="button"

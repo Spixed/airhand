@@ -4,10 +4,12 @@ import type { Transition } from "motion/react";
 /**
  * 全站 Liquid 物理弹簧预设（适度欠阻尼，纯 GPU 合成属性 transform / opacity，零空闲 rAF）。
  *
- * - SPRING_SNAPPY: 按钮磁吸按压、Switch 拉长拖拽、Slider 抬起、图标形变
- * - SPRING_GLIDE: 侧边栏高亮条、SegmentedControl 滑块、SettingsView 吸顶 Tab 下划线等长距离滑动（克制微过冲，不弹飞出界）
+ * - SPRING_SNAPPY: Switch 拉长拖拽、Slider 抬起、图标形变
+ * - SPRING_GLIDE: 侧边栏高亮条、SegmentedControl 滑块、SettingsView 吸顶 Tab 下划线（轻盈弹性且不弹飞出界）
  * - SPRING_MORPH: Popover / Select / Modal 从触发源弹性生长与收回、主视图切换、卡片形变
- * - SPRING_SETTLE: 拖拽松手吸附落位、牌堆洗牌归位
+ * - SPRING_SETTLE: 通用拖拽松手落位
+ * - SPRING_TOOLBAR: 悬浮工具栏形变/吸附（收紧阻尼，干脆落位防晃眼）
+ * - SPRING_TELEMETRY: 遥测牌堆推牌/归位（收紧阻尼，久看不累眼）
  * - SPRING_REDUCED: prefers-reduced-motion: reduce 时的无过冲高阻尼降级过渡
  */
 export const SPRING_SNAPPY: Transition = {
@@ -19,8 +21,8 @@ export const SPRING_SNAPPY: Transition = {
 
 export const SPRING_GLIDE: Transition = {
   type: "spring",
-  stiffness: 460,
-  damping: 36,
+  stiffness: 420,
+  damping: 29,
   mass: 0.85,
 };
 
@@ -36,6 +38,20 @@ export const SPRING_SETTLE: Transition = {
   stiffness: 280,
   damping: 20,
   mass: 1.0,
+};
+
+export const SPRING_TOOLBAR: Transition = {
+  type: "spring",
+  stiffness: 380,
+  damping: 31,
+  mass: 0.88,
+};
+
+export const SPRING_TELEMETRY: Transition = {
+  type: "spring",
+  stiffness: 360,
+  damping: 30,
+  mass: 0.85,
 };
 
 export const SPRING_REDUCED: Transition = {
@@ -149,6 +165,8 @@ export interface ReducedMotionSprings {
   glide: Transition;
   morph: Transition;
   settle: Transition;
+  toolbar: Transition;
+  telemetry: Transition;
 }
 
 export function useReducedMotionSpring(): ReducedMotionSprings {
@@ -164,6 +182,8 @@ export function useReducedMotionSpring(): ReducedMotionSprings {
         glide: SPRING_REDUCED,
         morph: SPRING_REDUCED,
         settle: SPRING_REDUCED,
+        toolbar: SPRING_REDUCED,
+        telemetry: SPRING_REDUCED,
       }
     : {
         reduced: false,
@@ -171,5 +191,7 @@ export function useReducedMotionSpring(): ReducedMotionSprings {
         glide: SPRING_GLIDE,
         morph: SPRING_MORPH,
         settle: SPRING_SETTLE,
+        toolbar: SPRING_TOOLBAR,
+        telemetry: SPRING_TELEMETRY,
       };
 }

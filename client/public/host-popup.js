@@ -2,6 +2,122 @@
   var lastRenderedKey = "";
   var lastPopKey = "";
   var collapsed = false;
+  var openPillIdx = -1;
+  var pillLeaveTimer = 0;
+
+  // ── 按钮原生物理弹簧引擎（stiffness: 600, damping: 42, mass: 0.8，静止即停 rAF） ──
+  var BTN_STIFFNESS = 600;
+  var BTN_DAMPING = 42;
+  var BTN_MASS = 0.8;
+  var BASE_PRESS_SCALE = 0.96;
+  var BTN_SELECTOR = ".act-btn, .pill-btn, .icon-btn, .perm-btn";
+  var activeSprings = new Map();
+  var pressedBtn = null;
+  var pressOrigin = null;
+  var btnRaf = 0;
+  var lastSpringMs = 0;
+
+  function prefersReduced() {
+    return typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function stepSpringAxis(val, vel, target, dt) {
+    var acc = (-BTN_STIFFNESS * (val - target) - BTN_DAMPING * vel) / BTN_MASS;
+    var nextVel = vel + acc * dt;
+    var nextVal = val + nextVel * dt;
+    return [nextVal, nextVel];
+  }
+
+  function tickBtnSprings(now) {
+    var dt = lastSpringMs ? Math.min(0.032, Math.max(0.001, (now - lastSpringMs) / 1000)) : 0.016;
+    lastSpringMs = now;
+    var subSteps = dt > 0.01 ? 2 : 1;
+    var stepDt = dt / subSteps;
+
+    activeSprings.forEach(function (st, el) {
+      if (!el.isConnected) {
+        activeSprings.delete(el);
+        return;
+      }
+      for (var i = 0; i < subSteps; i++) {
+        var rx = stepSpringAxis(st.x, st.vx, st.tx, stepDt);
+        st.x = rx[0]; st.vx = rx[1];
+        var ry = stepSpringAxis(st.y, st.vy, st.ty, stepDt);
+        st.y = ry[0]; st.vy = ry[1];
+        var rsx = stepSpringAxis(st.sx, st.vsx, st.tsx, stepDt);
+        st.sx = rsx[0]; st.vsx = rsx[1];
+        var rsy = stepSpringAxis(st.sy, st.vsy, st.tsy, stepDt);
+        st.sy = rsy[0]; st.vsy = rsy[1];
+      }
+
+      var settled =
+        Math.abs(st.x - st.tx) < 0.01 &&
+        Math.abs(st.y - st.ty) < 0.01 &&
+        Math.abs(st.sx - st.tsx) < 0.0008 &&
+        Math.abs(st.sy - st.tsy) < 0.0008 &&
+        Math.abs(st.vx) < 0.02 &&
+        Math.abs(st.vy) < 0.02 &&
+        Math.abs(st.vsx) < 0.005 &&
+        Math.abs(st.vsy) < 0.005;
+
+      if (settled) {
+        st.x = st.tx; st.y = st.ty; st.sx = st.tsx; st.sy = st.tsy;
+        st.vx = 0; st.vy = 0; st.vsx = 0; st.vsy = 0;
+        if (st.tx === 0 && st.ty === 0 && st.tsx === 1 && st.tsy === 1) {
+          el.style.transform = "";
+          activeSprings.delete(el);
+        } else {
+          el.style.transform = "translate3d(" + st.x.toFixed(2) + "px, " + st.y.toFixed(2) + "px, 0) scale(" + st.sx.toFixed(4) + ", " + st.sy.toFixed(4) + ")";
+        }
+      } else {
+        el.style.transform = "translate3d(" + st.x.toFixed(2) + "px, " + st.y.toFixed(2) + "px, 0) scale(" + st.sx.toFixed(4) + ", " + st.sy.toFixed(4) + ")";
+      }
+    });
+
+    if (activeSprings.size > 0) {
+      btnRaf = requestAnimationFrame(tickBtnSprings);
+    } else {
+      btnRaf = 0;
+      lastSpringMs = 0;
+    }
+  }
+
+  function ensureBtnSpring(el) {
+    var st = activeSprings.get(el);
+    if (!st) {
+      st = { x: 0, y: 0, sx: 1, sy: 1, vx: 0, vy: 0, vsx: 0, vsy: 0, tx: 0, ty: 0, tsx: 1, tsy: 1 };
+      activeSprings.set(el, st);
+    }
+    if (!btnRaf) {
+      lastSpringMs = 0;
+      btnRaf = requestAnimationFrame(tickBtnSprings);
+    }
+    return st;
+  }
+
+  function releasePressedBtn() {
+    if (!pressedBtn) return;
+    var el = pressedBtn;
+    pressedBtn = null;
+    pressOrigin = null;
+    if (prefersReduced()) return;
+    var st = ensureBtnSpring(el);
+    st.tx = 0;
+    st.ty = 0;
+    st.tsx = 1;
+    st.tsy = 1;
+  }
+
+  function kickPermPop(el) {
+    if (!el || prefersReduced()) return;
+    var st = ensureBtnSpring(el);
+    st.sx = 1.045;
+    st.sy = 1.045;
+    st.tx = 0;
+    st.ty = 0;
+    st.tsx = 1;
+    st.tsy = 1;
+  }
   var lastSizeKey = "";
   var lastHitRectKey = "";
   var hitSyncRaf = 0;
@@ -120,9 +236,18 @@
     collapsed = want;
     var card = document.getElementById("card");
     if (!card) return;
+    if (!want) {
+      openPillIdx = -1;
+      clearTimeout(pillLeaveTimer);
+    }
+    card.classList.remove("anim-grow", "anim-shrink");
+    void card.offsetWidth;
     card.classList.toggle("collapsed", collapsed);
+    if (!prefersReduced()) {
+      card.classList.add(collapsed ? "anim-shrink" : "anim-grow");
+    }
     if (!collapsed) syncWindowSize();
-    pumpHitRectDuringTransition(collapsed ? 380 : 540);
+    pumpHitRectDuringTransition(collapsed ? 320 : 440);
   }
 
   function svgEl(pathD, extraAttrs) {
@@ -146,10 +271,20 @@
     return svg;
   }
 
-  function makePillBtn(opts) {
+  function syncCapsuleOpenLabels() {
+    var wrap = document.getElementById("capsuleActions");
+    if (!wrap) return;
+    var btns = wrap.querySelectorAll(".pill-btn");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle("label-open", i === openPillIdx);
+    }
+  }
+
+  function makePillBtn(opts, idx) {
     var btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "pill-btn" + (opts.tone ? " " + opts.tone : "");
+    btn.className = "pill-btn" + (opts.tone ? " " + opts.tone : "") + (idx === openPillIdx ? " label-open" : "");
+    btn.setAttribute("data-pill-idx", String(idx));
     btn.setAttribute("aria-label", opts.label);
     btn.title = opts.label;
     btn.appendChild(svgEl(opts.icon, opts.iconClass ? { class: opts.iconClass } : null));
@@ -213,7 +348,7 @@
         label: "允许控制",
         tone: "emerald",
         onClick: function () { decideWithPreset(first, "allowControl"); }
-      }));
+      }, 0));
       wrap.appendChild(makePillBtn({
         icon: ["M18 6 6 18", "M6 6l12 12"],
         label: "拒绝",
@@ -222,13 +357,13 @@
           if (first.pendingApproval) act("host_session_decision", { sessionId: sid, decision: "reject" });
           else act("host_session_downgrade_watch", { sessionId: sid });
         }
-      }));
+      }, 1));
       wrap.appendChild(makePillBtn({
         icon: "m18 15-6-6-6 6",
         label: "展开",
         iconClass: "chevron flip",
         onClick: function () { setCollapsed(false); }
-      }));
+      }, 2));
     } else {
       var isControl = !!p.control;
       wrap.appendChild(makePillBtn({
@@ -244,19 +379,19 @@
             act("host_session_grant_permissions", { sessionId: sid, permissions: next });
           }
         }
-      }));
+      }, 0));
       wrap.appendChild(makePillBtn({
         icon: ["M12 2v10", "M18.4 6.6a9 9 0 1 1-12.77.04"],
         label: "断开",
         tone: "danger",
         onClick: function () { act("host_session_disconnect", { sessionId: sid }); }
-      }));
+      }, 1));
       wrap.appendChild(makePillBtn({
         icon: "m18 15-6-6-6 6",
         label: "展开",
         iconClass: "chevron flip",
         onClick: function () { setCollapsed(false); }
-      }));
+      }, 2));
     }
   }
 
@@ -352,7 +487,8 @@
           var popKey = sid + ":preset:" + key;
           var btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "act-btn" + (!uacDisabled && preset[key] ? " on" : "") + (lastPopKey === popKey ? " pop" : "");
+          btn.className = "act-btn" + (!uacDisabled && preset[key] ? " on" : "");
+          if (lastPopKey === popKey) kickPermPop(btn);
           btn.textContent = pair[1];
           if (uacDisabled) {
             btn.disabled = true;
@@ -417,7 +553,8 @@
           var popKey = sid + ":perm:" + key;
           var btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "act-btn" + (!uacDisabled && p[key] ? " on" : "") + (lastPopKey === popKey ? " pop" : "");
+          btn.className = "act-btn" + (!uacDisabled && p[key] ? " on" : "");
+          if (lastPopKey === popKey) kickPermPop(btn);
           btn.textContent = pair[1];
           if (uacDisabled) {
             btn.disabled = true;
@@ -425,9 +562,7 @@
           } else {
             btn.onclick = function () {
               triggerPop(popKey);
-              btn.classList.remove("pop");
-              void btn.offsetWidth;
-              btn.classList.add("pop");
+              kickPermPop(btn);
               var next = Object.assign({}, p);
               next[key] = !p[key];
               if (!uacAvailable) next.adminUac = false;
@@ -527,6 +662,87 @@
         dragging = false;
       });
     }
+    var capsuleActions = document.getElementById("capsuleActions");
+    if (capsuleActions) {
+      capsuleActions.addEventListener("pointerover", function (e) {
+        var btn = e.target && typeof e.target.closest === "function" ? e.target.closest(".pill-btn") : null;
+        if (!btn) return;
+        clearTimeout(pillLeaveTimer);
+        var idx = Number(btn.getAttribute("data-pill-idx"));
+        if (!Number.isNaN(idx) && openPillIdx !== idx) {
+          openPillIdx = idx;
+          syncCapsuleOpenLabels();
+        }
+      });
+      capsuleActions.addEventListener("pointerout", function (e) {
+        var fromBtn = e.target && typeof e.target.closest === "function" ? e.target.closest(".pill-btn") : null;
+        if (!fromBtn) return;
+        var toBtn = e.relatedTarget && typeof e.relatedTarget.closest === "function" ? e.relatedTarget.closest(".pill-btn") : null;
+        if (toBtn === fromBtn) return;
+        clearTimeout(pillLeaveTimer);
+        pillLeaveTimer = setTimeout(function () {
+          openPillIdx = -1;
+          syncCapsuleOpenLabels();
+        }, 60);
+      });
+      capsuleActions.addEventListener("focusin", function (e) {
+        var btn = e.target && typeof e.target.closest === "function" ? e.target.closest(".pill-btn") : null;
+        if (!btn) return;
+        clearTimeout(pillLeaveTimer);
+        var idx = Number(btn.getAttribute("data-pill-idx"));
+        if (!Number.isNaN(idx)) {
+          openPillIdx = idx;
+          syncCapsuleOpenLabels();
+        }
+      });
+      capsuleActions.addEventListener("focusout", function (e) {
+        var nextBtn = e.relatedTarget && typeof e.relatedTarget.closest === "function" ? e.relatedTarget.closest(".pill-btn") : null;
+        if (nextBtn) return;
+        clearTimeout(pillLeaveTimer);
+        pillLeaveTimer = setTimeout(function () {
+          openPillIdx = -1;
+          syncCapsuleOpenLabels();
+        }, 60);
+      });
+    }
+
+    document.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0 || prefersReduced()) return;
+      var btn = e.target && typeof e.target.closest === "function" ? e.target.closest(BTN_SELECTOR) : null;
+      if (!btn || btn.disabled) return;
+      pressedBtn = btn;
+      pressOrigin = { x: e.clientX, y: e.clientY };
+      var st = ensureBtnSpring(btn);
+      st.tx = 0;
+      st.ty = 0;
+      st.tsx = BASE_PRESS_SCALE;
+      st.tsy = BASE_PRESS_SCALE;
+    }, true);
+    window.addEventListener("pointermove", function (e) {
+      if (!pressedBtn || !pressOrigin || prefersReduced()) return;
+      var dx = 2 * Math.tanh((e.clientX - pressOrigin.x) / 28);
+      var dy = 2 * Math.tanh((e.clientY - pressOrigin.y) / 28);
+      var nx = dx / 2;
+      var ny = dy / 2;
+      var axisDelta = (Math.abs(nx) - Math.abs(ny)) * 0.015;
+      var stretchX = 1 + axisDelta;
+      var stretchY = 1 / stretchX;
+      var st = ensureBtnSpring(pressedBtn);
+      st.tx = dx;
+      st.ty = dy;
+      st.tsx = BASE_PRESS_SCALE * stretchX;
+      st.tsy = BASE_PRESS_SCALE * stretchY;
+    });
+    document.addEventListener("pointerout", function (e) {
+      if (!pressedBtn) return;
+      if (e.target === pressedBtn && (!e.relatedTarget || !pressedBtn.contains(e.relatedTarget))) {
+        releasePressedBtn();
+      }
+    }, true);
+    window.addEventListener("pointerup", releasePressedBtn);
+    window.addEventListener("pointercancel", releasePressedBtn);
+    window.addEventListener("blur", releasePressedBtn);
+
     var card = document.getElementById("card");
     if (card) {
       if (typeof ResizeObserver === "function") {

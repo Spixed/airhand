@@ -181,14 +181,12 @@ export function FluidTooltipGroup({
       if (btnRect.width === 0 && btnRect.height === 0) continue;
       const labelEl = labelRefs.current.get(id);
       if (labelEl) labelEl.style.width = "";
-      const measuredW = labelEl ? Math.ceil(labelEl.offsetWidth) : Math.max(44, entry.label.length * 10 + 20);
-      const measuredH = labelEl ? Math.ceil(labelEl.offsetHeight) || PILL_HEIGHT_PX : PILL_HEIGHT_PX;
-      const box = computeCapsuleBox(btnRect, Math.max(28, measuredW), measuredH, curPlacement);
+      const measuredW = labelEl ? Math.ceil(labelEl.offsetWidth) + 2 : Math.max(44, entry.label.length * 10 + 22);
+      const box = computeCapsuleBox(btnRect, Math.max(28, measuredW), PILL_HEIGHT_PX, curPlacement);
       nextBoxes.set(id, box);
       if (labelEl) {
         labelEl.style.transform = `translate3d(${box.x}px, ${box.y}px, 0)`;
-        labelEl.style.width = `${box.width}px`;
-        labelEl.style.height = `${box.height}px`;
+        labelEl.style.width = `${Math.max(24, box.width - 2)}px`;
       }
     }
     boxesRef.current = nextBoxes;
@@ -439,7 +437,7 @@ export function FluidTooltipGroup({
               "dark:bg-[#26262a] dark:text-[#f4f4f5] dark:border-[#3f3f46]",
             )}
           >
-            <div ref={trackRef} className="pointer-events-none absolute top-0 left-0 h-0 w-0">
+            <div ref={trackRef} className="pointer-events-none absolute inset-0">
               {itemList.map((item) => (
                 <span
                   key={item.id}
@@ -447,7 +445,7 @@ export function FluidTooltipGroup({
                     if (el) labelRefs.current.set(item.id, el);
                     else labelRefs.current.delete(item.id);
                   }}
-                  className="pointer-events-none absolute top-0 left-0 inline-flex h-[26px] w-max items-center justify-center whitespace-nowrap px-2.5 text-[11.5px] font-medium leading-none transition-opacity duration-150"
+                  className="pointer-events-none absolute top-0 left-0 flex h-full w-max items-center justify-center whitespace-nowrap px-2.5 py-0 text-[11.5px] font-medium leading-none transition-opacity duration-150"
                 >
                   {item.label}
                 </span>

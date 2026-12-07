@@ -67,12 +67,13 @@
       border: 1px solid var(--border);
       border-radius: 16px;
       padding: 10px 12px;
+      transform-origin: bottom right;
       transform: translateZ(0);
       backface-visibility: hidden;
       transition:
-        width 0.5s cubic-bezier(.34,1.35,.45,1),
-        border-radius 0.5s cubic-bezier(.34,1.35,.45,1),
-        padding 0.5s cubic-bezier(.34,1.35,.45,1),
+        width 0.4s cubic-bezier(.34,1.22,.45,1),
+        border-radius 0.4s cubic-bezier(.34,1.22,.45,1),
+        padding 0.4s cubic-bezier(.34,1.22,.45,1),
         background 0.14s ease;
     }
     .card:hover {
@@ -85,10 +86,24 @@
       padding: 5px 7px 5px 11px;
       border-radius: 22px;
       transition:
-        width 0.35s cubic-bezier(.32,.72,0,1),
-        border-radius 0.35s cubic-bezier(.32,.72,0,1),
-        padding 0.35s cubic-bezier(.32,.72,0,1),
+        width 0.28s cubic-bezier(.32,.72,0,1),
+        border-radius 0.28s cubic-bezier(.32,.72,0,1),
+        padding 0.28s cubic-bezier(.32,.72,0,1),
         background 0.14s ease;
+    }
+    @keyframes card-grow {
+      0% { transform: scale(0.93) translateZ(0); }
+      100% { transform: scale(1) translateZ(0); }
+    }
+    @keyframes card-shrink {
+      0% { transform: scale(1.03) translateZ(0); }
+      100% { transform: scale(1) translateZ(0); }
+    }
+    .card.anim-grow {
+      animation: card-grow 0.4s cubic-bezier(.34,1.22,.45,1);
+    }
+    .card.anim-shrink {
+      animation: card-shrink 0.28s cubic-bezier(.32,.72,0,1);
     }
 
     /* 收起态胶囊行 */
@@ -101,11 +116,11 @@
       opacity: 0;
       overflow: hidden;
       pointer-events: none;
-      transform: translateY(-8px);
+      transform: translateY(-6px);
       cursor: grab;
       transition:
-        opacity 0.15s ease-out,
-        transform 0.15s ease-out,
+        opacity 0.14s ease-out,
+        transform 0.16s ease-out,
         max-height 0.22s ease-out;
     }
     .capsule:active { cursor: grabbing; }
@@ -115,9 +130,9 @@
       pointer-events: auto;
       transform: translateY(0);
       transition:
-        opacity 0.25s ease-out 0.08s,
-        transform 0.35s cubic-bezier(.32,.72,0,1) 0.05s,
-        max-height 0.35s cubic-bezier(.32,.72,0,1);
+        opacity 0.22s ease-out 0.06s,
+        transform 0.28s cubic-bezier(.32,.72,0,1) 0.03s,
+        max-height 0.28s cubic-bezier(.32,.72,0,1);
     }
     .capsule-left {
       display: flex;
@@ -142,7 +157,7 @@
       flex-shrink: 0;
     }
 
-    /* 胶囊图标按钮（hover 滑出短文本标签） */
+    /* 胶囊图标按钮（hover 滑出统一紧凑定宽短文本标签，动效由 JS 弹簧统一驱动） */
     .pill-btn {
       display: inline-flex;
       align-items: center;
@@ -153,34 +168,34 @@
       border-radius: 999px;
       background: transparent;
       color: var(--muted);
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
+      will-change: transform;
       transition:
         background 0.14s ease,
         color 0.14s ease,
-        border-color 0.14s ease,
-        transform 0.24s cubic-bezier(.34,1.35,.45,1);
-    }
-    .pill-btn:active:not(:disabled) {
-      transform: scale(0.94);
+        border-color 0.14s ease;
     }
     .pill-btn:hover,
-    .pill-btn:focus-visible {
+    .pill-btn:focus-visible,
+    .pill-btn.label-open {
       background: var(--surface);
       border-color: var(--border);
       color: var(--text);
       outline: none;
     }
     .pill-btn.emerald:hover,
-    .pill-btn.emerald:focus-visible {
+    .pill-btn.emerald:focus-visible,
+    .pill-btn.emerald.label-open {
       background: var(--emerald-soft);
       border-color: var(--emerald-border);
       color: var(--emerald);
     }
     .pill-btn.danger:hover,
-    .pill-btn.danger:focus-visible {
+    .pill-btn.danger:focus-visible,
+    .pill-btn.danger.label-open {
       background: var(--danger-soft);
       border-color: var(--danger-border);
       color: var(--danger);
@@ -191,31 +206,32 @@
     }
     .pill-label {
       display: inline-block;
-      max-width: 0;
+      width: 0;
       opacity: 0;
       overflow: hidden;
       padding-left: 0;
+      text-align: center;
+      text-overflow: ellipsis;
       transition:
-        max-width 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-        opacity 0.16s ease,
-        padding-left 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+        width 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 0.15s ease,
+        padding-left 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     }
-    .pill-btn:hover .pill-label,
-    .pill-btn:focus-visible .pill-label {
-      max-width: 72px;
+    .pill-btn.label-open .pill-label {
+      width: 52px;
       opacity: 1;
       padding-left: 4px;
     }
 
-    /* 展开态网格容器 */
+    /* 展开态网格容器（glisse/menu 一体弹性生长与收起裁剪） */
     .drawer {
       display: grid;
       grid-template-rows: 1fr;
-      transition: grid-template-rows 0.5s cubic-bezier(.34,1.35,.45,1);
+      transition: grid-template-rows 0.4s cubic-bezier(.34,1.22,.45,1);
     }
     .card.collapsed .drawer {
       grid-template-rows: 0fr;
-      transition: grid-template-rows 0.35s cubic-bezier(.32,.72,0,1);
+      transition: grid-template-rows 0.28s cubic-bezier(.32,.72,0,1);
     }
     .drawer-inner {
       overflow: hidden;
@@ -234,15 +250,15 @@
       opacity: 1;
       transform: translateY(0);
       transition:
-        opacity 0.3s ease-out 0.1s,
-        transform 0.5s cubic-bezier(.34,1.35,.45,1) 0.1s;
+        opacity 0.26s ease-out 0.06s,
+        transform 0.4s cubic-bezier(.34,1.22,.45,1) 0.04s;
     }
     .card.collapsed .header {
       opacity: 0;
       transform: translateY(8px);
       transition:
-        opacity 0.15s ease-out,
-        transform 0.25s ease-out;
+        opacity 0.14s ease-out,
+        transform 0.22s ease-out;
     }
     .header:active { cursor: grabbing; }
     .header-right {
@@ -264,14 +280,11 @@
       color: var(--muted);
       cursor: pointer;
       flex-shrink: 0;
+      will-change: transform;
       transition:
         background 0.12s,
         color 0.12s,
-        border-color 0.12s,
-        transform 0.24s cubic-bezier(.34,1.35,.45,1);
-    }
-    .icon-btn:active:not(:disabled) {
-      transform: scale(0.94);
+        border-color 0.12s;
     }
     .icon-btn:hover {
       background: var(--surface);
@@ -279,11 +292,11 @@
       color: var(--text);
     }
     .chevron {
-      transition: transform 0.28s cubic-bezier(.34,1.35,.45,1);
+      transition: transform 0.28s cubic-bezier(.34,1.22,.45,1);
     }
     .card:not(.collapsed) .chevron.flip {
       transform: rotate(180deg);
-      transition: transform 0.34s cubic-bezier(.34,1.35,.45,1) 0.14s;
+      transition: transform 0.34s cubic-bezier(.34,1.22,.45,1) 0.1s;
     }
     .card.collapsed .chevron.flip {
       transform: rotate(0deg);
@@ -327,8 +340,8 @@
       opacity: 1;
       transform: translateY(0);
       transition:
-        opacity 0.28s ease-out calc(var(--row-i, 0) * 40ms + 100ms),
-        transform 0.5s cubic-bezier(.34,1.35,.45,1) calc(var(--row-i, 0) * 40ms + 100ms);
+        opacity 0.24s ease-out calc(var(--row-i, 0) * 35ms + 70ms),
+        transform 0.4s cubic-bezier(.34,1.22,.45,1) calc(var(--row-i, 0) * 35ms + 70ms);
     }
     .card.collapsed .session {
       opacity: 0;
@@ -398,23 +411,11 @@
       padding: 6px 8px;
       border-radius: 8px;
       cursor: pointer;
+      will-change: transform;
       transition:
         background 0.14s,
         border-color 0.14s,
-        color 0.14s,
-        transform 0.24s cubic-bezier(.34,1.35,.45,1);
-    }
-    button.act-btn:active:not(:disabled),
-    .actions button:active:not(:disabled) {
-      transform: scale(0.94);
-    }
-    @keyframes perm-pop {
-      0% { transform: scale(0.94); }
-      55% { transform: scale(1.05); }
-      100% { transform: scale(1); }
-    }
-    button.act-btn.pop {
-      animation: perm-pop 0.34s cubic-bezier(.34,1.35,.45,1);
+        color 0.14s;
     }
     button.act-btn:hover:not(:disabled) { background: var(--surface-hover); }
     button.act-btn:disabled { opacity: 0.42; cursor: not-allowed; }

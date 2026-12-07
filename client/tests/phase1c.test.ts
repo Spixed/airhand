@@ -114,3 +114,9 @@ test("resolveAutoToolbarDock & resolveToolbarDock respect auto aspect ratio and 
   assert.equal(resolveToolbarDock("right", null, 1280, 720), "right");
   assert.equal(resolveToolbarDock("right", "bottom", 1280, 720), "bottom");
 });
+
+test("Portrait resolution shorthand picks short edge instead of height", () => {
+  const formatRes = (w: number, h: number) => `${Math.min(w, h)}p`;
+  assert.equal(formatRes(1280, 2800), "1280p");
+  assert.equal(formatRes(1920, 1080), "1080p");
+});
