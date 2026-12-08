@@ -475,8 +475,9 @@ private fun TvKey(
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val fg = when {
-        focused -> Color(0xFF0B0D14)
+        focused -> Color(0xFF111113)
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+        accent -> MaterialTheme.colorScheme.onPrimary
         else -> MaterialTheme.colorScheme.onSurface
     }
     Row(

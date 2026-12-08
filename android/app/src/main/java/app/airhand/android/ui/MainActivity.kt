@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Devices
@@ -15,9 +16,12 @@ import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -33,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
@@ -44,6 +49,7 @@ import app.airhand.android.ui.phone.SettingsTab
 import app.airhand.android.ui.phone.ShareTab
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandTheme
+import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.tv.TvActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -143,30 +149,44 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = tab == MainActivity.TAB_CONNECT,
-                    onClick = { onTab(MainActivity.TAB_CONNECT) },
-                    icon = { Icon(if (tab == 0) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
-                    label = { Text(stringResource(R.string.tab_connect)) },
-                )
-                NavigationBarItem(
-                    selected = tab == MainActivity.TAB_SHARE,
-                    onClick = { onTab(MainActivity.TAB_SHARE) },
-                    icon = {
-                        BadgedBox(badge = { if (host.running) Badge() }) {
-                            @Suppress("DEPRECATION")
-                            Icon(if (tab == 1) Icons.AutoMirrored.Filled.ScreenShare else Icons.AutoMirrored.Outlined.ScreenShare, null)
-                        }
-                    },
-                    label = { Text(stringResource(R.string.tab_share)) },
-                )
-                NavigationBarItem(
-                    selected = tab == MainActivity.TAB_SETTINGS,
-                    onClick = { onTab(MainActivity.TAB_SETTINGS) },
-                    icon = { Icon(if (tab == 2) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
-                    label = { Text(stringResource(R.string.tab_settings)) },
-                )
+            val c = MaterialTheme.colorScheme
+            val navColors = NavigationBarItemDefaults.colors(
+                selectedIconColor = c.onSurface,
+                selectedTextColor = c.onSurface,
+                indicatorColor = c.surfaceContainerHigh,
+                unselectedIconColor = c.onSurfaceVariant,
+                unselectedTextColor = c.onSurfaceVariant,
+            )
+            Column {
+                HorizontalDivider(thickness = 1.dp, color = c.outlineVariant)
+                NavigationBar(containerColor = c.surfaceContainerLow) {
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_CONNECT,
+                        onClick = { onTab(MainActivity.TAB_CONNECT) },
+                        icon = { Icon(if (tab == 0) Icons.Filled.Devices else Icons.Outlined.Devices, null) },
+                        label = { Text(stringResource(R.string.tab_connect)) },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_SHARE,
+                        onClick = { onTab(MainActivity.TAB_SHARE) },
+                        icon = {
+                            BadgedBox(badge = { if (host.running) Badge(containerColor = Brand.emerald) }) {
+                                @Suppress("DEPRECATION")
+                                Icon(if (tab == 1) Icons.AutoMirrored.Filled.ScreenShare else Icons.AutoMirrored.Outlined.ScreenShare, null)
+                            }
+                        },
+                        label = { Text(stringResource(R.string.tab_share)) },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainActivity.TAB_SETTINGS,
+                        onClick = { onTab(MainActivity.TAB_SETTINGS) },
+                        icon = { Icon(if (tab == 2) Icons.Filled.Settings else Icons.Outlined.Settings, null) },
+                        label = { Text(stringResource(R.string.tab_settings)) },
+                        colors = navColors,
+                    )
+                }
             }
         },
     ) { padding ->

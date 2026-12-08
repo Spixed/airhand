@@ -25,6 +25,7 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
 import app.airhand.android.ui.phone.presetName
+import app.airhand.android.ui.theme.airhandSwitchColors
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -102,7 +103,7 @@ fun QualityControls(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(stringResource(R.string.quality_adaptive), style = MaterialTheme.typography.bodyLarge)
-            Switch(checked = quality.adaptive, onCheckedChange = { onChange(quality.copy(adaptive = it)) })
+            Switch(checked = quality.adaptive, onCheckedChange = { onChange(quality.copy(adaptive = it)) }, colors = airhandSwitchColors())
         }
 
         Spacer(Modifier.height(8.dp))

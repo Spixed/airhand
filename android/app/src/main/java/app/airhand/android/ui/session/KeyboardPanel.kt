@@ -90,14 +90,15 @@ import kotlinx.coroutines.launch
 /** 底部键盘面板状态：完全独立于系统 IME 的 imeVisible 生命周期，切换 Tab 或打开编辑器不会卸载状态 */
 enum class KeyboardPanelMode { CLOSED, IME, SHORTCUTS, PC_KEYBOARD }
 
-private val PanelBg = Color(0xFF181B20)
-private val PanelBorder = Color(0xFF2B313B)
-private val KeyBg = Color(0xFF262B33)
-private val KeyBgPressed = Color(0xFF3B82F6)
-private val BlueAccent = Color(0xFF3B82F6)
-private val BluePrimary = Color(0xFF2563EB)
-private val BlueSoft = Color(0x283B82F6)
-private val MutedText = Color(0xFF9CA3AF)
+private val PanelBg = Color(0xFF161618)
+private val PanelBorder = Color(0xFF2A2A2E)
+private val KeyBg = Color(0xFF26262A)
+private val KeyBgPressed = Color(0xFF52525B)
+private val AccentWhite = Color(0xFFFAFAFA)
+private val AccentInk = Color(0xFF111113)
+private val SoftHighlight = Color(0x24FAFAFA)
+private val MutedText = Color(0xFFA1A1AA)
+private val MutedDim = Color(0xFF52525B)
 private val DangerRed = Color(0xFFEF4444)
 
 private data class PcKeyDef(
@@ -274,7 +275,7 @@ private fun PanelTab(title: String, selected: Boolean, height: Dp, onClick: () -
     ) {
         Text(
             title,
-            color = if (selected) BlueAccent else MutedText,
+            color = if (selected) AccentWhite else MutedText,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -286,7 +287,7 @@ private fun PanelTab(title: String, selected: Boolean, height: Dp, onClick: () -
                     .width(24.dp)
                     .height(2.5.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(BlueAccent),
+                    .background(AccentWhite),
             )
         }
     }
@@ -328,14 +329,14 @@ private fun ShortcutEditHeader(
         Row(
             Modifier
                 .clip(RoundedCornerShape(7.dp))
-                .background(BluePrimary)
+                .background(AccentWhite)
                 .clickable(onClick = onDone)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(Icons.Outlined.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
-            Text(stringResource(R.string.shortcuts_done), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Icon(Icons.Outlined.Check, null, tint = AccentInk, modifier = Modifier.size(14.dp))
+            Text(stringResource(R.string.shortcuts_done), color = AccentInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -370,10 +371,10 @@ private fun ShortcutsGridTab(
                         .fillMaxWidth()
                         .height(cardH)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(BlueSoft)
+                        .background(SoftHighlight)
                         .drawBehind {
                             drawRoundRect(
-                                color = BlueAccent,
+                                color = AccentWhite,
                                 style = Stroke(
                                     width = 1.5.dp.toPx(),
                                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
@@ -385,8 +386,8 @@ private fun ShortcutsGridTab(
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Outlined.Add, null, tint = BlueAccent, modifier = Modifier.size(16.dp))
-                        Text(stringResource(R.string.shortcuts_add_short), color = BlueAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Outlined.Add, null, tint = AccentWhite, modifier = Modifier.size(16.dp))
+                        Text(stringResource(R.string.shortcuts_add_short), color = AccentWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             } else {
@@ -395,14 +396,14 @@ private fun ShortcutsGridTab(
                         .fillMaxWidth()
                         .height(cardH)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(BlueSoft)
-                        .border(1.dp, BlueAccent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .background(SoftHighlight)
+                        .border(1.dp, AccentWhite.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                         .clickable(onClick = onEnterEdit),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Outlined.Edit, null, tint = BlueAccent, modifier = Modifier.size(15.dp))
-                        Text(stringResource(R.string.shortcuts_edit_short), color = BlueAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Outlined.Edit, null, tint = AccentWhite, modifier = Modifier.size(15.dp))
+                        Text(stringResource(R.string.shortcuts_edit_short), color = AccentWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -459,7 +460,7 @@ private fun ShortcutsGridTab(
                             Icon(
                                 Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                                 stringResource(R.string.shortcuts_move_left),
-                                tint = if (idx > 0) MutedText else Color(0xFF4B5563),
+                                tint = if (idx > 0) MutedText else MutedDim,
                                 modifier = Modifier
                                     .size(16.dp)
                                     .clip(CircleShape)
@@ -468,7 +469,7 @@ private fun ShortcutsGridTab(
                             Icon(
                                 Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                                 stringResource(R.string.shortcuts_move_right),
-                                tint = if (idx < shortcuts.lastIndex) MutedText else Color(0xFF4B5563),
+                                tint = if (idx < shortcuts.lastIndex) MutedText else MutedDim,
                                 modifier = Modifier
                                     .size(16.dp)
                                     .clip(CircleShape)
@@ -541,8 +542,8 @@ private fun PcKeyboardTab(
                 Modifier
                     .height(modH)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(if (comboMode) BlueSoft else KeyBg)
-                    .then(if (comboMode) Modifier.border(1.dp, BlueAccent, RoundedCornerShape(7.dp)) else Modifier)
+                    .background(if (comboMode) SoftHighlight else KeyBg)
+                    .then(if (comboMode) Modifier.border(1.dp, AccentWhite, RoundedCornerShape(7.dp)) else Modifier)
                     .clickable {
                         val next = !comboMode
                         comboMode = next
@@ -561,12 +562,12 @@ private fun PcKeyboardTab(
                     Modifier
                         .size(14.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(if (comboMode) BlueAccent else Color.Transparent)
-                        .border(1.5.dp, if (comboMode) BlueAccent else MutedText, RoundedCornerShape(3.dp)),
+                        .background(if (comboMode) AccentWhite else Color.Transparent)
+                        .border(1.5.dp, if (comboMode) AccentWhite else MutedText, RoundedCornerShape(3.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (comboMode) {
-                        Icon(Icons.Outlined.Check, null, tint = Color.White, modifier = Modifier.size(11.dp))
+                        Icon(Icons.Outlined.Check, null, tint = AccentInk, modifier = Modifier.size(11.dp))
                     }
                 }
                 Text(stringResource(R.string.kb_combo_mode), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
@@ -644,7 +645,7 @@ private fun PcKeyboardTab(
                         .width(if (active) 20.dp else 10.dp)
                         .height(3.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(if (active) BlueAccent else Color(0xFF4B5563))
+                        .background(if (active) AccentWhite else MutedDim)
                         .clickable { scope.launch { pagerState.animateScrollToPage(idx) } },
                 )
             }
@@ -664,20 +665,20 @@ private fun PcModKeyButton(
     val shape = RoundedCornerShape(7.dp)
     val bg = when {
         pressed -> KeyBgPressed
-        selected -> BlueSoft
+        selected -> SoftHighlight
         else -> KeyBg
     }
     Box(
         modifier = modifier
             .clip(shape)
             .background(bg)
-            .then(if (selected) Modifier.border(1.5.dp, BlueAccent, shape) else Modifier)
+            .then(if (selected) Modifier.border(1.5.dp, AccentWhite, shape) else Modifier)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (selected) BlueAccent else Color.White,
+            color = if (selected) AccentWhite else Color.White,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -758,7 +759,7 @@ fun ShortcutRecorderOverlay(
     val hScroll = rememberScrollState()
 
     Surface(
-        color = Color(0xFF111418),
+        color = AccentInk,
         modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         Column(Modifier.fillMaxSize()) {
@@ -793,7 +794,7 @@ fun ShortcutRecorderOverlay(
                         onSave(ShortcutItem("custom_${System.nanoTime()}", name, keys, ""))
                     },
                     enabled = recorded.isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = BluePrimary, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentWhite, contentColor = AccentInk),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     Text(stringResource(R.string.save), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -839,7 +840,7 @@ fun ShortcutRecorderOverlay(
                                 onClick = { recorded.clear() },
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                             ) {
-                                Text(stringResource(R.string.shortcuts_clear), color = BlueAccent, fontSize = 12.sp)
+                                Text(stringResource(R.string.shortcuts_clear), color = AccentWhite, fontSize = 12.sp)
                             }
                         }
                     }
@@ -855,7 +856,7 @@ fun ShortcutRecorderOverlay(
                         },
                         singleLine = true,
                         textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                        cursorBrush = SolidColor(BlueAccent),
+                        cursorBrush = SolidColor(AccentWhite),
                         decorationBox = { inner ->
                             Row(
                                 Modifier
@@ -863,7 +864,7 @@ fun ShortcutRecorderOverlay(
                                     .height(48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(KeyBg)
-                                    .border(1.dp, if (customName.isNotEmpty()) BlueAccent else PanelBorder, RoundedCornerShape(8.dp))
+                                    .border(1.dp, if (customName.isNotEmpty()) AccentWhite else PanelBorder, RoundedCornerShape(8.dp))
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -946,10 +947,10 @@ private fun RecorderMainPad(
                             .width((35f * key.weight).dp)
                             .height(34.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (selected) BluePrimary else KeyBg)
+                            .background(if (selected) AccentWhite else KeyBg)
                             .border(
                                 width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) Color(0xFF93C5FD) else PanelBorder,
+                                color = if (selected) AccentWhite else PanelBorder,
                                 shape = RoundedCornerShape(6.dp),
                             )
                             .clickable {
@@ -963,7 +964,7 @@ private fun RecorderMainPad(
                     ) {
                         Text(
                             label,
-                            color = Color.White,
+                            color = if (selected) AccentInk else Color.White,
                             fontSize = if (label.length >= 4) 10.sp else 11.5.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
@@ -987,10 +988,10 @@ private fun RecorderNumPad(recorded: MutableList<String>) {
                             .width((40f * key.weight).dp)
                             .height(34.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (selected) BluePrimary else KeyBg)
+                            .background(if (selected) AccentWhite else KeyBg)
                             .border(
                                 width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) Color(0xFF93C5FD) else PanelBorder,
+                                color = if (selected) AccentWhite else PanelBorder,
                                 shape = RoundedCornerShape(6.dp),
                             )
                             .clickable {
@@ -1004,7 +1005,7 @@ private fun RecorderNumPad(recorded: MutableList<String>) {
                     ) {
                         Text(
                             key.label,
-                            color = Color.White,
+                            color = if (selected) AccentInk else Color.White,
                             fontSize = if (key.label.length >= 4) 10.sp else 11.5.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,

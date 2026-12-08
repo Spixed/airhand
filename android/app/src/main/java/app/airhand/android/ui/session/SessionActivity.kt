@@ -60,6 +60,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.OsKind
+import app.airhand.android.data.OrientationMode
 import app.airhand.android.host.SessionKeepAliveService
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
@@ -82,7 +83,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val keyboardOpen = mutableStateOf(false)
     private val orientation = ScreenOrientation()
     private val landscape = mutableStateOf(true)
-    private var autoRotate = true
+    private var orientationMode = OrientationMode.AUTO
     private var manualLandscape: Boolean? = null
 
     override val keyboard = KeyboardController(
@@ -116,18 +117,18 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 showCursor = false
             }
         }
-        // 横竖屏：默认跟随手机重力感应自动旋转，也可在设置里关闭改为跟随对方画面方向，或菜单里手动切换；电视保持横屏
+        // 横竖屏：默认跟随手机方向（尊重系统方向锁），也可设为跟随对方画面方向、锁定横屏或锁定竖屏；电视保持横屏
         if (AirhandApp.isTv(this)) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
-            autoRotate = app.settings.value.autoRotate
+            orientationMode = app.settings.value.orientationMode
             landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             remoteSize(s.videoSize.value, s.displays.value, s.currentDisplay.value)?.let { (w, h) -> orientation.remote(w, h) }
             applyOrientation()
             lifecycleScope.launch {
                 app.settings.flow.collect { st ->
-                    if (autoRotate != st.autoRotate) {
-                        autoRotate = st.autoRotate
+                    if (orientationMode != st.orientationMode) {
+                        orientationMode = st.orientationMode
                         manualLandscape = null
                         applyOrientation()
                     }
@@ -136,7 +137,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             lifecycleScope.launch {
                 combine(s.videoSize, s.displays, s.currentDisplay, ::remoteSize).filterNotNull().collect { (w, h) ->
                     orientation.remote(w, h)
-                    if (!autoRotate) applyOrientation()
+                    if (orientationMode == OrientationMode.FOLLOW_REMOTE && manualLandscape == null) applyOrientation()
                 }
             }
         }
@@ -152,7 +153,21 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 if (tv) {
                     TvSession(s, view, onExit = ::exit)
                 } else {
-                    PhoneSession(s, view, keyboard, keyboardOpen, landscape.value, onRotate = ::rotate, onExit = ::exit)
+                    PhoneSession(
+                        s,
+                        view,
+                        keyboard,
+                        keyboardOpen,
+                        landscape.value,
+                        onRotate = ::rotate,
+                        onSelectOrientation = { mode ->
+                            manualLandscape = null
+                            orientationMode = mode
+                            app.updateSettings { it.copy(orientationMode = mode) }
+                            applyOrientation()
+                        },
+                        onExit = ::exit,
+                    )
                 }
             }
         }
@@ -164,17 +179,21 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     private fun applyOrientation() {
         val manual = manualLandscape
-        if (autoRotate && manual == null) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
-            landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            return
+        val target = when {
+            manual != null ->
+                if (manual) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            orientationMode == OrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_USER
+            orientationMode == OrientationMode.FOLLOW_REMOTE ->
+                if (orientation.landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            orientationMode == OrientationMode.LOCK_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            orientationMode == OrientationMode.LOCK_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_USER
         }
-        val wantLandscape = manual ?: orientation.landscape
-        landscape.value = wantLandscape
-        requestedOrientation = if (wantLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        requestedOrientation = target
+        landscape.value = when (target) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE -> true
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT -> false
+            else -> resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         }
     }
 
@@ -187,11 +206,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     /** 菜单里的“切到竖屏 / 切到横屏”：手动切到另一个方向 */
     private fun rotate() {
-        if (autoRotate) {
-            manualLandscape = !landscape.value
-        } else {
-            orientation.toggle()
-        }
+        manualLandscape = !landscape.value
         applyOrientation()
     }
 

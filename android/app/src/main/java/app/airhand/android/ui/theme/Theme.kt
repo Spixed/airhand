@@ -2,6 +2,8 @@ package app.airhand.android.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -13,69 +15,79 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import app.airhand.android.core.ThemeMode
 
-/** 工程软件单蓝强调色 + 语义状态色（移除紫青渐变，对齐桌面端浅色 / 中性深灰色板） */
+/** 极简黑白 + 翡翠绿语义状态色（对齐桌面端 Phase 1C 设计系统） */
 object Brand {
-    val accent = Color(0xFF2563EB)
-    val accentDark = Color(0xFF3B82F6)
-    val good = Color(0xFF16A34A)
-    val warn = Color(0xFFD97706)
-    val bad = Color(0xFFDC2626)
+    /** 严格仅用于在线/活跃状态点、运行徽标、Switch ON 轨道 */
+    val emerald = Color(0xFF10B981)
+    val good = Color(0xFF10B981)
+    val warn = Color(0xFFF59E0B)
+    val bad = Color(0xFFEF4444)
 }
 
 private val Dark = darkColorScheme(
-    primary = Brand.accentDark,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF1E3252),
-    onPrimaryContainer = Color(0xFFDBEAFE),
-    secondary = Color(0xFF9CA3AF),
-    onSecondary = Color(0xFF141619),
-    secondaryContainer = Color(0xFF262B33),
-    onSecondaryContainer = Color(0xFFF3F4F6),
-    background = Color(0xFF141619),
-    onBackground = Color(0xFFF3F4F6),
-    surface = Color(0xFF141619),
-    onSurface = Color(0xFFF3F4F6),
-    surfaceVariant = Color(0xFF262B33),
-    onSurfaceVariant = Color(0xFF9CA3AF),
-    surfaceContainerLowest = Color(0xFF141619),
-    surfaceContainerLow = Color(0xFF1A1D21),
-    surfaceContainer = Color(0xFF1E2228),
-    surfaceContainerHigh = Color(0xFF262B33),
-    surfaceContainerHighest = Color(0xFF2D333B),
-    outline = Color(0xFF3B434E),
-    outlineVariant = Color(0xFF2D333B),
+    primary = Color(0xFFFAFAFA),
+    onPrimary = Color(0xFF111113),
+    primaryContainer = Color(0xFF26262A),
+    onPrimaryContainer = Color(0xFFF4F4F5),
+    secondary = Color(0xFFA1A1AA),
+    onSecondary = Color(0xFF111113),
+    secondaryContainer = Color(0xFF26262A),
+    onSecondaryContainer = Color(0xFFF4F4F5),
+    background = Color(0xFF111113),
+    onBackground = Color(0xFFF4F4F5),
+    surface = Color(0xFF111113),
+    onSurface = Color(0xFFF4F4F5),
+    surfaceVariant = Color(0xFF26262A),
+    onSurfaceVariant = Color(0xFFA1A1AA),
+    surfaceContainerLowest = Color(0xFF111113),
+    surfaceContainerLow = Color(0xFF161618),
+    surfaceContainer = Color(0xFF1D1D20),
+    surfaceContainerHigh = Color(0xFF26262A),
+    surfaceContainerHighest = Color(0xFF2E2E33),
+    outline = Color(0xFF3F3F46),
+    outlineVariant = Color(0xFF2A2A2E),
     error = Brand.bad,
     onError = Color.White,
-    errorContainer = Color(0xFF451B1E),
+    errorContainer = Color(0xFF3B1518),
     onErrorContainer = Color(0xFFFECACA),
 )
 
 private val Light = lightColorScheme(
-    primary = Brand.accent,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFEFF6FF),
-    onPrimaryContainer = Color(0xFF1E3A8A),
-    secondary = Color(0xFF6B7280),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFEEF2F6),
-    onSecondaryContainer = Color(0xFF111827),
-    background = Color(0xFFFFFFFF),
-    onBackground = Color(0xFF111827),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF111827),
-    surfaceVariant = Color(0xFFEEF2F6),
-    onSurfaceVariant = Color(0xFF6B7280),
+    primary = Color(0xFF18181B),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFF0EFED),
+    onPrimaryContainer = Color(0xFF18181B),
+    secondary = Color(0xFF52525B),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFF0EFED),
+    onSecondaryContainer = Color(0xFF18181B),
+    background = Color(0xFFF5F5F4),
+    onBackground = Color(0xFF18181B),
+    surface = Color(0xFFF5F5F4),
+    onSurface = Color(0xFF18181B),
+    surfaceVariant = Color(0xFFF0EFED),
+    onSurfaceVariant = Color(0xFF52525B),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF3F5F8),
+    surfaceContainerLow = Color(0xFFFAFAFA),
     surfaceContainer = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFEEF2F6),
-    surfaceContainerHighest = Color(0xFFE5E7EB),
-    outline = Color(0xFFD1D5DB),
-    outlineVariant = Color(0xFFE5E7EB),
+    surfaceContainerHigh = Color(0xFFF0EFED),
+    surfaceContainerHighest = Color(0xFFE7E5E4),
+    outline = Color(0xFFD6D3D1),
+    outlineVariant = Color(0xFFE7E5E4),
     error = Brand.bad,
     onError = Color.White,
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF991B1B),
+)
+
+@Composable
+fun airhandSwitchColors(): SwitchColors = SwitchDefaults.colors(
+    checkedTrackColor = Brand.emerald,
+    checkedThumbColor = Color.White,
+    checkedBorderColor = Brand.emerald,
+    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
 )
 
 val Mono = FontFamily.Monospace

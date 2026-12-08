@@ -1,5 +1,6 @@
 package app.airhand.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,6 +47,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,14 +66,17 @@ import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
 
-/** 应用标志：渐变圆角方块 + 光标 */
+/** 应用标志：深石墨圆角方块 + 白色光标 */
 @Composable
 fun Logo(size: Dp = 36.dp) {
+    val shape = RoundedCornerShape(size * 0.24f)
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     Box(
         Modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.24f))
-            .background(Brand.accent),
+            .clip(shape)
+            .background(Color(0xFF18181B))
+            .then(if (dark) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(size * 1.5f))
@@ -87,14 +92,15 @@ fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {
     OsKind.UNKNOWN -> Icons.Outlined.Computer
 }
 
-/** 设备图标（按系统），放在圆形的底色里 */
+/** 设备图标（按系统），放在中性圆底里 */
 @Composable
-fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorScheme.primary) {
+fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorScheme.onSurface) {
     Box(
         Modifier
             .size(size)
             .clip(CircleShape)
-            .background(tint.copy(alpha = 0.14f)),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(osIcon(os), null, tint = tint, modifier = Modifier.size(size * 0.52f))
@@ -102,7 +108,7 @@ fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorSch
 }
 
 fun serverColor(s: ServerState): Color = when (s) {
-    ServerState.Connected -> Brand.good
+    ServerState.Connected -> Brand.emerald
     ServerState.Connecting -> Brand.warn
     is ServerState.Disconnected -> Brand.bad
 }
@@ -118,6 +124,7 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier,
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -136,7 +143,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
         style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
     )
 }

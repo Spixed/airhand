@@ -47,19 +47,52 @@ class SettingsTest {
         assertEquals(600, Settings.parse(JSONObject().put("touchScrollSpeed", 600)).touchScrollSpeed)
     }
 
-    /** 顶部状态浮窗、自动旋转与双击浮标开关键盘：默认值与持久化 */
+    /** 顶部状态浮窗、屏幕方向模式与双击浮标开关键盘：默认值与持久化 */
     @Test
     fun displayAndInteractionPreferences() {
         val def = Settings()
         assertFalse(def.showStats)
+        assertEquals(OrientationMode.AUTO, def.orientationMode)
         assertTrue(def.autoRotate)
         assertFalse(def.doubleTapKeyboard)
         val parsedEmpty = Settings.parse(JSONObject())
         assertFalse(parsedEmpty.showStats)
-        assertTrue(parsedEmpty.autoRotate)
+        assertEquals(OrientationMode.AUTO, parsedEmpty.orientationMode)
         assertFalse(parsedEmpty.doubleTapKeyboard)
-        val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
+        val custom = Settings(showStats = true, orientationMode = OrientationMode.LOCK_LANDSCAPE, doubleTapKeyboard = true)
         assertEquals(custom, Settings.parse(custom.toJson()))
+    }
+
+    /** orientationMode 四态序列化与旧版 autoRotate 字段向下兼容迁移 */
+    @Test
+    fun orientationModeSerializationAndLegacyMigration() {
+        for (mode in OrientationMode.entries) {
+            val json = Settings(orientationMode = mode).toJson()
+            assertEquals(mode.id, json.getString("orientationMode"))
+            assertFalse(json.has("autoRotate"))
+            assertEquals(mode, Settings.parse(json).orientationMode)
+        }
+
+        // 旧版 JSON 仅有 autoRotate 时平滑迁移
+        val legacyTrue = Settings.parse(JSONObject().put("autoRotate", true))
+        assertEquals(OrientationMode.AUTO, legacyTrue.orientationMode)
+        assertTrue(legacyTrue.autoRotate)
+
+        val legacyFalse = Settings.parse(JSONObject().put("autoRotate", false))
+        assertEquals(OrientationMode.FOLLOW_REMOTE, legacyFalse.orientationMode)
+        assertFalse(legacyFalse.autoRotate)
+
+        // 同时存在 orientationMode 与 autoRotate 时以 orientationMode 为准
+        val both = Settings.parse(
+            JSONObject()
+                .put("orientationMode", OrientationMode.LOCK_PORTRAIT.id)
+                .put("autoRotate", true),
+        )
+        assertEquals(OrientationMode.LOCK_PORTRAIT, both.orientationMode)
+
+        // 未知值回退到 AUTO
+        val unknown = Settings.parse(JSONObject().put("orientationMode", "unknown_future_mode"))
+        assertEquals(OrientationMode.AUTO, unknown.orientationMode)
     }
 
     @Test

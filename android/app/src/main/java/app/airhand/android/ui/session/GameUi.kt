@@ -97,6 +97,7 @@ import app.airhand.android.data.GameTemplate
 import app.airhand.android.data.KeyMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
+import app.airhand.android.ui.theme.airhandSwitchColors
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -141,7 +142,7 @@ fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
             Text(stringResource(R.string.game_show_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(16.dp))
-        Switch(checked = on && current != null, enabled = current != null, onCheckedChange = { games.setDevice(code, on = it, layout = current?.id) })
+        Switch(checked = on && current != null, enabled = current != null, onCheckedChange = { games.setDevice(code, on = it, layout = current?.id) }, colors = airhandSwitchColors())
     }
 
     Text(
@@ -504,7 +505,7 @@ private fun SwitchRow(title: String, desc: String?, checked: Boolean, onChange: 
             desc?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, colors = airhandSwitchColors())
     }
 }
 

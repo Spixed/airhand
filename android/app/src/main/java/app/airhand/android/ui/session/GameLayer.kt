@@ -143,9 +143,9 @@ class GameLayer(context: Context, private val view: RemoteView) : View(context) 
         line.color = Color.WHITE
         line.alpha = (255 * a * (if (pressed) 0.9f else 0.6f)).toInt()
         canvas.drawCircle(cx, cy, r, line)
-        // 切换着：外面再一圈主题色，手离开了也看得出它还按着
+        // 切换着：外面再一圈翡翠绿，手离开了也看得出它还按着
         if (k.mode == KeyMode.TOGGLE && pressed) {
-            line.color = ACCENT
+            line.color = ACTIVE_EMERALD
             line.alpha = 255
             line.strokeWidth = 3 * d
             canvas.drawCircle(cx, cy, r + 3 * d, line)
@@ -160,13 +160,15 @@ class GameLayer(context: Context, private val view: RemoteView) : View(context) 
         val w = text.measureText(label)
         val maxW = r0 * 1.5f
         if (w > maxW) text.textSize *= maxW / w
+        val fg = if (pressed) ACCENT_TEXT else Color.WHITE
+        text.color = fg
         text.alpha = (255 * max(a, 0.45f)).toInt()
         canvas.drawText(label, cx, cy - (text.descent() + text.ascent()) / 2, text)
         // 能转视角：下面一个小准星
         if (k.look) {
             val y = cy + r0 * 0.62f
             val s = max(2.5f * d, r0 * 0.09f)
-            line.color = Color.WHITE
+            line.color = fg
             line.alpha = (255 * max(a, 0.45f)).toInt()
             line.strokeWidth = 1.2f * d
             canvas.drawCircle(cx, y, s, line)
@@ -178,7 +180,7 @@ class GameLayer(context: Context, private val view: RemoteView) : View(context) 
             val y = cy - r0 * 0.64f
             val s = max(2.2f * d, r0 * 0.07f)
             if (pressed) {
-                fill.color = Color.WHITE
+                fill.color = fg
                 fill.alpha = 255
                 canvas.drawCircle(cx, y, s, fill)
             } else {
@@ -227,6 +229,7 @@ class GameLayer(context: Context, private val view: RemoteView) : View(context) 
                 fill.alpha = 230
                 canvas.drawCircle(lx, ly, r * 0.2f, fill)
             }
+            text.color = if (on) ACCENT_TEXT else Color.WHITE
             text.alpha = if (on) 255 else (255 * max(a, 0.45f) * 0.85f).toInt()
             canvas.drawText(labels[i], lx, ly - (text.descent() + text.ascent()) / 2, text)
         }
@@ -239,7 +242,9 @@ class GameLayer(context: Context, private val view: RemoteView) : View(context) 
     }
 
     companion object {
-        /** 主题色（[app.airhand.android.ui.theme.Brand.accent]） */
-        private val ACCENT = Color.rgb(0x5B, 0x7C, 0xFF)
+        /** 中性高对比高亮色（浅白）与反色文字 */
+        private val ACCENT = Color.rgb(0xFA, 0xFA, 0xFA)
+        private val ACCENT_TEXT = Color.rgb(0x11, 0x11, 0x13)
+        private val ACTIVE_EMERALD = Color.rgb(0x10, 0xB9, 0x81)
     }
 }

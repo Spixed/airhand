@@ -63,4 +63,18 @@ class ScreenOrientationTest {
         o.remote(1080, 2400)
         assertFalse(o.landscape)
     }
+
+    @Test
+    fun togglesAwayFromFollowRemoteAndResetsWhenOrientationChanges() {
+        val o = ScreenOrientation()
+        o.remote(1920, 1080)
+        assertTrue(o.landscape)
+        o.toggle()
+        assertFalse(o.landscape)
+        // 对方切成竖屏后再切回横屏，恢复跟随远端横屏
+        o.remote(1080, 1920)
+        assertFalse(o.landscape)
+        o.remote(1920, 1080)
+        assertTrue(o.landscape)
+    }
 }

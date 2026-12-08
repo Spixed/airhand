@@ -96,6 +96,7 @@ import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.serverColor
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.CodeStyle
+import app.airhand.android.ui.theme.airhandSwitchColors
 import kotlinx.coroutines.launch
 
 /**
@@ -183,6 +184,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 Switch(
                     checked = settings.allowRemoteAssist,
                     onCheckedChange = { app.setAllowRemoteAssist(it) },
+                    colors = airhandSwitchColors(),
                 )
             }
         }
@@ -200,10 +202,10 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         Modifier
                             .size(72.dp)
                             .clip(CircleShape)
-                            .background(Brand.accent),
+                            .background(MaterialTheme.colorScheme.primary),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(36.dp))
+                        Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(36.dp))
                     }
                     Spacer(Modifier.height(16.dp))
                     Text(stringResource(R.string.share_intro_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
@@ -284,7 +286,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                                         Modifier
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(if (v.permissions.control) Brand.good else Brand.warn),
+                                            .background(if (v.permissions.control) Brand.emerald else Brand.warn),
                                     )
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
@@ -304,7 +306,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                                             },
                                         ),
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (v.permissions.control) Brand.accent else Brand.warn,
+                                        color = if (v.permissions.control) Brand.emerald else Brand.warn,
                                     )
                                 }
                                 Spacer(Modifier.height(6.dp))

@@ -198,8 +198,15 @@
     <string name="av_sync_desc">Align picture and sound for videos, with extra control latency. Active while sound is playing.</string>
     <string name="show_stats">Show stats overlay</string>
     <string name="show_stats_desc">Show the path, codec, frame rate, resolution, bitrate, decoder, latency and stalled frames above the remote screen</string>
-    <string name="auto_rotate">Auto-rotate screen</string>
-    <string name="auto_rotate_desc">Follow your phone\'s physical orientation automatically; you can still rotate manually in the menu</string>
+    <string name="orientation_mode">Screen orientation</string>
+    <string name="orientation_auto">Follow device</string>
+    <string name="orientation_auto_desc">Rotate with your phone when system auto-rotate is on; respects system orientation lock</string>
+    <string name="orientation_follow_remote">Follow remote screen</string>
+    <string name="orientation_follow_remote_desc">Automatically match the remote display\'s landscape or portrait orientation</string>
+    <string name="orientation_lock_landscape">Lock landscape</string>
+    <string name="orientation_lock_landscape_desc">Always stay in landscape orientation during remote sessions</string>
+    <string name="orientation_lock_portrait">Lock portrait</string>
+    <string name="orientation_lock_portrait_desc">Always stay in portrait orientation during remote sessions</string>
     <string name="double_tap_keyboard">Double-tap menu button for keyboard</string>
     <string name="double_tap_keyboard_desc">Double-tap the floating button to toggle the keyboard (single-tap still opens the menu)</string>
     <string name="nav_keys">Navigation keys for phones</string>

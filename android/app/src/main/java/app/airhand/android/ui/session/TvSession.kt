@@ -304,7 +304,7 @@ private fun TvMenu(
         Modifier
             .fillMaxHeight()
             .width(380.dp)
-            .background(Color(0xF0101420))
+            .background(Color(0xF0161618))
             // 项目多，屏幕矮的电视上放不下：焦点移到哪一项就滚到哪一项
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 28.dp),
@@ -391,7 +391,7 @@ fun TvMenuItem(
     ) {
         val fg = when {
             focused && danger -> Brand.bad
-            focused -> Color(0xFF0B0D14)
+            focused -> Color(0xFF111113)
             danger -> Brand.bad
             else -> Color.White
         }

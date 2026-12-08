@@ -74,6 +74,18 @@ enum class WheelMode(val id: String) {
     }
 }
 
+/** 远程会话屏幕方向模式：跟随设备（尊重系统方向锁）/ 跟随对方画面 / 锁定横屏 / 锁定竖屏 */
+enum class OrientationMode(val id: String) {
+    AUTO("auto"),
+    FOLLOW_REMOTE("follow_remote"),
+    LOCK_LANDSCAPE("landscape"),
+    LOCK_PORTRAIT("portrait");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 data class Settings(
     /** 中转服务器 host:port */
     val server: String = BuildConfig.DEFAULT_SERVER,
@@ -105,8 +117,8 @@ data class Settings(
     val navKeys: Boolean = true,
     /** 远程画面上方显示状态信息（走的路、编码格式、帧率、分辨率、码率、解码器、解码耗时、延迟、抖动、卡顿帧） */
     val showStats: Boolean = false,
-    /** 手机上的远程画面跟着手机的方向（重力感应）横 / 竖；关掉时跟着对方的画面走。菜单里都可以手动换 */
-    val autoRotate: Boolean = true,
+    /** 远程会话屏幕方向模式（默认跟随设备并尊重系统方向锁）；菜单里都可以临时手动换 */
+    val orientationMode: OrientationMode = OrientationMode.AUTO,
     /** 双击悬浮圆钮直接呼出或收起虚拟键盘（单击仍打开菜单） */
     val doubleTapKeyboard: Boolean = false,
     /**
@@ -145,6 +157,9 @@ data class Settings(
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
+
+    /** 只读兼容旧版字段 */
+    val autoRotate: Boolean get() = orientationMode == OrientationMode.AUTO
 
     /** 传给 Rust 的 `trust`（`airhand_android::ctl::LinkSettings`） */
     fun trustJson(): Any =
@@ -192,7 +207,7 @@ data class Settings(
         .put("tvScale", tvScale.id)
         .put("navKeys", navKeys)
         .put("showStats", showStats)
-        .put("autoRotate", autoRotate)
+        .put("orientationMode", orientationMode.id)
         .put("doubleTapKeyboard", doubleTapKeyboard)
         .put("localCursor", localCursor)
         .put("reverseWheel", reverseWheel)
@@ -220,6 +235,12 @@ data class Settings(
         fun parse(o: JSONObject): Settings {
             val d = Settings()
             val tips = o.optJSONArray("tipsSeen")
+            val orientationMode = o.optStringOrNull("orientationMode")?.takeIf { it.isNotBlank() }?.let { OrientationMode.of(it) }
+                ?: if (o.has("autoRotate") && !o.isNull("autoRotate")) {
+                    if (o.optBoolean("autoRotate", true)) OrientationMode.AUTO else OrientationMode.FOLLOW_REMOTE
+                } else {
+                    d.orientationMode
+                }
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
                 fingerprint = o.optString("fingerprint", d.fingerprint),
@@ -237,7 +258,7 @@ data class Settings(
                 tvScale = ScaleMode.of(o.optStringOrNull("tvScale")),
                 navKeys = o.optBoolean("navKeys", d.navKeys),
                 showStats = o.optBoolean("showStats", d.showStats),
-                autoRotate = o.optBoolean("autoRotate", d.autoRotate),
+                orientationMode = orientationMode,
                 doubleTapKeyboard = o.optBoolean("doubleTapKeyboard", d.doubleTapKeyboard),
                 localCursor = o.optBoolean("localCursor", d.localCursor),
                 reverseWheel = o.optBoolean("reverseWheel", d.reverseWheel),

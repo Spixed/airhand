@@ -109,6 +109,7 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
+import app.airhand.android.data.OrientationMode
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -116,12 +117,15 @@ import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QualityControls
+import app.airhand.android.ui.phone.orientationModeDesc
+import app.airhand.android.ui.phone.orientationModeName
 import app.airhand.android.ui.phone.presetDesc
 import app.airhand.android.ui.phone.presetName
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.airhandSwitchColors
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -165,6 +169,7 @@ fun PhoneSession(
     keyboardOpen: MutableState<Boolean>,
     landscape: Boolean,
     onRotate: () -> Unit,
+    onSelectOrientation: (OrientationMode) -> Unit,
     onExit: () -> Unit,
 ) {
     val app = AirhandApp.instance
@@ -495,6 +500,7 @@ fun PhoneSession(
                             os = os,
                             settings = settings,
                             onUpdate = { update -> app.updateSettings(update) },
+                            onSelectOrientation = onSelectOrientation,
                             onClose = { menu = false },
                         )
                     }
@@ -646,7 +652,14 @@ private fun MenuHandle(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Brand.accent), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF18181B))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
                 androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), stringResource(R.string.menu), Modifier.size(44.dp))
             }
         }
@@ -845,12 +858,15 @@ private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: B
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = if (selected) c.primaryContainer else c.surfaceContainerHigh,
-        border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, c.primary) else null,
+        color = if (selected) c.surfaceContainerHigh else c.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(
+            if (selected) 1.5.dp else 1.dp,
+            if (selected) c.primary else c.outlineVariant,
+        ),
         modifier = modifier,
     ) {
         Column(Modifier.padding(14.dp)) {
-            Icon(icon, null, tint = if (selected) c.primary else c.onSurfaceVariant)
+            Icon(icon, null, tint = if (selected) c.onSurface else c.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(desc, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
@@ -885,13 +901,14 @@ private fun Action(
                 .background(
                     when {
                         danger -> c.errorContainer
-                        active -> c.primaryContainer
+                        active -> c.surfaceContainerHigh
                         else -> c.surfaceContainerHighest
                     },
-                ),
+                )
+                .then(if (active && !danger) Modifier.border(1.5.dp, c.primary, CircleShape) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = if (danger) c.error else if (active) c.primary else c.onSurface)
+            Icon(icon, null, tint = if (danger) c.error else c.onSurface)
         }
         Spacer(Modifier.height(6.dp))
         Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)
@@ -947,7 +964,7 @@ private fun SwapCtrlCommand(session: RemoteSession) {
     ListItem(
         headlineContent = { Text(stringResource(R.string.swap_ctrl_command)) },
         supportingContent = { Text(stringResource(R.string.swap_ctrl_command_desc)) },
-        trailingContent = { Switch(checked = on, onCheckedChange = session::setSwapCtrlCommand) },
+        trailingContent = { Switch(checked = on, onCheckedChange = session::setSwapCtrlCommand, colors = airhandSwitchColors()) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -1057,7 +1074,8 @@ private fun Quality(session: RemoteSession) {
     }
 }
 
-/** 分类 1：视频与画面（状态浮窗、自动旋转、适应屏幕、画质/编码、多屏切换、防窥模式） */
+/** 分类 1：视频与画面（状态浮窗、屏幕方向、适应屏幕、画质/编码、多屏切换、防窥模式） */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VideoCategoryPage(
     session: RemoteSession,
@@ -1065,6 +1083,7 @@ private fun VideoCategoryPage(
     os: OsKind,
     settings: Settings,
     onUpdate: ((Settings) -> Settings) -> Unit,
+    onSelectOrientation: (OrientationMode) -> Unit,
     onClose: () -> Unit,
 ) {
     val displays by session.displays.collectAsState()
@@ -1075,11 +1094,26 @@ private fun VideoCategoryPage(
         desc = stringResource(R.string.show_stats_desc),
         checked = settings.showStats,
     ) { v -> onUpdate { it.copy(showStats = v) } }
-    ToggleRow(
-        title = stringResource(R.string.auto_rotate),
-        desc = stringResource(R.string.auto_rotate_desc),
-        checked = settings.autoRotate,
-    ) { v -> onUpdate { it.copy(autoRotate = v) } }
+    Text(
+        stringResource(R.string.orientation_mode),
+        style = MaterialTheme.typography.bodyLarge,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 6.dp),
+    )
+    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OrientationMode.entries.forEach { m ->
+            FilterChip(
+                selected = settings.orientationMode == m,
+                onClick = { onSelectOrientation(m) },
+                label = { Text(orientationModeName(m)) },
+            )
+        }
+    }
+    Text(
+        orientationModeDesc(settings.orientationMode),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
+    )
     if (view.zoomed) {
         MenuRow(stringResource(R.string.menu_fit), stringResource(R.string.menu_fit_desc)) {
             view.fit()
@@ -1285,7 +1319,7 @@ private fun ToggleRow(title: String, desc: String, checked: Boolean, enabled: Bo
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(desc) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = onChange, enabled = enabled, colors = airhandSwitchColors()) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -1351,7 +1385,7 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         supportingContent = {
             Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
         },
-        trailingContent = { Switch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = s.usable) },
+        trailingContent = { Switch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = s.usable, colors = airhandSwitchColors()) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -1512,16 +1546,16 @@ private fun WatchOnlyPill(onRequestUpgrade: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Outlined.TouchApp, null, tint = Brand.accent, modifier = Modifier.size(16.dp))
+            Icon(Icons.Outlined.TouchApp, null, tint = Color.White, modifier = Modifier.size(16.dp))
             Text(stringResource(R.string.watch_only_badge), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Box(
                 Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Brand.accent)
+                    .background(Color.White)
                     .clickable(onClick = onRequestUpgrade)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                Text(stringResource(R.string.request_control_upgrade), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.request_control_upgrade), color = Color(0xFF111113), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

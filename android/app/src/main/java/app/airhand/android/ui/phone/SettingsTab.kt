@@ -90,6 +90,7 @@ import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
 import app.airhand.android.controller.VideoDecoder
+import app.airhand.android.data.OrientationMode
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -105,6 +106,7 @@ import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
+import app.airhand.android.ui.theme.airhandSwitchColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -165,7 +167,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             CategoryRow(
                 Icons.Outlined.HighQuality,
                 stringResource(R.string.cat_video),
-                "$qualitySummary · ${stringResource(R.string.auto_rotate)} ${if (s.autoRotate) onText else offText}",
+                "$qualitySummary · ${orientationModeName(s.orientationMode)}",
             ) { category = SettingsCategory.VIDEO }
             CategoryRow(
                 Icons.AutoMirrored.Outlined.VolumeUp,
@@ -236,8 +238,8 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
                         app.updateSettings { it.copy(showStats = v) }
                     }
-                    Toggle(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
-                        app.updateSettings { it.copy(autoRotate = v) }
+                    Item(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.orientation_mode), orientationModeName(s.orientationMode)) {
+                        dialog = "orientationMode"
                     }
                 }
                 SettingsCategory.AUDIO -> {
@@ -476,6 +478,22 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             onSelect = { m ->
                 dialog = null
                 app.updateSettings { it.copy(touchMode = m) }
+            },
+        )
+        "orientationMode" -> ChoiceDialog(
+            title = stringResource(R.string.orientation_mode),
+            options = OrientationMode.entries,
+            selected = s.orientationMode,
+            label = { m ->
+                Column {
+                    Text(orientationModeName(m))
+                    Text(orientationModeDesc(m), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            onDismiss = { dialog = null },
+            onSelect = { m ->
+                dialog = null
+                app.updateSettings { it.copy(orientationMode = m) }
             },
         )
         "wheelSpeed" -> PercentSliderDialog(
@@ -735,7 +753,7 @@ private fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolea
         headlineContent = { Text(title) },
         supportingContent = { Text(desc) },
         leadingContent = { Icon(icon, null) },
-        trailingContent = { Switch(checked = value, onCheckedChange = onChange) },
+        trailingContent = { Switch(checked = value, onCheckedChange = onChange, colors = airhandSwitchColors()) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -809,6 +827,26 @@ fun wheelModeDesc(m: WheelMode): String = stringResource(
     when (m) {
         WheelMode.ADAPTIVE -> R.string.wheel_mode_adaptive_desc
         WheelMode.LINEAR -> R.string.wheel_mode_linear_desc
+    },
+)
+
+@Composable
+fun orientationModeName(m: OrientationMode): String = stringResource(
+    when (m) {
+        OrientationMode.AUTO -> R.string.orientation_auto
+        OrientationMode.FOLLOW_REMOTE -> R.string.orientation_follow_remote
+        OrientationMode.LOCK_LANDSCAPE -> R.string.orientation_lock_landscape
+        OrientationMode.LOCK_PORTRAIT -> R.string.orientation_lock_portrait
+    },
+)
+
+@Composable
+fun orientationModeDesc(m: OrientationMode): String = stringResource(
+    when (m) {
+        OrientationMode.AUTO -> R.string.orientation_auto_desc
+        OrientationMode.FOLLOW_REMOTE -> R.string.orientation_follow_remote_desc
+        OrientationMode.LOCK_LANDSCAPE -> R.string.orientation_lock_landscape_desc
+        OrientationMode.LOCK_PORTRAIT -> R.string.orientation_lock_portrait_desc
     },
 )
 
