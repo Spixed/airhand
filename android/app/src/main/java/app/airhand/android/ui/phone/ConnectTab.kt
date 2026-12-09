@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -28,15 +27,10 @@ import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -81,8 +75,14 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
+import app.airhand.android.ui.StatusDot
+import app.airhand.android.ui.components.AirhandButton
+import app.airhand.android.ui.components.AirhandButtonVariant
+import app.airhand.android.ui.components.AirhandCard
+import app.airhand.android.ui.components.AirhandSegmentedControl
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.airhandPressable
 import kotlinx.coroutines.launch
 
 /**
@@ -161,61 +161,61 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
 
         item {
-            Card(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            val modeControl = stringResource(R.string.connect_mode_control)
+            val modeWatch = stringResource(R.string.connect_mode_watch)
+            AirhandCard(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(20.dp),
             ) {
-                Column(Modifier.padding(20.dp)) {
-                    Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    stringResource(R.string.connect_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                CodeInput(
+                    value = code,
+                    onValueChange = {
+                        code = it
+                        if (errorCode != null) {
+                            error = null
+                            errorCode = null
+                        }
+                    },
+                    onComplete = { connect(it) },
+                    enabled = busyCode == null,
+                    isError = error != null && errorCode == code,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                AnimatedVisibility(error != null && (errorCode == null || errorCode == code || code.isEmpty())) {
                     Text(
-                        stringResource(R.string.connect_hint),
+                        error ?: "",
+                        color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp),
                     )
-                    Spacer(Modifier.height(16.dp))
-                    CodeInput(
-                        value = code,
-                        onValueChange = {
-                            code = it
-                            if (errorCode != null) {
-                                error = null
-                                errorCode = null
-                            }
-                        },
-                        onComplete = { connect(it) },
-                        enabled = busyCode == null,
-                        isError = error != null && errorCode == code,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    AnimatedVisibility(error != null && (errorCode == null || errorCode == code || code.isEmpty())) {
-                        Text(
-                            error ?: "",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !viewOnly,
-                            onClick = { viewOnly = false },
-                            label = { Text(stringResource(R.string.connect_mode_control)) },
-                        )
-                        FilterChip(
-                            selected = viewOnly,
-                            onClick = { viewOnly = true },
-                            label = { Text(stringResource(R.string.connect_mode_watch)) },
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (clipHasText && busyCode == null) {
-                            TextButton(onClick = {
+                }
+                Spacer(Modifier.height(14.dp))
+                AirhandSegmentedControl(
+                    options = listOf(false, true),
+                    selected = viewOnly,
+                    onSelect = { viewOnly = it },
+                    label = { watch -> if (watch) modeWatch else modeControl },
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (clipHasText && busyCode == null) {
+                        AirhandButton(
+                            text = stringResource(R.string.connect_paste),
+                            variant = AirhandButtonVariant.Secondary,
+                            leadingIcon = Icons.Outlined.ContentPaste,
+                            onClick = {
                                 val raw = app.clipboard.read()
                                 val invite = Invite.parse(raw)
                                 val found = invite?.code ?: Code.find(raw)
@@ -232,26 +232,20 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                                 } else {
                                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
                                 }
-                            }) {
-                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.connect_paste))
-                            }
-                        }
+                            },
+                        )
+                    } else {
                         Spacer(Modifier.weight(1f))
-                        Button(
-                            onClick = { connect(code) },
-                            enabled = code.length == 6 && busyCode == null,
-                        ) {
-                            if (busyCode != null && busyCode == Code.parse(code)) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                Spacer(Modifier.width(10.dp))
-                                Text(stringResource(R.string.connecting))
-                            } else {
-                                Text(stringResource(R.string.connect))
-                            }
-                        }
                     }
+                    val connectingThisCode = busyCode != null && busyCode == Code.parse(code)
+                    AirhandButton(
+                        text = stringResource(R.string.connect),
+                        variant = AirhandButtonVariant.Primary,
+                        enabled = code.length == 6 && busyCode == null,
+                        loading = connectingThisCode,
+                        modifier = if (clipHasText && busyCode == null) Modifier.weight(1f) else Modifier,
+                        onClick = { connect(code) },
+                    )
                 }
             }
         }
@@ -282,6 +276,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         items(devices, key = { it.code }) { d ->
             DeviceRow(
                 d,
+                modifier = Modifier.animateItem(),
                 connecting = busyCode == d.code,
                 waiting = waitingCode == d.code,
                 error = if (errorCode == d.code && code != d.code) error else null,
@@ -378,43 +373,53 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
 
 @Composable
 private fun ActiveSessionCard(name: String, os: String, onOpen: () -> Unit, onDisconnect: () -> Unit) {
-    Card(
+    AirhandCard(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         onClick = onOpen,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        contentPadding = PaddingValues(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+        containerColor = MaterialTheme.colorScheme.primaryContainer,
     ) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             OsAvatar(os, 40.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(stringResource(R.string.session_active), style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusDot(color = Brand.emerald, size = 7.dp, pulsing = true)
+                    Text(stringResource(R.string.session_active), style = MaterialTheme.typography.bodySmall)
+                }
             }
-            TextButton(onClick = onDisconnect) { Text(stringResource(R.string.disconnect)) }
+            Spacer(Modifier.width(8.dp))
+            AirhandButton(
+                text = stringResource(R.string.disconnect),
+                variant = AirhandButtonVariant.Danger,
+                onClick = onDisconnect,
+            )
         }
     }
 }
 
 @Composable
 private fun ServerProblemCard(text: String, onOpenSettings: () -> Unit) {
-    Card(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    AirhandCard(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+        containerColor = MaterialTheme.colorScheme.errorContainer,
+        borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.28f),
     ) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text,
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.open_settings)) }
+            Spacer(Modifier.width(8.dp))
+            AirhandButton(
+                text = stringResource(R.string.open_settings),
+                variant = AirhandButtonVariant.Secondary,
+                onClick = onOpenSettings,
+            )
         }
     }
 }
@@ -445,6 +450,7 @@ private fun EmptyDevices() {
 @Composable
 private fun DeviceRow(
     d: SavedDevice,
+    modifier: Modifier = Modifier,
     connecting: Boolean,
     waiting: Boolean,
     error: String?,
@@ -457,65 +463,90 @@ private fun DeviceRow(
 ) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    AirhandCard(
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        onClick = onClick,
+        contentPadding = PaddingValues(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
     ) {
-        OsAvatar(d.hostOs)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                d.title().ifBlank { Code.format(d.code) },
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val sub = listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")
-            Text(
-                sub,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OsAvatar(d.hostOs)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    d.title().ifBlank { Code.format(d.code) },
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sub = listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                when {
+                    connecting -> Row(
+                        Modifier.padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        StatusDot(color = Brand.emerald, size = 7.dp, pulsing = true)
+                        Text(stringResource(R.string.connecting), style = MaterialTheme.typography.bodySmall, color = Brand.emerald)
+                    }
+                    waiting -> Row(
+                        Modifier.padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        StatusDot(color = Brand.warn, size = 7.dp, pulsing = true)
+                        Text(stringResource(R.string.device_waiting), style = MaterialTheme.typography.bodySmall, color = Brand.warn)
+                    }
+                    error != null -> Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
             when {
-                waiting -> Text(stringResource(R.string.device_waiting), style = MaterialTheme.typography.bodySmall, color = Brand.warn)
-                error != null -> Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-        }
-        when {
-            connecting -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-            }
-            waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
-            else -> Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.more)) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.connect_watch_only)) },
-                        leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
-                        onClick = { menu = false; onWatchOnly() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.device_rename)) },
-                        leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                        onClick = { menu = false; onRename() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.copy_code)) },
-                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
-                        onClick = { menu = false; onCopy() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.delete)) },
-                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
-                        onClick = { menu = false; onDelete() },
-                    )
+                connecting -> Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+                waiting -> AirhandButton(
+                    text = stringResource(R.string.cancel),
+                    variant = AirhandButtonVariant.Secondary,
+                    onClick = onCancel,
+                )
+                else -> Box {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .airhandPressable(pressedScale = 0.92f) { menu = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.MoreVert, stringResource(R.string.more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.connect_watch_only)) },
+                            leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
+                            onClick = { menu = false; onWatchOnly() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.device_rename)) },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                            onClick = { menu = false; onRename() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.copy_code)) },
+                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                            onClick = { menu = false; onCopy() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.delete)) },
+                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
+                            onClick = { menu = false; onDelete() },
+                        )
+                    }
                 }
             }
         }

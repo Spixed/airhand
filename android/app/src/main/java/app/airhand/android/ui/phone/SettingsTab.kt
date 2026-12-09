@@ -2,8 +2,9 @@ package app.airhand.android.ui.phone
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,7 +12,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,9 +48,6 @@ import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
@@ -55,8 +56,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,8 +65,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
@@ -102,11 +103,16 @@ import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.components.AirhandDivider
+import app.airhand.android.ui.components.AirhandSectionCard
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
+import app.airhand.android.ui.theme.AirhandTransitions
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
+import app.airhand.android.ui.theme.airhandPressable
 import app.airhand.android.ui.theme.airhandSwitchColors
+import app.airhand.android.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,227 +143,312 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
     val update by app.updater.state.collectAsState()
     var category by remember { mutableStateOf<SettingsCategory?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
-    val scroll = rememberScrollState()
+    val reduced = rememberReducedMotion()
 
     BackHandler(enabled = category != null) { category = null }
-    LaunchedEffect(category) { scroll.scrollTo(0) }
 
-    Column(
-        modifier
-            .verticalScroll(scroll)
-            .padding(bottom = 24.dp),
-    ) {
-        val current = category
-        if (current == null) {
-            Text(
-                stringResource(R.string.tab_settings),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 8.dp),
+    AnimatedContent(
+        targetState = category,
+        modifier = modifier,
+        transitionSpec = {
+            AirhandTransitions.subpageSlide(
+                forward = targetState != null,
+                reduced = reduced,
             )
-            val onText = stringResource(R.string.on)
-            val offText = stringResource(R.string.off)
-            val defQ = s.resolvedQuality(VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264)
-            val matched = Preset.match(defQ)
-            val qualitySummary = matched?.let { presetName(it) } ?: stringResource(R.string.preset_custom)
-            CategoryRow(
-                Icons.Outlined.Palette,
-                stringResource(R.string.theme_title),
-                themeName(s.themeMode),
-            ) { dialog = "theme" }
-            CategoryRow(
-                Icons.Outlined.HighQuality,
-                stringResource(R.string.cat_video),
-                "$qualitySummary · ${orientationModeName(s.orientationMode)}",
-            ) { category = SettingsCategory.VIDEO }
-            CategoryRow(
-                Icons.AutoMirrored.Outlined.VolumeUp,
-                stringResource(R.string.cat_audio),
-                "${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText} · ${stringResource(R.string.av_sync)} ${if (s.avSync) onText else offText}",
-            ) { category = SettingsCategory.AUDIO }
-            CategoryRow(
-                Icons.Outlined.Mouse,
-                stringResource(R.string.cat_mouse_touch),
-                "${touchModeName(s.touchMode)} · ${stringResource(R.string.percent, s.wheelSpeed)} / ${stringResource(R.string.percent, s.touchScrollSpeed)}",
-            ) { category = SettingsCategory.MOUSE_TOUCH }
-            CategoryRow(
-                Icons.Outlined.Keyboard,
-                stringResource(R.string.cat_keyboard),
-                "${stringResource(R.string.double_tap_keyboard)} ${if (s.doubleTapKeyboard) onText else offText}",
-            ) { category = SettingsCategory.KEYBOARD }
-            CategoryRow(
-                Icons.Outlined.SportsEsports,
-                stringResource(R.string.cat_on_screen_keys),
-                "${stringResource(R.string.nav_keys)} ${if (s.navKeys) onText else offText}",
-            ) { category = SettingsCategory.ON_SCREEN_KEYS }
-            CategoryRow(
-                Icons.Outlined.Dns,
-                stringResource(R.string.cat_network_device),
-                "${s.server} · ${Messages.server(ctx, server)}",
-            ) { category = SettingsCategory.NETWORK_DEVICE }
-            // 有崩溃日志时写在这里：首页提示"意外退出过"时点"查看"转到这一页
-            CategoryRow(
-                Icons.Outlined.Info,
-                stringResource(R.string.cat_about_data),
-                if (app.updater.enabled && update is UpdateState.Available) {
-                    Messages.update(ctx, update)
-                } else if (crashes.count > 0) {
-                    "${stringResource(R.string.crash_log)} · ${pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))}"
-                } else {
-                    "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
-                },
-            ) { category = SettingsCategory.ABOUT }
-        } else {
-            val title = stringResource(
-                when (current) {
-                    SettingsCategory.VIDEO -> R.string.cat_video
-                    SettingsCategory.AUDIO -> R.string.cat_audio
-                    SettingsCategory.MOUSE_TOUCH -> R.string.cat_mouse_touch
-                    SettingsCategory.KEYBOARD -> R.string.cat_keyboard
-                    SettingsCategory.ON_SCREEN_KEYS -> R.string.cat_on_screen_keys
-                    SettingsCategory.NETWORK_DEVICE -> R.string.cat_network_device
-                    SettingsCategory.ABOUT -> R.string.cat_about_data
-                },
-            )
-            Row(
-                Modifier.padding(start = 8.dp, top = 12.dp, end = 20.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { category = null }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
-                }
-                Text(title, style = MaterialTheme.typography.titleLarge)
-            }
+        },
+        label = "settingsCategoryTransition",
+    ) { current ->
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
+        ) {
+            if (current == null) {
+                Text(
+                    stringResource(R.string.tab_settings),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
+                )
+                val onText = stringResource(R.string.on)
+                val offText = stringResource(R.string.off)
+                val defQ = s.resolvedQuality(VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264)
+                val matched = Preset.match(defQ)
+                val qualitySummary = matched?.let { presetName(it) } ?: stringResource(R.string.preset_custom)
 
-            when (current) {
-                SettingsCategory.VIDEO -> {
-                    val defQ = s.resolvedQuality(VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264)
-                    val matched = Preset.match(defQ)
-                    val qLabel = matched?.let { presetName(it) }
-                        ?: "${if (defQ.maxShort == 0) stringResource(R.string.quality_native) else "${defQ.maxShort}p"} · ${defQ.fps}fps · ${Quality.formatKbps(defQ.kbps)}"
-                    Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), qLabel) { dialog = "preset" }
-                    Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
-                        app.updateSettings { it.copy(showStats = v) }
-                    }
-                    Item(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.orientation_mode), orientationModeName(s.orientationMode)) {
-                        dialog = "orientationMode"
-                    }
+                AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                    CategoryRow(
+                        Icons.Outlined.Palette,
+                        stringResource(R.string.theme_title),
+                        themeName(s.themeMode),
+                    ) { dialog = "theme" }
                 }
-                SettingsCategory.AUDIO -> {
-                    Toggle(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.play_audio), stringResource(R.string.play_audio_desc), s.audio) { v ->
-                        app.updateSettings { it.copy(audio = v) }
-                    }
-                    Toggle(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(R.string.av_sync_desc), s.avSync) { v ->
-                        app.updateSettings { it.copy(avSync = v) }
-                    }
+                Spacer(Modifier.height(12.dp))
+
+                AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                    CategoryRow(
+                        Icons.Outlined.HighQuality,
+                        stringResource(R.string.cat_video),
+                        "$qualitySummary · ${orientationModeName(s.orientationMode)}",
+                    ) { category = SettingsCategory.VIDEO }
+                    AirhandDivider(startIndent = 54.dp)
+                    CategoryRow(
+                        Icons.AutoMirrored.Outlined.VolumeUp,
+                        stringResource(R.string.cat_audio),
+                        "${stringResource(R.string.play_audio)} ${if (s.audio) onText else offText} · ${stringResource(R.string.av_sync)} ${if (s.avSync) onText else offText}",
+                    ) { category = SettingsCategory.AUDIO }
+                    AirhandDivider(startIndent = 54.dp)
+                    CategoryRow(
+                        Icons.Outlined.Mouse,
+                        stringResource(R.string.cat_mouse_touch),
+                        "${touchModeName(s.touchMode)} · ${stringResource(R.string.percent, s.wheelSpeed)} / ${stringResource(R.string.percent, s.touchScrollSpeed)}",
+                    ) { category = SettingsCategory.MOUSE_TOUCH }
+                    AirhandDivider(startIndent = 54.dp)
+                    CategoryRow(
+                        Icons.Outlined.Keyboard,
+                        stringResource(R.string.cat_keyboard),
+                        "${stringResource(R.string.double_tap_keyboard)} ${if (s.doubleTapKeyboard) onText else offText}",
+                    ) { category = SettingsCategory.KEYBOARD }
+                    AirhandDivider(startIndent = 54.dp)
+                    CategoryRow(
+                        Icons.Outlined.SportsEsports,
+                        stringResource(R.string.cat_on_screen_keys),
+                        "${stringResource(R.string.nav_keys)} ${if (s.navKeys) onText else offText}",
+                    ) { category = SettingsCategory.ON_SCREEN_KEYS }
                 }
-                SettingsCategory.MOUSE_TOUCH -> {
-                    Item(Icons.Outlined.Gesture, stringResource(R.string.touch_mode), touchModeName(s.touchMode)) { dialog = "mode" }
-                    Toggle(Icons.Outlined.Mouse, stringResource(R.string.local_cursor), stringResource(R.string.local_cursor_desc), s.localCursor) { v ->
-                        app.updateSettings { it.copy(localCursor = v) }
-                    }
-                    SectionTitle(stringResource(R.string.scroll_section_mouse))
-                    Item(Icons.Outlined.Speed, stringResource(R.string.wheel_speed), stringResource(R.string.percent, s.wheelSpeed)) { dialog = "wheelSpeed" }
-                    Item(Icons.Outlined.Mouse, stringResource(R.string.wheel_mode), wheelModeName(s.wheelMode)) { dialog = "wheelMode" }
-                    Toggle(Icons.Outlined.Gesture, stringResource(R.string.smooth_wheel), stringResource(R.string.smooth_wheel_desc), s.smoothWheel) { v ->
-                        app.updateSettings { it.copy(smoothWheel = v) }
-                    }
-                    Toggle(Icons.Outlined.SwapVert, stringResource(R.string.reverse_wheel), stringResource(R.string.reverse_wheel_desc), s.reverseWheel) { v ->
-                        app.updateSettings { it.copy(reverseWheel = v) }
-                    }
-                    SectionTitle(stringResource(R.string.scroll_section_touch))
-                    Item(Icons.Outlined.TouchApp, stringResource(R.string.touch_scroll_speed), stringResource(R.string.percent, s.touchScrollSpeed)) { dialog = "touchScrollSpeed" }
-                    Toggle(Icons.Outlined.Gesture, stringResource(R.string.touch_scroll_fling), stringResource(R.string.touch_scroll_fling_desc), s.touchScrollFling) { v ->
-                        app.updateSettings { it.copy(touchScrollFling = v) }
-                    }
-                }
-                SettingsCategory.KEYBOARD -> {
-                    Toggle(Icons.Outlined.Keyboard, stringResource(R.string.double_tap_keyboard), stringResource(R.string.double_tap_keyboard_desc), s.doubleTapKeyboard) { v ->
-                        app.updateSettings { it.copy(doubleTapKeyboard = v) }
-                    }
-                }
-                SettingsCategory.ON_SCREEN_KEYS -> {
-                    Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
-                        app.updateSettings { it.copy(navKeys = v) }
-                    }
-                    Text(
-                        stringResource(R.string.on_screen_keys_game_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
-                    )
-                }
-                SettingsCategory.NETWORK_DEVICE -> {
-                    SectionTitle(stringResource(R.string.settings_server))
-                    Item(Icons.Outlined.Dns, stringResource(R.string.server_address), s.server) { dialog = "server" }
-                    val learned = s.learnedFp
-                    Item(
-                        Icons.Outlined.VerifiedUser,
-                        stringResource(R.string.server_fingerprint),
-                        when {
-                            s.fingerprint.isNotBlank() -> s.fingerprint
-                            learned != null -> stringResource(R.string.fingerprint_learned, learned.take(16))
-                            else -> stringResource(R.string.fingerprint_none)
+                Spacer(Modifier.height(12.dp))
+
+                AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                    CategoryRow(
+                        Icons.Outlined.Dns,
+                        stringResource(R.string.cat_network_device),
+                        "${s.server} · ${Messages.server(ctx, server)}",
+                    ) { category = SettingsCategory.NETWORK_DEVICE }
+                    AirhandDivider(startIndent = 54.dp)
+                    // 有崩溃日志时写在这里：首页提示"意外退出过"时点"查看"转到这一页
+                    CategoryRow(
+                        Icons.Outlined.Info,
+                        stringResource(R.string.cat_about_data),
+                        if (app.updater.enabled && update is UpdateState.Available) {
+                            Messages.update(ctx, update)
+                        } else if (crashes.count > 0) {
+                            "${stringResource(R.string.crash_log)} · ${pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))}"
+                        } else {
+                            "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
                         },
-                    ) { dialog = "fingerprint" }
-                    Text(
-                        Messages.server(ctx, server),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 4.dp),
-                    )
-
-                    SectionTitle(stringResource(R.string.settings_this_device))
-                    Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
-                    val saved = host.code ?: app.hostCodes.load()?.code?.toString()
-                    Item(
-                        Icons.Outlined.Refresh,
-                        stringResource(R.string.share_new_code),
-                        if (saved != null) stringResource(R.string.settings_current_code, Code.format(saved)) else stringResource(R.string.settings_no_code),
-                        enabled = saved != null,
-                    ) { dialog = "newCode" }
-                    Item(
-                        Icons.Outlined.VerifiedUser,
-                        stringResource(R.string.settings_paired),
-                        if (paired > 0) pluralStringResource(R.plurals.settings_paired_count, paired, paired) else stringResource(R.string.settings_paired_none),
-                        enabled = paired > 0,
-                    ) { dialog = "forgetPaired" }
+                    ) { category = SettingsCategory.ABOUT }
                 }
-                SettingsCategory.ABOUT -> {
-                    SectionTitle(stringResource(R.string.settings_data))
-                    Item(
-                        Icons.Outlined.DeleteSweep,
-                        stringResource(R.string.clear_devices),
-                        stringResource(R.string.clear_devices_desc, devices.size),
-                        enabled = devices.isNotEmpty(),
-                    ) { dialog = "clear" }
-                    Text(
-                        stringResource(R.string.data_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
-                    )
+            } else {
+                val title = stringResource(
+                    when (current) {
+                        SettingsCategory.VIDEO -> R.string.cat_video
+                        SettingsCategory.AUDIO -> R.string.cat_audio
+                        SettingsCategory.MOUSE_TOUCH -> R.string.cat_mouse_touch
+                        SettingsCategory.KEYBOARD -> R.string.cat_keyboard
+                        SettingsCategory.ON_SCREEN_KEYS -> R.string.cat_on_screen_keys
+                        SettingsCategory.NETWORK_DEVICE -> R.string.cat_network_device
+                        SettingsCategory.ABOUT -> R.string.cat_about_data
+                    },
+                )
+                Row(
+                    Modifier.padding(start = 10.dp, top = 12.dp, end = 20.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .airhandPressable(pressedScale = 0.92f) { category = null },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                }
 
-                    SectionTitle(stringResource(R.string.settings_about))
-                    Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
-                    if (app.updater.enabled) {
-                        UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
-                            app.updateSettings { it.copy(checkUpdates = v) }
+                when (current) {
+                    SettingsCategory.VIDEO -> {
+                        val defQ = s.resolvedQuality(VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264)
+                        val matched = Preset.match(defQ)
+                        val qLabel = matched?.let { presetName(it) }
+                            ?: "${if (defQ.maxShort == 0) stringResource(R.string.quality_native) else "${defQ.maxShort}p"} · ${defQ.fps}fps · ${Quality.formatKbps(defQ.kbps)}"
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.HighQuality, stringResource(R.string.default_quality), qLabel) { dialog = "preset" }
+                            AirhandDivider(startIndent = 54.dp)
+                            Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
+                                app.updateSettings { it.copy(showStats = v) }
+                            }
+                            AirhandDivider(startIndent = 54.dp)
+                            Item(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.orientation_mode), orientationModeName(s.orientationMode)) {
+                                dialog = "orientationMode"
+                            }
                         }
                     }
-                    Item(
-                        Icons.Outlined.BugReport,
-                        stringResource(R.string.crash_log),
-                        if (crashes.count == 0) {
-                            stringResource(R.string.crash_log_none)
-                        } else {
-                            pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))
-                        },
-                        enabled = crashes.count > 0,
-                    ) { dialog = "crashLog" }
+                    SettingsCategory.AUDIO -> {
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Toggle(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.play_audio), stringResource(R.string.play_audio_desc), s.audio) { v ->
+                                app.updateSettings { it.copy(audio = v) }
+                            }
+                            AirhandDivider(startIndent = 54.dp)
+                            Toggle(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(R.string.av_sync_desc), s.avSync) { v ->
+                                app.updateSettings { it.copy(avSync = v) }
+                            }
+                        }
+                    }
+                    SettingsCategory.MOUSE_TOUCH -> {
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Gesture, stringResource(R.string.touch_mode), touchModeName(s.touchMode)) { dialog = "mode" }
+                            AirhandDivider(startIndent = 54.dp)
+                            Toggle(Icons.Outlined.Mouse, stringResource(R.string.local_cursor), stringResource(R.string.local_cursor_desc), s.localCursor) { v ->
+                                app.updateSettings { it.copy(localCursor = v) }
+                            }
+                        }
+                        SectionTitle(stringResource(R.string.scroll_section_mouse))
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Speed, stringResource(R.string.wheel_speed), stringResource(R.string.percent, s.wheelSpeed)) { dialog = "wheelSpeed" }
+                            AirhandDivider(startIndent = 54.dp)
+                            Item(Icons.Outlined.Mouse, stringResource(R.string.wheel_mode), wheelModeName(s.wheelMode)) { dialog = "wheelMode" }
+                            AirhandDivider(startIndent = 54.dp)
+                            Toggle(Icons.Outlined.Gesture, stringResource(R.string.smooth_wheel), stringResource(R.string.smooth_wheel_desc), s.smoothWheel) { v ->
+                                app.updateSettings { it.copy(smoothWheel = v) }
+                            }
+                            AirhandDivider(startIndent = 54.dp)
+                            Toggle(Icons.Outlined.SwapVert, stringResource(R.string.reverse_wheel), stringResource(R.string.reverse_wheel_desc), s.reverseWheel) { v ->
+                                app.updateSettings { it.copy(reverseWheel = v) }
+                            }
+                        }
+                        SectionTitle(stringResource(R.string.scroll_section_touch))
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.TouchApp, stringResource(R.string.touch_scroll_speed), stringResource(R.string.percent, s.touchScrollSpeed)) { dialog = "touchScrollSpeed" }
+                            AirhandDivider(startIndent = 54.dp)
+                            Toggle(Icons.Outlined.Gesture, stringResource(R.string.touch_scroll_fling), stringResource(R.string.touch_scroll_fling_desc), s.touchScrollFling) { v ->
+                                app.updateSettings { it.copy(touchScrollFling = v) }
+                            }
+                        }
+                    }
+                    SettingsCategory.KEYBOARD -> {
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Toggle(Icons.Outlined.Keyboard, stringResource(R.string.double_tap_keyboard), stringResource(R.string.double_tap_keyboard_desc), s.doubleTapKeyboard) { v ->
+                                app.updateSettings { it.copy(doubleTapKeyboard = v) }
+                            }
+                        }
+                    }
+                    SettingsCategory.ON_SCREEN_KEYS -> {
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Toggle(Icons.Outlined.Navigation, stringResource(R.string.nav_keys), stringResource(R.string.nav_keys_desc), s.navKeys) { v ->
+                                app.updateSettings { it.copy(navKeys = v) }
+                            }
+                        }
+                        Text(
+                            stringResource(R.string.on_screen_keys_game_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 24.dp, end = 20.dp, top = 8.dp),
+                        )
+                    }
+                    SettingsCategory.NETWORK_DEVICE -> {
+                        SectionTitle(stringResource(R.string.settings_server))
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Dns, stringResource(R.string.server_address), s.server) { dialog = "server" }
+                            AirhandDivider(startIndent = 54.dp)
+                            val learned = s.learnedFp
+                            Item(
+                                Icons.Outlined.VerifiedUser,
+                                stringResource(R.string.server_fingerprint),
+                                when {
+                                    s.fingerprint.isNotBlank() -> s.fingerprint
+                                    learned != null -> stringResource(R.string.fingerprint_learned, learned.take(16))
+                                    else -> stringResource(R.string.fingerprint_none)
+                                },
+                            ) { dialog = "fingerprint" }
+                        }
+                        Text(
+                            Messages.server(ctx, server),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 24.dp, end = 20.dp, top = 8.dp),
+                        )
+
+                        SectionTitle(stringResource(R.string.settings_this_device))
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
+                            AirhandDivider(startIndent = 54.dp)
+                            val saved = host.code ?: app.hostCodes.load()?.code?.toString()
+                            Item(
+                                Icons.Outlined.Refresh,
+                                stringResource(R.string.share_new_code),
+                                if (saved != null) stringResource(R.string.settings_current_code, Code.format(saved)) else stringResource(R.string.settings_no_code),
+                                enabled = saved != null,
+                            ) { dialog = "newCode" }
+                            AirhandDivider(startIndent = 54.dp)
+                            Item(
+                                Icons.Outlined.VerifiedUser,
+                                stringResource(R.string.settings_paired),
+                                if (paired > 0) pluralStringResource(R.plurals.settings_paired_count, paired, paired) else stringResource(R.string.settings_paired_none),
+                                enabled = paired > 0,
+                            ) { dialog = "forgetPaired" }
+                        }
+                    }
+                    SettingsCategory.ABOUT -> {
+                        SectionTitle(stringResource(R.string.settings_data))
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(
+                                Icons.Outlined.DeleteSweep,
+                                stringResource(R.string.clear_devices),
+                                stringResource(R.string.clear_devices_desc, devices.size),
+                                enabled = devices.isNotEmpty(),
+                            ) { dialog = "clear" }
+                        }
+                        Text(
+                            stringResource(R.string.data_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 24.dp, end = 20.dp, top = 8.dp),
+                        )
+
+                        SectionTitle(stringResource(R.string.settings_about))
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
+                            if (app.updater.enabled) {
+                                AirhandDivider(startIndent = 54.dp)
+                                UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
+                                    app.updateSettings { it.copy(checkUpdates = v) }
+                                }
+                            }
+                            AirhandDivider(startIndent = 54.dp)
+                            Item(
+                                Icons.Outlined.BugReport,
+                                stringResource(R.string.crash_log),
+                                if (crashes.count == 0) {
+                                    stringResource(R.string.crash_log_none)
+                                } else {
+                                    pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))
+                                },
+                                enabled = crashes.count > 0,
+                            ) { dialog = "crashLog" }
+                        }
+                        if (app.updater.enabled) {
+                            val release = update.release
+                            val note = when {
+                                !app.updater.canInstall -> R.string.update_debug_note
+                                release != null -> R.string.update_restart_note
+                                else -> null
+                            }
+                            if (note != null) {
+                                Text(
+                                    stringResource(note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 24.dp, end = 20.dp, top = 8.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
+            Spacer(Modifier.height(8.dp))
         }
-        Spacer(Modifier.height(8.dp))
     }
 
     when (dialog) {
@@ -669,23 +760,13 @@ private fun UpdateItems(
         if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()
     }
     if (release != null) {
+        AirhandDivider(startIndent = 54.dp)
         Item(Icons.Outlined.Description, stringResource(R.string.update_notes), stringResource(R.string.update_notes_desc)) { updater.openPage(ctx) }
     }
+    AirhandDivider(startIndent = 54.dp)
     Item(Icons.Outlined.NewReleases, stringResource(R.string.update_channel), updateChannelName(channel), onClick = onChannel)
+    AirhandDivider(startIndent = 54.dp)
     Toggle(Icons.Outlined.Update, stringResource(R.string.update_auto), stringResource(R.string.update_auto_desc), auto, onAuto)
-    val note = when {
-        !updater.canInstall -> R.string.update_debug_note
-        release != null -> R.string.update_restart_note
-        else -> null
-    }
-    if (note != null) {
-        Text(
-            stringResource(note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
-        )
-    }
 }
 
 @Composable
@@ -713,17 +794,23 @@ fun validServer(v: String): Boolean {
 
 @Composable
 private fun CategoryRow(icon: ImageVector, title: String, summary: String, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },
-        supportingContent = { Text(summary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-    )
+            .airhandPressable(pressedScale = 0.99f, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(2.dp))
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -735,31 +822,54 @@ private fun Item(
     warn: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(value, color = if (warn) Brand.warn else Color.Unspecified, maxLines = 3) },
-        leadingContent = { Icon(icon, null) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier
+    val rowMod = if (onClick != null) {
+        Modifier
             .fillMaxWidth()
-            .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 4.dp),
-    )
+            .alpha(if (enabled) 1f else 0.45f)
+            .airhandPressable(enabled = enabled, pressedScale = 0.99f, onClick = onClick)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+    }
+    Row(
+        modifier = rowMod.padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                value,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (warn) Brand.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+            )
+        }
+    }
 }
 
 @Composable
 private fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(desc) },
-        leadingContent = { Icon(icon, null) },
-        trailingContent = { Switch(checked = value, onCheckedChange = onChange, colors = airhandSwitchColors()) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onChange(!value) }
-            .padding(horizontal = 4.dp),
-    )
+            .airhandPressable(pressedScale = 0.99f) { onChange(!value) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(2.dp))
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = value, onCheckedChange = onChange, colors = airhandSwitchColors())
+    }
 }
 
 @Composable

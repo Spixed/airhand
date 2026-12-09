@@ -1,5 +1,10 @@
 package app.airhand.android.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,6 +52,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -64,6 +70,8 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
+import app.airhand.android.ui.theme.airhandPressable
+import app.airhand.android.ui.theme.rememberReducedMotion
 import kotlin.math.roundToInt
 
 /** 应用标志：深石墨圆角方块 + 白色光标 */
@@ -113,6 +121,39 @@ fun serverColor(s: ServerState): Color = when (s) {
     is ServerState.Disconnected -> Brand.bad
 }
 
+/** 状态小圆点：仅在 [pulsing] 且未启用减弱动态时执行克制透明度呼吸（0.45f..1f） */
+@Composable
+fun StatusDot(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 8.dp,
+    pulsing: Boolean = false,
+) {
+    val reduced = rememberReducedMotion()
+    val alpha = if (pulsing && !reduced) {
+        val transition = rememberInfiniteTransition(label = "statusDotPulse")
+        val anim by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "statusDotAlpha",
+        )
+        anim
+    } else {
+        1f
+    }
+    Box(
+        modifier
+            .size(size)
+            .graphicsLayer { this.alpha = alpha }
+            .clip(CircleShape)
+            .background(color),
+    )
+}
+
 /** 与服务器的连接状态：小圆点 + 文字 */
 @Composable
 fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
@@ -125,10 +166,16 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier,
+        modifier = if (onClick != null) {
+            Modifier
+                .airhandPressable(pressedScale = 0.96f, onClick = onClick)
+                .clip(CircleShape)
+        } else {
+            Modifier
+        },
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(serverColor(state)))
+            StatusDot(color = serverColor(state), pulsing = state is ServerState.Connecting)
             Spacer(Modifier.width(8.dp))
             Text(text, style = MaterialTheme.typography.labelMedium)
         }

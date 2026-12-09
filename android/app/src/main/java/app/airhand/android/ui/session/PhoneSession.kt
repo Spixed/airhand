@@ -1,15 +1,24 @@
 package app.airhand.android.ui.session
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -78,6 +87,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -85,9 +95,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -124,8 +137,14 @@ import app.airhand.android.ui.phone.presetName
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.snapPercent
+import app.airhand.android.ui.theme.AirhandMotion
+import app.airhand.android.ui.theme.AirhandTransitions
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.airhandPressable
 import app.airhand.android.ui.theme.airhandSwitchColors
+import app.airhand.android.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -174,6 +193,7 @@ fun PhoneSession(
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
+    val reduced = rememberReducedMotion()
     val settings by app.settings.flow.collectAsState()
     val video by session.videoSize.collectAsState()
     val cursor by session.cursor.collectAsState()
@@ -369,9 +389,17 @@ fun PhoneSession(
             }
         }
 
-        if (panelMode != KeyboardPanelMode.CLOSED && !addingShortcut) {
+        var lastOpenPanelMode by remember { mutableStateOf(KeyboardPanelMode.IME) }
+        if (panelMode != KeyboardPanelMode.CLOSED) lastOpenPanelMode = panelMode
+
+        AnimatedVisibility(
+            visible = panelMode != KeyboardPanelMode.CLOSED && !addingShortcut,
+            enter = slideInVertically(animationSpec = AirhandMotion.morph(reduced)) { it / 2 } + fadeIn(tween(if (reduced) 90 else 160)),
+            exit = slideOutVertically(animationSpec = tween(if (reduced) 90 else 130)) { it / 2 } + fadeOut(tween(if (reduced) 90 else 120)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             KeyboardBottomPanel(
-                mode = panelMode,
+                mode = if (panelMode != KeyboardPanelMode.CLOSED) panelMode else lastOpenPanelMode,
                 os = os,
                 kb = kb,
                 shortcuts = settings.shortcuts,
@@ -402,9 +430,10 @@ fun PhoneSession(
                     panelMode = KeyboardPanelMode.CLOSED
                     keyboardOpen.value = false
                 },
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier,
             )
-        } else if (navBar > 0.dp) {
+        }
+        if (panelMode == KeyboardPanelMode.CLOSED && !addingShortcut && navBar > 0.dp) {
             AndroidNavBar(
                 navActions,
                 { session.system(it) },
@@ -472,91 +501,105 @@ fun PhoneSession(
             LaunchedEffect(page) { menuScroll.scrollTo(0) }
             Column(
                 Modifier
+                    .animateContentSize(AirhandMotion.morph(reduced))
                     .verticalScroll(menuScroll)
                     .padding(bottom = 16.dp),
             ) {
-                when (page) {
-                    Page.MAIN -> MainMenu(
-                        session, name, landscape, gameOn,
-                        onRotate = {
-                            menu = false
-                            onRotate()
-                        },
-                        onKeyboard = {
-                            menu = false
-                            keyboardOpen.value = true
-                        },
-                        onPage = { page = it },
-                        onClose = { menu = false },
-                        onDisconnect = {
-                            menu = false
-                            confirmExit = true
-                        },
-                    )
-                    Page.VIDEO -> SubPage(stringResource(R.string.cat_video), { page = Page.MAIN }) {
-                        VideoCategoryPage(
-                            session = session,
-                            view = view,
-                            os = os,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
-                            onSelectOrientation = onSelectOrientation,
-                            onClose = { menu = false },
+                AnimatedContent(
+                    targetState = page,
+                    transitionSpec = {
+                        AirhandTransitions.subpageSlide(
+                            forward = targetState != Page.MAIN,
+                            reduced = reduced,
                         )
-                    }
-                    Page.AUDIO -> SubPage(stringResource(R.string.cat_audio), { page = Page.MAIN }) {
-                        AudioCategoryPage(session)
-                    }
-                    Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
-                        MouseTouchCategoryPage(
-                            session = session,
-                            os = os,
-                            mode = mode,
-                            settings = settings,
-                            onMode = { mode = it },
-                            onUpdate = { update -> app.updateSettings(update) },
-                        )
-                    }
-                    Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
-                        KeyboardCategoryPage(
-                            session = session,
-                            os = os,
-                            actions = actions,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
-                            onSendCombo = { codes ->
-                                kb.chord(codes)
-                                menu = false
-                            },
-                            onSendAction = { a ->
-                                session.system(a)
-                                menu = false
-                            },
-                            onClose = { menu = false },
-                        )
-                    }
-                    Page.ON_SCREEN_KEYS -> SubPage(stringResource(R.string.cat_on_screen_keys), { page = Page.MAIN }) {
-                        if (os != OsKind.ANDROID && os != OsKind.IOS) {
-                            GamePage(
-                                session.code,
-                                onEdit = { l ->
+                    },
+                    label = "sessionMenuPage",
+                ) { currentPage ->
+                    Column(Modifier.fillMaxWidth()) {
+                        when (currentPage) {
+                            Page.MAIN -> MainMenu(
+                                session, name, landscape, gameOn,
+                                onRotate = {
                                     menu = false
-                                    keyboardOpen.value = false
-                                    app.games.setDevice(session.code, on = true, layout = l.id)
-                                    editor = view.newEditor(l)
+                                    onRotate()
                                 },
+                                onKeyboard = {
+                                    menu = false
+                                    keyboardOpen.value = true
+                                },
+                                onPage = { page = it },
                                 onClose = { menu = false },
+                                onDisconnect = {
+                                    menu = false
+                                    confirmExit = true
+                                },
                             )
-                        } else {
-                            ToggleRow(
-                                title = stringResource(R.string.nav_keys),
-                                desc = stringResource(R.string.nav_keys_desc),
-                                checked = settings.navKeys,
-                            ) { v -> app.updateSettings { it.copy(navKeys = v) } }
+                            Page.VIDEO -> SubPage(stringResource(R.string.cat_video), { page = Page.MAIN }) {
+                                VideoCategoryPage(
+                                    session = session,
+                                    view = view,
+                                    os = os,
+                                    settings = settings,
+                                    onUpdate = { update -> app.updateSettings(update) },
+                                    onSelectOrientation = onSelectOrientation,
+                                    onClose = { menu = false },
+                                )
+                            }
+                            Page.AUDIO -> SubPage(stringResource(R.string.cat_audio), { page = Page.MAIN }) {
+                                AudioCategoryPage(session)
+                            }
+                            Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
+                                MouseTouchCategoryPage(
+                                    session = session,
+                                    os = os,
+                                    mode = mode,
+                                    settings = settings,
+                                    onMode = { mode = it },
+                                    onUpdate = { update -> app.updateSettings(update) },
+                                )
+                            }
+                            Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
+                                KeyboardCategoryPage(
+                                    session = session,
+                                    os = os,
+                                    actions = actions,
+                                    settings = settings,
+                                    onUpdate = { update -> app.updateSettings(update) },
+                                    onSendCombo = { codes ->
+                                        kb.chord(codes)
+                                        menu = false
+                                    },
+                                    onSendAction = { a ->
+                                        session.system(a)
+                                        menu = false
+                                    },
+                                    onClose = { menu = false },
+                                )
+                            }
+                            Page.ON_SCREEN_KEYS -> SubPage(stringResource(R.string.cat_on_screen_keys), { page = Page.MAIN }) {
+                                if (os != OsKind.ANDROID && os != OsKind.IOS) {
+                                    GamePage(
+                                        session.code,
+                                        onEdit = { l ->
+                                            menu = false
+                                            keyboardOpen.value = false
+                                            app.games.setDevice(session.code, on = true, layout = l.id)
+                                            editor = view.newEditor(l)
+                                        },
+                                        onClose = { menu = false },
+                                    )
+                                } else {
+                                    ToggleRow(
+                                        title = stringResource(R.string.nav_keys),
+                                        desc = stringResource(R.string.nav_keys_desc),
+                                        checked = settings.navKeys,
+                                    ) { v -> app.updateSettings { it.copy(navKeys = v) } }
+                                }
+                            }
+                            Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
+                                GestureHelp(gm)
+                            }
                         }
-                    }
-                    Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
-                        GestureHelp(gm)
                     }
                 }
             }
@@ -586,7 +629,7 @@ private const val PRIVACY_NOTICE = "privacy"
 
 // ───────────────────────────── 浮动圆钮 ─────────────────────────────
 
-/** 可以拖动的菜单圆钮，松手后贴到最近的左 / 右边缘；开启 [doubleTapKeyboard] 时双击直接开关键盘 */
+/** 可以拖动的菜单圆钮：1:1 跟手、松手按速度投影弹簧磁吸至最近左/右边缘；开启 [doubleTapKeyboard] 时双击开关键盘 */
 @Composable
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,
@@ -595,11 +638,26 @@ private fun MenuHandle(
     onDoubleTap: () -> Unit,
 ) {
     val density = LocalDensity.current
+    val reduced = rememberReducedMotion()
+    val scope = rememberCoroutineScope()
     val currentClick by rememberUpdatedState(onClick)
     val currentDoubleTap by rememberUpdatedState(onDoubleTap)
     var side by rememberSaveable { mutableFloatStateOf(1f) } // 0 左 1 右
     var fy by rememberSaveable { mutableFloatStateOf(0.35f) } // 纵向位置（比例）
-    var drag by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var dragging by remember { mutableStateOf(false) }
+    var initialized by remember { mutableStateOf(false) }
+    val animX = remember { Animatable(0f) }
+    val animY = remember { Animatable(0f) }
+    val handleAlpha by animateFloatAsState(
+        targetValue = if (dragging) 1f else 0.72f,
+        animationSpec = AirhandMotion.snappy(reduced),
+        label = "handleAlpha",
+    )
+    val handleScale by animateFloatAsState(
+        targetValue = if (dragging) 1.06f else 1f,
+        animationSpec = AirhandMotion.snappy(reduced),
+        label = "handleScale",
+    )
     val size = 48.dp
     BoxWithConstraints(
         Modifier
@@ -611,31 +669,81 @@ private fun MenuHandle(
         val hPx = with(density) { maxHeight.toPx() }
         val sPx = with(density) { size.toPx() }
         val margin = with(density) { 8.dp.toPx() }
-        val restX = if (side < 0.5f) margin else wPx - sPx - margin
-        val restY = (fy * (hPx - sPx)).coerceIn(0f, (hPx - sPx).coerceAtLeast(0f))
-        val (x, y) = drag ?: (restX to restY)
+        val maxX = (wPx - sPx - margin).coerceAtLeast(0f)
+        val minX = margin.coerceAtMost(maxX)
+        val maxY = (hPx - sPx).coerceAtLeast(0f)
+
+        LaunchedEffect(minX, maxX, maxY, reduced) {
+            if (wPx <= 0f || hPx <= 0f) return@LaunchedEffect
+            val targetX = if (side < 0.5f) minX else maxX
+            val targetY = (fy * maxY).coerceIn(0f, maxY)
+            if (!initialized) {
+                animX.snapTo(targetX)
+                animY.snapTo(targetY)
+                initialized = true
+            } else if (!dragging) {
+                launch { animX.animateTo(targetX, AirhandMotion.settle(reduced)) }
+                launch { animY.animateTo(targetY, AirhandMotion.settle(reduced)) }
+            }
+        }
+
         Box(
             Modifier
-                .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+                .offset { IntOffset(animX.value.roundToInt(), animY.value.roundToInt()) }
                 .size(size)
-                .alpha(if (drag != null) 1f else 0.72f)
+                .graphicsLayer {
+                    scaleX = handleScale
+                    scaleY = handleScale
+                    alpha = handleAlpha
+                }
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.55f))
                 .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-                .pointerInput(wPx, hPx) {
+                .pointerInput(wPx, hPx, sPx, minX, maxX, maxY, reduced) {
+                    val velocityTracker = VelocityTracker()
+                    var dragX = animX.value
+                    var dragY = animY.value
+                    fun snapToEdge(vx: Float, vy: Float) {
+                        val projectedX = dragX + vx * 0.14f
+                        val projectedY = (dragY + vy * 0.10f).coerceIn(0f, maxY)
+                        val snapLeft = projectedX + sPx / 2f < wPx / 2f
+                        side = if (snapLeft) 0f else 1f
+                        fy = if (maxY > 0f) (projectedY / maxY).coerceIn(0f, 1f) else 0f
+                        val targetX = if (snapLeft) minX else maxX
+                        scope.launch { animX.animateTo(targetX, AirhandMotion.toolbar(reduced), initialVelocity = vx) }
+                        scope.launch { animY.animateTo(projectedY, AirhandMotion.settle(reduced), initialVelocity = vy) }
+                    }
                     detectDragGestures(
-                        onDragStart = { drag = restX to restY },
-                        onDragEnd = {
-                            val (dx, dy) = drag ?: return@detectDragGestures
-                            side = if (dx + sPx / 2 < wPx / 2) 0f else 1f
-                            fy = if (hPx > sPx) (dy / (hPx - sPx)).coerceIn(0f, 1f) else 0f
-                            drag = null
+                        onDragStart = {
+                            dragX = animX.value
+                            dragY = animY.value
+                            dragging = true
+                            velocityTracker.resetTracking()
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                animX.stop()
+                                animY.stop()
+                            }
                         },
-                        onDragCancel = { drag = null },
+                        onDragEnd = {
+                            dragging = false
+                            val vel = velocityTracker.calculateVelocity()
+                            val vx = vel.x.coerceIn(-4500f, 4500f)
+                            val vy = vel.y.coerceIn(-4500f, 4500f)
+                            snapToEdge(vx, vy)
+                        },
+                        onDragCancel = {
+                            dragging = false
+                            snapToEdge(0f, 0f)
+                        },
                     ) { change, amount ->
                         change.consume()
-                        val (cx, cy) = drag ?: (restX to restY)
-                        drag = (cx + amount.x).coerceIn(0f, wPx - sPx) to (cy + amount.y).coerceIn(0f, hPx - sPx)
+                        dragX = (dragX + amount.x).coerceIn(0f, (wPx - sPx).coerceAtLeast(0f))
+                        dragY = (dragY + amount.y).coerceIn(0f, maxY)
+                        velocityTracker.addPosition(change.uptimeMillis, Offset(dragX, dragY))
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            animX.snapTo(dragX)
+                            animY.snapTo(dragY)
+                        }
                     }
                 }
                 .then(
@@ -647,7 +755,11 @@ private fun MenuHandle(
                             )
                         }
                     } else {
-                        Modifier.clickable(onClick = currentClick)
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = currentClick,
+                        )
                     },
                 ),
             contentAlignment = Alignment.Center,
@@ -855,15 +967,19 @@ private fun MainMenu(
 @Composable
 private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = shape,
         color = if (selected) c.surfaceContainerHigh else c.surfaceContainerLow,
-        border = androidx.compose.foundation.BorderStroke(
+        border = BorderStroke(
             if (selected) 1.5.dp else 1.dp,
             if (selected) c.primary else c.outlineVariant,
         ),
-        modifier = modifier,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = modifier
+            .airhandPressable(pressedScale = 0.94f, onClick = onClick)
+            .clip(shape),
     ) {
         Column(Modifier.padding(14.dp)) {
             Icon(icon, null, tint = if (selected) c.onSurface else c.onSurfaceVariant)
@@ -888,8 +1004,8 @@ private fun Action(
     Column(
         modifier
             .padding(4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clip(RoundedCornerShape(14.dp))
+            .airhandPressable(enabled = enabled, pressedScale = 0.94f, onClick = onClick)
             .padding(vertical = 10.dp)
             .alpha(if (enabled) 1f else 0.38f),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -909,6 +1025,17 @@ private fun Action(
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, null, tint = if (danger) c.error else c.onSurface)
+            if (active && !danger) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-2).dp, y = 2.dp)
+                        .size(8.dp)
+                        .background(c.surfaceContainer, CircleShape)
+                        .padding(1.5.dp)
+                        .background(Brand.emerald, CircleShape),
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)
