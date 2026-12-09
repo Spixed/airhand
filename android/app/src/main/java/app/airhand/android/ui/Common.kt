@@ -1,15 +1,23 @@
 package app.airhand.android.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,19 +34,20 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PhoneIphone
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,9 +74,13 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import app.airhand.android.R
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
+import app.airhand.android.ui.components.AirhandButton
+import app.airhand.android.ui.components.AirhandButtonVariant
+import app.airhand.android.ui.theme.AirhandMotion
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import app.airhand.android.ui.theme.airhandPressable
@@ -195,6 +208,61 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     )
 }
 
+/** 复制微动效图标：点击复制后以弹簧切换为翡翠绿对勾 */
+@Composable
+fun AnimatedCopyIcon(
+    copied: Boolean,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val reduced = rememberReducedMotion()
+    AnimatedContent(
+        targetState = copied,
+        transitionSpec = {
+            if (reduced) {
+                fadeIn(tween(90)) togetherWith fadeOut(tween(90))
+            } else {
+                (scaleIn(initialScale = 0.65f, animationSpec = AirhandMotion.snappy(false)) + fadeIn(tween(120))) togetherWith
+                    (scaleOut(targetScale = 0.7f, animationSpec = tween(90)) + fadeOut(tween(90)))
+            }
+        },
+        label = "animatedCopyIcon",
+    ) { isCopied ->
+        Icon(
+            imageVector = if (isCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+            contentDescription = contentDescription,
+            tint = if (isCopied) Brand.emerald else tint,
+            modifier = modifier,
+        )
+    }
+}
+
+/** 刷新微动效图标：每次 [spinTrigger] 递增时带弹簧顺时针旋转 360° */
+@Composable
+fun SpinningRefreshIcon(
+    spinTrigger: Int,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val reduced = rememberReducedMotion()
+    val rotation = remember { Animatable(0f) }
+    LaunchedEffect(spinTrigger) {
+        if (spinTrigger > 0) {
+            val target = spinTrigger * 360f
+            if (reduced) rotation.snapTo(target)
+            else rotation.animateTo(target, AirhandMotion.morph(false))
+        }
+    }
+    Icon(
+        imageVector = Icons.Outlined.Refresh,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = modifier.graphicsLayer { rotationZ = rotation.value },
+    )
+}
+
 /**
  * 6 位控制码输入框：六个格子，只能输入数字，可以粘贴"123 456"这样的文本。
  * 输满 6 位时调用 [onComplete]。
@@ -209,6 +277,7 @@ fun CodeInput(
     isError: Boolean = false,
     focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
+    val reduced = rememberReducedMotion()
     var tfv by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     if (tfv.text != value) tfv = TextFieldValue(value, TextRange(value.length))
     BasicTextField(
@@ -238,33 +307,95 @@ fun CodeInput(
                         if (i == 3) Spacer(Modifier.width(6.dp))
                         val c = value.getOrNull(i)
                         val active = i == value.length && enabled
-                        val border = when {
+                        val borderTarget = when {
                             isError -> MaterialTheme.colorScheme.error
                             active -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.outlineVariant
                         }
+                        val borderColor by animateColorAsState(
+                            targetValue = borderTarget,
+                            animationSpec = tween(if (reduced) 90 else 160),
+                            label = "codeCellBorderColor",
+                        )
+                        val borderWidth by animateDpAsState(
+                            targetValue = if (active || isError) 2.dp else 1.dp,
+                            animationSpec = AirhandMotion.snappy(reduced),
+                            label = "codeCellBorderWidth",
+                        )
                         Box(
                             Modifier
                                 .weight(1f)
                                 .height(56.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f))
-                                .border(if (active || isError) 2.dp else 1.dp, border, RoundedCornerShape(12.dp)),
+                                .border(borderWidth, borderColor, RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                c?.toString() ?: "",
-                                fontFamily = Mono,
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            AnimatedContent(
+                                targetState = c,
+                                transitionSpec = {
+                                    if (reduced) {
+                                        fadeIn(tween(80)) togetherWith fadeOut(tween(80))
+                                    } else if (targetState != null) {
+                                        (scaleIn(initialScale = 0.78f, animationSpec = AirhandMotion.snappy(false)) + fadeIn(tween(110))) togetherWith
+                                            fadeOut(tween(70))
+                                    } else {
+                                        fadeIn(tween(70)) togetherWith
+                                            (scaleOut(targetScale = 0.84f, animationSpec = tween(90)) + fadeOut(tween(90)))
+                                    }
+                                },
+                                label = "codeDigitPop",
+                            ) { digit ->
+                                Text(
+                                    digit?.toString() ?: "",
+                                    fontFamily = Mono,
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
                 }
             }
         },
     )
+}
+
+/** 极简精密对话框容器：`16dp` 圆角 + `1dp` `outlineVariant` 细描边 */
+@Composable
+fun AirhandDialog(
+    onDismissRequest: () -> Unit,
+    title: String,
+    content: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Dialog(onDismissRequest = onDismissRequest) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = shape,
+            color = c.surfaceContainer,
+            border = BorderStroke(1.dp, c.outlineVariant),
+            shadowElevation = 6.dp,
+            tonalElevation = 0.dp,
+        ) {
+            Column(Modifier.padding(20.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = c.onSurface)
+                Spacer(Modifier.height(12.dp))
+                content()
+                Spacer(Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    actions()
+                }
+            }
+        }
+    }
 }
 
 /** 编辑一行文字的对话框。`validate` 返回错误信息（null 表示可以保存） */
@@ -284,10 +415,10 @@ fun EditTextDialog(
     var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     val error = validate(text.text)
     val focus = remember { FocusRequester() }
-    AlertDialog(
+    AirhandDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
+        title = title,
+        content = {
             Column {
                 OutlinedTextField(
                     value = text,
@@ -308,10 +439,19 @@ fun EditTextDialog(
             // 别的系统上不一定（怀疑是第一次连接、弹出配对码对话框时偶尔闪退的原因）
             LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
         },
-        confirmButton = {
-            TextButton(onClick = { onSave(text.text) }, enabled = error == null) { Text(stringResource(R.string.save)) }
+        actions = {
+            AirhandButton(
+                text = stringResource(R.string.cancel),
+                variant = AirhandButtonVariant.Secondary,
+                onClick = onDismiss,
+            )
+            AirhandButton(
+                text = stringResource(R.string.save),
+                variant = AirhandButtonVariant.Primary,
+                enabled = error == null,
+                onClick = { onSave(text.text) },
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -324,51 +464,28 @@ fun ConfirmDialog(
     onConfirm: () -> Unit,
     destructive: Boolean = false,
 ) {
-    AlertDialog(
+    AirhandDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(text) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(confirm, color = if (destructive) MaterialTheme.colorScheme.error else Color.Unspecified)
-            }
+        title = title,
+        content = {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
-    )
-}
-
-/** 单选列表对话框 */
-@Composable
-fun <T> ChoiceDialog(
-    title: String,
-    options: List<T>,
-    selected: T,
-    label: @Composable (T) -> Unit,
-    onDismiss: () -> Unit,
-    onSelect: (T) -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                options.forEach { o ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelect(o) }
-                            .padding(vertical = 10.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        androidx.compose.material3.RadioButton(selected = o == selected, onClick = { onSelect(o) })
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.weight(1f)) { label(o) }
-                    }
-                }
-            }
+        actions = {
+            AirhandButton(
+                text = stringResource(R.string.cancel),
+                variant = AirhandButtonVariant.Secondary,
+                onClick = onDismiss,
+            )
+            AirhandButton(
+                text = confirm,
+                variant = if (destructive) AirhandButtonVariant.Danger else AirhandButtonVariant.Primary,
+                onClick = onConfirm,
+            )
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
     )
 }
 

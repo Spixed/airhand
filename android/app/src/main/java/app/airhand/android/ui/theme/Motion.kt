@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -48,6 +50,35 @@ fun <T> appleSpring(
         stiffness = stiffness,
         visibilityThreshold = visibilityThreshold,
     )
+}
+
+/**
+ * 边缘橡皮筋阻尼：界内 `[0f, limit]` 原样返回，越界后按渐进双曲线阻尼衰减，避免撞死墙。
+ */
+fun rubberBand(offset: Float, limit: Float, factor: Float = 0.16f): Float {
+    val safeLimit = limit.coerceAtLeast(0f)
+    if (offset in 0f..safeLimit) return offset
+    val safeFactor = factor.coerceAtLeast(0.001f)
+    val range = max(safeLimit, 1f)
+    return if (offset < 0f) {
+        val overflow = offset
+        val denom = 1f + abs(overflow) / range * (1f / safeFactor)
+        overflow / denom
+    } else {
+        val overflow = offset - safeLimit
+        val denom = 1f + abs(overflow) / range * (1f / safeFactor)
+        safeLimit + overflow / denom
+    }
+}
+
+/**
+ * 基于水平速度的克制微拉伸：横拉微扁，哑光硬件材质默认上限严控在 `4%` 以内。
+ * `reduced == true` 时调用方应固定采用 `1f to 1f`。
+ */
+fun velocityStretch(velocityPxPerSec: Float, maxStretch: Float = 0.04f): Pair<Float, Float> {
+    val safeMax = maxStretch.coerceIn(0f, 0.5f)
+    val s = (abs(velocityPxPerSec) / 3600f).coerceIn(0f, 1f) * safeMax
+    return (1f + s) to (1f - s * 0.45f)
 }
 
 /**

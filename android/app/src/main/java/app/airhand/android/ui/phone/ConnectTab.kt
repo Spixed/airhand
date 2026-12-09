@@ -1,16 +1,16 @@
 package app.airhand.android.ui.phone
 
-import android.content.ClipDescription
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -28,16 +30,12 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,9 +53,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
@@ -76,10 +71,14 @@ import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.StatusDot
+import app.airhand.android.ui.components.AirhandActionSheet
+import app.airhand.android.ui.components.AirhandBottomSheet
 import app.airhand.android.ui.components.AirhandButton
 import app.airhand.android.ui.components.AirhandButtonVariant
 import app.airhand.android.ui.components.AirhandCard
 import app.airhand.android.ui.components.AirhandSegmentedControl
+import app.airhand.android.ui.components.AirhandSheetAction
+import app.airhand.android.ui.serverColor
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.airhandPressable
@@ -107,11 +106,11 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var error by remember { mutableStateOf<String?>(null) }
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
+    var actionDevice by remember { mutableStateOf<SavedDevice?>(null) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
     // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）：哪个控制码、什么问题
     var askUser by remember { mutableStateOf<Pair<String, Problem>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
-    val clipHasText = rememberClipHasText()
 
     // 第一次连接失败：在原地显示原因，会话作废
     LaunchedEffect(session, phase) {
@@ -145,158 +144,246 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
 
-    LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
-        item {
+    val headerBar: @Composable () -> Unit = {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Logo(32.dp)
+            Spacer(Modifier.width(12.dp))
+            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            ServerPill(server) { serverDetails = true }
+        }
+    }
+
+    val connectInputCard: @Composable () -> Unit = {
+        val modeControl = stringResource(R.string.connect_mode_control)
+        val modeWatch = stringResource(R.string.connect_mode_watch)
+        AirhandCard(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(20.dp),
+        ) {
+            Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringResource(R.string.connect_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+            CodeInput(
+                value = code,
+                onValueChange = {
+                    code = it
+                    if (errorCode != null) {
+                        error = null
+                        errorCode = null
+                    }
+                },
+                onComplete = { connect(it) },
+                enabled = busyCode == null,
+                isError = error != null && errorCode == code,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            AnimatedVisibility(error != null && (errorCode == null || errorCode == code || code.isEmpty())) {
+                Text(
+                    error ?: "",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            AirhandSegmentedControl(
+                options = listOf(false, true),
+                selected = viewOnly,
+                onSelect = { viewOnly = it },
+                label = { watch -> if (watch) modeWatch else modeControl },
+            )
+            Spacer(Modifier.height(14.dp))
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Logo(32.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                ServerPill(server) { serverDetails = true }
-            }
-        }
-
-        item {
-            val modeControl = stringResource(R.string.connect_mode_control)
-            val modeWatch = stringResource(R.string.connect_mode_watch)
-            AirhandCard(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                contentPadding = PaddingValues(20.dp),
-            ) {
-                Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(R.string.connect_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(16.dp))
-                CodeInput(
-                    value = code,
-                    onValueChange = {
-                        code = it
-                        if (errorCode != null) {
-                            error = null
-                            errorCode = null
+                AirhandButton(
+                    text = stringResource(R.string.connect_paste),
+                    variant = AirhandButtonVariant.Secondary,
+                    leadingIcon = Icons.Outlined.ContentPaste,
+                    enabled = busyCode == null,
+                    onClick = {
+                        val raw = app.clipboard.read()
+                        val invite = Invite.parse(raw)
+                        val found = invite?.code ?: Code.find(raw)
+                        if (found != null) {
+                            code = found
+                            if (invite?.pairing != null) {
+                                error = null
+                                errorCode = null
+                                app.startSession(found, viewOnly = viewOnly, pairing = invite.pairing)
+                                focus.clearFocus()
+                            } else {
+                                connect(found)
+                            }
+                        } else {
+                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
                         }
                     },
-                    onComplete = { connect(it) },
-                    enabled = busyCode == null,
-                    isError = error != null && errorCode == code,
-                    modifier = Modifier.fillMaxWidth(),
                 )
-                AnimatedVisibility(error != null && (errorCode == null || errorCode == code || code.isEmpty())) {
-                    Text(
-                        error ?: "",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(top = 12.dp),
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                AirhandSegmentedControl(
-                    options = listOf(false, true),
-                    selected = viewOnly,
-                    onSelect = { viewOnly = it },
-                    label = { watch -> if (watch) modeWatch else modeControl },
+                val connectingThisCode = busyCode != null && busyCode == Code.parse(code)
+                AirhandButton(
+                    text = stringResource(R.string.connect),
+                    variant = AirhandButtonVariant.Primary,
+                    enabled = code.length == 6 && busyCode == null,
+                    loading = connectingThisCode,
+                    modifier = Modifier.weight(1f),
+                    onClick = { connect(code) },
                 )
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (clipHasText && busyCode == null) {
-                        AirhandButton(
-                            text = stringResource(R.string.connect_paste),
-                            variant = AirhandButtonVariant.Secondary,
-                            leadingIcon = Icons.Outlined.ContentPaste,
-                            onClick = {
-                                val raw = app.clipboard.read()
-                                val invite = Invite.parse(raw)
-                                val found = invite?.code ?: Code.find(raw)
-                                if (found != null) {
-                                    code = found
-                                    if (invite?.pairing != null) {
-                                        error = null
-                                        errorCode = null
-                                        app.startSession(found, viewOnly = viewOnly, pairing = invite.pairing)
-                                        focus.clearFocus()
-                                    } else {
-                                        connect(found)
-                                    }
-                                } else {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
-                                }
-                            },
-                        )
-                    } else {
-                        Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+
+    val activeSession = session?.takeIf { phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting }
+    val showServerProblem = server is ServerState.Disconnected
+
+    BoxWithConstraints(modifier) {
+        val isWide = maxWidth >= 600.dp
+        if (isWide) {
+            val leftWidth = (maxWidth * 0.44f).coerceIn(340.dp, 420.dp)
+            Column(Modifier.fillMaxSize()) {
+                headerBar()
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .width(leftWidth)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 24.dp),
+                    ) {
+                        connectInputCard()
+                        activeSession?.let { s ->
+                            ActiveSessionCard(
+                                name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
+                                os = s.hostOs.collectAsState().value,
+                                onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
+                                onDisconnect = { app.endSession(s) },
+                            )
+                        }
+                        if (showServerProblem) {
+                            ServerProblemCard(
+                                (server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) },
+                                onOpenSettings,
+                            )
+                        }
                     }
-                    val connectingThisCode = busyCode != null && busyCode == Code.parse(code)
-                    AirhandButton(
-                        text = stringResource(R.string.connect),
-                        variant = AirhandButtonVariant.Primary,
-                        enabled = code.length == 6 && busyCode == null,
-                        loading = connectingThisCode,
-                        modifier = if (clipHasText && busyCode == null) Modifier.weight(1f) else Modifier,
-                        onClick = { connect(code) },
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                    ) {
+                        item { SectionTitle(stringResource(R.string.my_devices)) }
+                        if (devices.isEmpty()) {
+                            item { EmptyDevices() }
+                        }
+                        items(devices, key = { it.code }) { d ->
+                            DeviceRow(
+                                d = d,
+                                modifier = Modifier.animateItem(),
+                                connecting = busyCode == d.code,
+                                waiting = waitingCode == d.code,
+                                error = if (errorCode == d.code && code != d.code) error else null,
+                                onClick = {
+                                    if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                    connect(d.code)
+                                },
+                                onCancel = { app.endSession() },
+                                onMore = { actionDevice = d },
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                item { headerBar() }
+                item { connectInputCard() }
+                activeSession?.let { s ->
+                    item {
+                        ActiveSessionCard(
+                            name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
+                            os = s.hostOs.collectAsState().value,
+                            onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
+                            onDisconnect = { app.endSession(s) },
+                        )
+                    }
+                }
+                if (showServerProblem) {
+                    item {
+                        ServerProblemCard(
+                            (server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) },
+                            onOpenSettings,
+                        )
+                    }
+                }
+                item { SectionTitle(stringResource(R.string.my_devices)) }
+                if (devices.isEmpty()) {
+                    item { EmptyDevices() }
+                }
+                items(devices, key = { it.code }) { d ->
+                    DeviceRow(
+                        d = d,
+                        modifier = Modifier.animateItem(),
+                        connecting = busyCode == d.code,
+                        waiting = waitingCode == d.code,
+                        error = if (errorCode == d.code && code != d.code) error else null,
+                        onClick = {
+                            if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                            connect(d.code)
+                        },
+                        onCancel = { app.endSession() },
+                        onMore = { actionDevice = d },
                     )
                 }
             }
         }
+    }
 
-        // 会话还在（例如按了主页键离开了远程画面）：一键回去
-        val s = session
-        if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
-            item {
-                ActiveSessionCard(
-                    name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
-                    os = s.hostOs.collectAsState().value,
-                    onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
-                    onDisconnect = { app.endSession(s) },
-                )
-            }
-        }
-
-        if (server is ServerState.Disconnected) {
-            item {
-                ServerProblemCard((server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) }, onOpenSettings)
-            }
-        }
-
-        item { SectionTitle(stringResource(R.string.my_devices)) }
-        if (devices.isEmpty()) {
-            item { EmptyDevices() }
-        }
-        items(devices, key = { it.code }) { d ->
-            DeviceRow(
-                d,
-                modifier = Modifier.animateItem(),
-                connecting = busyCode == d.code,
-                waiting = waitingCode == d.code,
-                error = if (errorCode == d.code && code != d.code) error else null,
-                onClick = {
-                    if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                    connect(d.code)
-                },
-                onWatchOnly = {
-                    if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                    connect(d.code, watchOnly = true)
-                },
-                onCancel = { app.endSession() },
-                onRename = { renaming = d },
-                onCopy = {
-                    app.clipboard.write(Code.format(d.code))
-                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
-                },
-                onDelete = { deleting = d },
-            )
-        }
+    actionDevice?.let { d ->
+        AirhandActionSheet(
+            title = d.title().ifBlank { Code.format(d.code) },
+            onDismissRequest = { actionDevice = null },
+            actions = listOf(
+                AirhandSheetAction(
+                    label = stringResource(R.string.connect_watch_only),
+                    icon = Icons.Outlined.Visibility,
+                    onClick = {
+                        if (waitingCode != d.code && busyCode != d.code) connect(d.code, watchOnly = true)
+                    },
+                ),
+                AirhandSheetAction(
+                    label = stringResource(R.string.device_rename),
+                    icon = Icons.Outlined.Edit,
+                    onClick = { renaming = d },
+                ),
+                AirhandSheetAction(
+                    label = stringResource(R.string.copy_code),
+                    icon = Icons.Outlined.ContentCopy,
+                    onClick = {
+                        app.clipboard.write(Code.format(d.code))
+                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                    },
+                ),
+                AirhandSheetAction(
+                    label = stringResource(R.string.delete),
+                    icon = Icons.Outlined.DeleteOutline,
+                    danger = true,
+                    onClick = { deleting = d },
+                ),
+            ),
+        )
     }
 
     // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
@@ -350,24 +437,41 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         )
     }
     if (serverDetails) {
-        androidx.compose.material3.AlertDialog(
+        AirhandBottomSheet(
             onDismissRequest = { serverDetails = false },
-            title = { Text(stringResource(R.string.server)) },
-            text = {
-                Column {
-                    Text(app.settings.value.server, style = MaterialTheme.typography.bodyLarge)
-                    Spacer(Modifier.height(8.dp))
-                    Text(Messages.server(ctx, server), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            title = stringResource(R.string.server),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                Text(app.settings.value.server, style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusDot(color = serverColor(server), pulsing = server is ServerState.Connecting)
+                    Text(
+                        Messages.server(ctx, server),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            },
-            confirmButton = { TextButton(onClick = { serverDetails = false }) { Text(stringResource(R.string.close)) } },
-            dismissButton = {
-                TextButton(onClick = {
-                    serverDetails = false
-                    onOpenSettings()
-                }) { Text(stringResource(R.string.open_settings)) }
-            },
-        )
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AirhandButton(
+                        text = stringResource(R.string.open_settings),
+                        variant = AirhandButtonVariant.Secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            serverDetails = false
+                            onOpenSettings()
+                        },
+                    )
+                    AirhandButton(
+                        text = stringResource(R.string.close),
+                        variant = AirhandButtonVariant.Primary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { serverDetails = false },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -455,14 +559,10 @@ private fun DeviceRow(
     waiting: Boolean,
     error: String?,
     onClick: () -> Unit,
-    onWatchOnly: () -> Unit,
     onCancel: () -> Unit,
-    onRename: () -> Unit,
-    onCopy: () -> Unit,
-    onDelete: () -> Unit,
+    onMore: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    var menu by remember { mutableStateOf(false) }
     AirhandCard(
         modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         onClick = onClick,
@@ -515,68 +615,16 @@ private fun DeviceRow(
                     variant = AirhandButtonVariant.Secondary,
                     onClick = onCancel,
                 )
-                else -> Box {
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .airhandPressable(pressedScale = 0.92f) { menu = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Outlined.MoreVert, stringResource(R.string.more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.connect_watch_only)) },
-                            leadingIcon = { Icon(Icons.Outlined.Visibility, null) },
-                            onClick = { menu = false; onWatchOnly() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.device_rename)) },
-                            leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                            onClick = { menu = false; onRename() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.copy_code)) },
-                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
-                            onClick = { menu = false; onCopy() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.delete)) },
-                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
-                            onClick = { menu = false; onDelete() },
-                        )
-                    }
+                else -> Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .airhandPressable(pressedScale = 0.92f, onClick = onMore),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.MoreVert, stringResource(R.string.more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
     }
-}
-
-/** 剪贴板里有没有文本（只看描述，不读内容：Android 12+ 读剪贴板会弹出提示） */
-@Composable
-private fun rememberClipHasText(): Boolean {
-    val ctx = LocalContext.current
-    val owner = LocalLifecycleOwner.current
-    var has by remember { mutableStateOf(false) }
-    DisposableEffect(owner) {
-        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        fun check() {
-            has = runCatching {
-                cm.hasPrimaryClip() && cm.primaryClipDescription?.let {
-                    it.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) || it.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
-                } == true
-            }.getOrDefault(false)
-        }
-        val listener = ClipboardManager.OnPrimaryClipChangedListener { check() }
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) check() }
-        owner.lifecycle.addObserver(obs)
-        cm.addPrimaryClipChangedListener(listener)
-        check()
-        onDispose {
-            owner.lifecycle.removeObserver(obs)
-            cm.removePrimaryClipChangedListener(listener)
-        }
-    }
-    return has
 }

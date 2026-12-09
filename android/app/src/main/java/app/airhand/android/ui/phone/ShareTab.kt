@@ -22,36 +22,39 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.BatteryAlert
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +69,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -88,22 +92,27 @@ import app.airhand.android.data.PairedDevice
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
+import app.airhand.android.ui.AnimatedCopyIcon
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.SpinningRefreshIcon
 import app.airhand.android.ui.StatusDot
+import app.airhand.android.ui.components.AirhandBottomSheet
 import app.airhand.android.ui.components.AirhandButton
 import app.airhand.android.ui.components.AirhandButtonVariant
 import app.airhand.android.ui.components.AirhandCard
+import app.airhand.android.ui.components.AirhandChoiceChip
 import app.airhand.android.ui.components.AirhandDivider
 import app.airhand.android.ui.components.AirhandSectionCard
+import app.airhand.android.ui.components.AirhandSwitch
 import app.airhand.android.ui.serverColor
 import app.airhand.android.ui.theme.AirhandMotion
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.CodeStyle
 import app.airhand.android.ui.theme.airhandPressable
-import app.airhand.android.ui.theme.airhandSwitchColors
 import app.airhand.android.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -157,17 +166,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         if (needed.isNotEmpty()) runtime.launch(needed.toTypedArray()) else askProjection()
     }
 
-    Column(
-        modifier
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp),
-    ) {
-        Text(
-            stringResource(R.string.share_title),
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
-        )
-
+    val allowRemoteAssistCard: @Composable () -> Unit = {
         AirhandCard(
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -183,187 +182,178 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                Switch(
+                AirhandSwitch(
                     checked = settings.allowRemoteAssist,
                     onCheckedChange = { app.setAllowRemoteAssist(it) },
-                    colors = airhandSwitchColors(),
                 )
             }
         }
+    }
 
-        AnimatedContent(
-            targetState = st.running,
-            transitionSpec = {
-                ContentTransform(
-                    targetContentEnter = fadeIn(tween(if (reduced) 90 else 200)),
-                    initialContentExit = fadeOut(tween(if (reduced) 90 else 140)),
-                    sizeTransform = SizeTransform(clip = false) { _, _ -> AirhandMotion.morph(reduced) },
+    val introCard: @Composable () -> Unit = {
+        AirhandCard(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(24.dp),
+        ) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(36.dp))
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(stringResource(R.string.share_intro_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.share_intro_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
+                st.stoppedReason?.let {
+                    Spacer(Modifier.height(12.dp))
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                }
+                Spacer(Modifier.height(20.dp))
+                AirhandButton(
+                    text = stringResource(R.string.share_start),
+                    variant = AirhandButtonVariant.Primary,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { start() },
+                )
+            }
+        }
+    }
+
+    val sharingControls: @Composable () -> Unit = {
+        SharingCard(
+            code = st.code,
+            server = st.server,
+            onCopy = {
+                st.code?.let { app.clipboard.write(Code.format(it)) }
+                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
             },
-            label = "shareRunningTransition",
-        ) { running ->
-            Column(Modifier.fillMaxWidth()) {
-                if (!running) {
-                    AirhandCard(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        contentPadding = PaddingValues(24.dp),
-                    ) {
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(
-                                Modifier
-                                    .size(72.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(36.dp))
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            Text(stringResource(R.string.share_intro_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                stringResource(R.string.share_intro_body),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            st.stoppedReason?.let {
-                                Spacer(Modifier.height(12.dp))
-                                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
-                            }
-                            Spacer(Modifier.height(20.dp))
-                            AirhandButton(
-                                text = stringResource(R.string.share_start),
-                                variant = AirhandButtonVariant.Primary,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { start() },
-                            )
-                        }
-                    }
-                } else {
-                    SharingCard(
-                        code = st.code,
-                        server = st.server,
-                        onCopy = {
-                            st.code?.let { app.clipboard.write(Code.format(it)) }
-                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
-                        },
-                        onShare = {
-                            st.code?.let { c ->
-                                val p = pairing?.takeIf { !it.locked }?.code
-                                val text = Invite.formatShare(Code.format(c), p)
-                                ctx.startActivity(
-                                    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null),
+            onShare = {
+                st.code?.let { c ->
+                    val p = pairing?.takeIf { !it.locked }?.code
+                    val text = Invite.formatShare(Code.format(c), p)
+                    ctx.startActivity(
+                        Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null),
+                    )
+                }
+            },
+        )
+
+        PairingCard(
+            code = pairing?.code,
+            locked = pairing?.locked == true,
+            refreshPolicy = pairing?.refreshPolicy ?: RefreshPolicy.AFTER_SESSION,
+            paired = pairing?.paired ?: emptyList(),
+            onCopy = {
+                pairing?.code?.let { app.clipboard.write(Pairing.formatDisplay(it)) }
+                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+            },
+            onNewCode = { HostService.newPairingCode() },
+            onRefreshPolicyChange = { policy -> app.setRefreshPolicy(policy) },
+            onUpdatePermissions = { key, next -> app.updatePairedPermissions(key, next) },
+            onRevokeDevice = { d -> revokeTarget = d },
+            onForget = { confirmForget = true },
+        )
+
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AirhandButton(
+                text = stringResource(R.string.share_new_code_button),
+                variant = AirhandButtonVariant.Secondary,
+                leadingIcon = Icons.Outlined.Refresh,
+                enabled = st.server == ServerState.Connected,
+                modifier = Modifier.weight(1f),
+                onClick = { confirmNewCode = true },
+            )
+            AirhandButton(
+                text = stringResource(R.string.share_stop),
+                variant = AirhandButtonVariant.Danger,
+                modifier = Modifier.weight(1f),
+                onClick = { if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true },
+            )
+        }
+    }
+
+    val viewersSection: @Composable () -> Unit = {
+        SectionTitle(stringResource(R.string.share_viewers))
+        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+            if (st.viewers.isEmpty()) {
+                Text(
+                    stringResource(R.string.share_no_viewers),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(20.dp),
+                )
+            } else {
+                Column(Modifier.padding(vertical = 8.dp)) {
+                    st.viewers.forEachIndexed { idx, v ->
+                        if (idx > 0) AirhandDivider(Modifier.padding(vertical = 4.dp), startIndent = 16.dp)
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                StatusDot(
+                                    color = if (v.permissions.control) Brand.emerald else Brand.warn,
+                                    pulsing = false,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    stringResource(
+                                        when {
+                                            v.upgradeRequested -> R.string.share_upgrade_requested
+                                            v.permissions.control -> R.string.share_badge_control
+                                            else -> R.string.share_badge_watch
+                                        },
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (v.permissions.control) Brand.emerald else Brand.warn,
                                 )
                             }
-                        },
-                    )
-
-                    PairingCard(
-                        code = pairing?.code,
-                        locked = pairing?.locked == true,
-                        refreshPolicy = pairing?.refreshPolicy ?: RefreshPolicy.AFTER_SESSION,
-                        paired = pairing?.paired ?: emptyList(),
-                        onCopy = {
-                            pairing?.code?.let { app.clipboard.write(Pairing.formatDisplay(it)) }
-                            scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
-                        },
-                        onNewCode = { HostService.newPairingCode() },
-                        onRefreshPolicyChange = { policy -> app.setRefreshPolicy(policy) },
-                        onUpdatePermissions = { key, next -> app.updatePairedPermissions(key, next) },
-                        onRevokeDevice = { d -> revokeTarget = d },
-                        onForget = { confirmForget = true },
-                    )
-
-                    SectionTitle(stringResource(R.string.share_viewers))
-                    AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
-                        if (st.viewers.isEmpty()) {
-                            Text(
-                                stringResource(R.string.share_no_viewers),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(20.dp),
+                            Spacer(Modifier.height(6.dp))
+                            PermissionChips(
+                                perms = v.permissions,
+                                onChange = { next -> HostService.grantSessionPermissions(v.id, next) },
                             )
-                        } else {
-                            Column(Modifier.padding(vertical = 8.dp)) {
-                                st.viewers.forEachIndexed { idx, v ->
-                                    if (idx > 0) AirhandDivider(Modifier.padding(vertical = 4.dp), startIndent = 16.dp)
-                                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            StatusDot(
-                                                color = if (v.permissions.control) Brand.emerald else Brand.warn,
-                                                pulsing = false,
-                                            )
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(Modifier.weight(1f)) {
-                                                Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
-                                                Text(
-                                                    "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            Text(
-                                                stringResource(
-                                                    when {
-                                                        v.upgradeRequested -> R.string.share_upgrade_requested
-                                                        v.permissions.control -> R.string.share_badge_control
-                                                        else -> R.string.share_badge_watch
-                                                    },
-                                                ),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (v.permissions.control) Brand.emerald else Brand.warn,
-                                            )
-                                        }
-                                        Spacer(Modifier.height(6.dp))
-                                        PermissionChips(
-                                            perms = v.permissions,
-                                            onChange = { next -> HostService.grantSessionPermissions(v.id, next) },
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            if (v.upgradeRequested) {
-                                                TextButton(onClick = {
-                                                    HostService.grantSessionPermissions(v.id, v.permissions.copy(control = true, watch = true))
-                                                }) {
-                                                    Text(stringResource(R.string.share_allow_control))
-                                                }
-                                            } else if (v.permissions.control) {
-                                                TextButton(onClick = { HostService.downgradeSessionWatch(v.id) }) {
-                                                    Text(stringResource(R.string.share_downgrade_watch), color = Brand.warn)
-                                                }
-                                            }
-                                        }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (v.upgradeRequested) {
+                                    TextButton(onClick = {
+                                        HostService.grantSessionPermissions(v.id, v.permissions.copy(control = true, watch = true))
+                                    }) {
+                                        Text(stringResource(R.string.share_allow_control))
                                     }
-                                }
-                                AirhandDivider(Modifier.padding(vertical = 4.dp), startIndent = 16.dp)
-                                TextButton(onClick = { confirmKick = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                    Text(stringResource(R.string.share_kick_all), color = MaterialTheme.colorScheme.error)
+                                } else if (v.permissions.control) {
+                                    TextButton(onClick = { HostService.downgradeSessionWatch(v.id) }) {
+                                        Text(stringResource(R.string.share_downgrade_watch), color = Brand.warn)
+                                    }
                                 }
                             }
                         }
                     }
-
-                    Spacer(Modifier.height(16.dp))
-                    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        AirhandButton(
-                            text = stringResource(R.string.share_new_code_button),
-                            variant = AirhandButtonVariant.Secondary,
-                            leadingIcon = Icons.Outlined.Refresh,
-                            enabled = st.server == ServerState.Connected,
-                            modifier = Modifier.weight(1f),
-                            onClick = { confirmNewCode = true },
-                        )
-                        AirhandButton(
-                            text = stringResource(R.string.share_stop),
-                            variant = AirhandButtonVariant.Danger,
-                            modifier = Modifier.weight(1f),
-                            onClick = { if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true },
-                        )
+                    AirhandDivider(Modifier.padding(vertical = 4.dp), startIndent = 16.dp)
+                    TextButton(onClick = { confirmKick = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                        Text(stringResource(R.string.share_kick_all), color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
         }
+    }
 
+    val permissionsSection: @Composable () -> Unit = {
         SectionTitle(stringResource(R.string.permissions))
         AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
             Column(Modifier.padding(vertical = 4.dp)) {
@@ -407,6 +397,94 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     action = stringResource(R.string.allow),
                     onAction = { requestIgnoreBattery(ctx) },
                 )
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier, contentAlignment = Alignment.TopCenter) {
+        val isWide = maxWidth >= 600.dp
+        if (isWide) {
+            Column(
+                Modifier
+                    .widthIn(max = 1040.dp)
+                    .fillMaxSize(),
+            ) {
+                Text(
+                    stringResource(R.string.share_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
+                )
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 24.dp),
+                    ) {
+                        allowRemoteAssistCard()
+                        AnimatedContent(
+                            targetState = st.running,
+                            transitionSpec = {
+                                ContentTransform(
+                                    targetContentEnter = fadeIn(tween(if (reduced) 90 else 200)),
+                                    initialContentExit = fadeOut(tween(if (reduced) 90 else 140)),
+                                    sizeTransform = SizeTransform(clip = false) { _, _ -> AirhandMotion.morph(reduced) },
+                                )
+                            },
+                            label = "shareRunningWideTransition",
+                        ) { running ->
+                            Column(Modifier.fillMaxWidth()) {
+                                if (!running) introCard() else sharingControls()
+                            }
+                        }
+                    }
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 24.dp),
+                    ) {
+                        if (st.running) viewersSection()
+                        permissionsSection()
+                    }
+                }
+            }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 24.dp),
+            ) {
+                Text(
+                    stringResource(R.string.share_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
+                )
+                allowRemoteAssistCard()
+                AnimatedContent(
+                    targetState = st.running,
+                    transitionSpec = {
+                        ContentTransform(
+                            targetContentEnter = fadeIn(tween(if (reduced) 90 else 200)),
+                            initialContentExit = fadeOut(tween(if (reduced) 90 else 140)),
+                            sizeTransform = SizeTransform(clip = false) { _, _ -> AirhandMotion.morph(reduced) },
+                        )
+                    },
+                    label = "shareRunningTransition",
+                ) { running ->
+                    Column(Modifier.fillMaxWidth()) {
+                        if (!running) {
+                            introCard()
+                        } else {
+                            sharingControls()
+                            viewersSection()
+                        }
+                    }
+                }
+                permissionsSection()
             }
         }
     }
@@ -488,21 +566,21 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PermissionChips(perms: SessionPermissions, onChange: (SessionPermissions) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AirhandChoiceChip(
+            label = stringResource(R.string.share_perm_control),
             selected = perms.control,
             onClick = { onChange(perms.copy(control = !perms.control, watch = true)) },
-            label = { Text(stringResource(R.string.share_perm_control)) },
         )
-        FilterChip(
+        AirhandChoiceChip(
+            label = stringResource(R.string.share_perm_clipboard),
             selected = perms.clipboard,
             onClick = { onChange(perms.copy(clipboard = !perms.clipboard)) },
-            label = { Text(stringResource(R.string.share_perm_clipboard)) },
         )
-        FilterChip(
+        AirhandChoiceChip(
+            label = stringResource(R.string.share_perm_files),
             selected = perms.files,
             onClick = { onChange(perms.copy(files = !perms.files)) },
-            label = { Text(stringResource(R.string.share_perm_files)) },
         )
     }
 }
@@ -522,6 +600,15 @@ private fun PairingCard(
     onForget: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    var refreshSpinCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+
     AirhandCard(
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
         contentPadding = PaddingValues(start = 16.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
@@ -539,13 +626,16 @@ private fun PairingCard(
                 Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .airhandPressable(enabled = code != null && !locked, pressedScale = 0.92f, onClick = onCopy),
+                    .airhandPressable(enabled = code != null && !locked, pressedScale = 0.92f) {
+                        copied = true
+                        onCopy()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    Icons.Outlined.ContentCopy,
-                    stringResource(R.string.copy),
+                AnimatedCopyIcon(
+                    copied = copied,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (code != null && !locked) 1f else 0.38f),
+                    contentDescription = stringResource(R.string.copy),
                 )
             }
         }
@@ -562,23 +652,44 @@ private fun PairingCard(
         Spacer(Modifier.height(8.dp))
         Text(stringResource(R.string.share_refresh_policy), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(4.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RefreshPolicy.entries.forEach { policy ->
                 val labelId = when (policy) {
                     RefreshPolicy.AFTER_SESSION -> R.string.refresh_after_session
                     RefreshPolicy.HOURLY -> R.string.refresh_hourly
                     RefreshPolicy.DAILY -> R.string.refresh_daily
                 }
-                FilterChip(
+                AirhandChoiceChip(
+                    label = stringResource(labelId),
                     selected = refreshPolicy == policy,
                     onClick = { onRefreshPolicyChange(policy) },
-                    label = { Text(stringResource(labelId)) },
                 )
             }
         }
+        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onNewCode, enabled = code != null) {
-                Text(stringResource(R.string.share_pairing_new))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .alpha(if (code != null) 1f else 0.45f)
+                    .airhandPressable(enabled = code != null, pressedScale = 0.96f) {
+                        refreshSpinCount++
+                        onNewCode()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SpinningRefreshIcon(
+                    spinTrigger = refreshSpinCount,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    stringResource(R.string.share_pairing_new),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
             Spacer(Modifier.weight(1f))
             if (paired.isNotEmpty()) {
@@ -625,6 +736,13 @@ private fun PairingCard(
 @Composable
 private fun SharingCard(code: String?, server: ServerState, onCopy: () -> Unit, onShare: () -> Unit) {
     val ctx = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
     AirhandCard(
         modifier = Modifier.padding(horizontal = 16.dp),
         contentPadding = PaddingValues(24.dp),
@@ -659,12 +777,16 @@ private fun SharingCard(code: String?, server: ServerState, onCopy: () -> Unit, 
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AirhandButton(
-                    text = stringResource(R.string.copy),
+                    text = stringResource(if (copied) R.string.copied else R.string.copy),
                     variant = AirhandButtonVariant.Secondary,
-                    leadingIcon = Icons.Outlined.ContentCopy,
+                    leadingIcon = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    leadingIconTint = if (copied) Brand.emerald else null,
                     enabled = code != null,
                     modifier = Modifier.weight(1f),
-                    onClick = onCopy,
+                    onClick = {
+                        copied = true
+                        onCopy()
+                    },
                 )
                 AirhandButton(
                     text = stringResource(R.string.share),
@@ -714,45 +836,57 @@ private fun PermissionRow(
 @Composable
 private fun AccessibilityGuide(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    AlertDialog(
+    AirhandBottomSheet(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Outlined.TouchApp, null) },
-        title = { Text(stringResource(R.string.a11y_guide_title)) },
-        text = {
-            Column {
-                Text(stringResource(R.string.a11y_guide_steps))
+        title = stringResource(R.string.a11y_guide_title),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Text(stringResource(R.string.a11y_guide_steps), style = MaterialTheme.typography.bodyMedium)
+            if (Build.VERSION.SDK_INT >= 33) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    stringResource(R.string.a11y_guide_restricted),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (Build.VERSION.SDK_INT >= 33) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        stringResource(R.string.a11y_guide_restricted),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    AirhandButton(
+                        text = stringResource(R.string.app_info),
+                        variant = AirhandButtonVariant.Secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            onDismiss()
+                            runCatching {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                    )
+                } else {
+                    AirhandButton(
+                        text = stringResource(R.string.cancel),
+                        variant = AirhandButtonVariant.Secondary,
+                        modifier = Modifier.weight(1f),
+                        onClick = onDismiss,
                     )
                 }
+                AirhandButton(
+                    text = stringResource(R.string.open_settings),
+                    variant = AirhandButtonVariant.Primary,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onDismiss()
+                        runCatching { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    },
+                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                onDismiss()
-                runCatching { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            }) { Text(stringResource(R.string.open_settings)) }
-        },
-        dismissButton = {
-            if (Build.VERSION.SDK_INT >= 33) {
-                TextButton(onClick = {
-                    onDismiss()
-                    runCatching {
-                        ctx.startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                }) { Text(stringResource(R.string.app_info)) }
-            } else {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-            }
-        },
-    )
+        }
+    }
 }
 
 /** 各项权限的当前状态（回到前台时刷新） */

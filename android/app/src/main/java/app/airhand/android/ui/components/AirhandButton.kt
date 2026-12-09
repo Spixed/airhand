@@ -5,6 +5,8 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -26,10 +28,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.airhand.android.ui.theme.AirhandMotion
 import app.airhand.android.ui.theme.airhandPressable
+import app.airhand.android.ui.theme.rememberReducedMotion
 
 enum class AirhandButtonVariant { Primary, Secondary, Danger }
 
@@ -43,8 +48,10 @@ fun AirhandButton(
     enabled: Boolean = true,
     loading: Boolean = false,
     leadingIcon: ImageVector? = null,
+    leadingIconTint: Color? = null,
 ) {
     val c = MaterialTheme.colorScheme
+    val reduced = rememberReducedMotion()
     val shape = RoundedCornerShape(10.dp)
     val bg = when (variant) {
         AirhandButtonVariant.Primary -> c.primary
@@ -98,7 +105,20 @@ fun AirhandButton(
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         if (leadingIcon != null) {
-                            Icon(leadingIcon, null, tint = fg, modifier = Modifier.size(18.dp))
+                            AnimatedContent(
+                                targetState = leadingIcon to (leadingIconTint ?: fg),
+                                transitionSpec = {
+                                    if (reduced) {
+                                        fadeIn(tween(90)) togetherWith fadeOut(tween(90))
+                                    } else {
+                                        (scaleIn(initialScale = 0.68f, animationSpec = AirhandMotion.snappy(false)) + fadeIn(tween(120))) togetherWith
+                                            (scaleOut(targetScale = 0.72f, animationSpec = tween(90)) + fadeOut(tween(90)))
+                                    }
+                                },
+                                label = "airhandButtonLeadingIcon",
+                            ) { (icon, tint) ->
+                                Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+                            }
                             Spacer(Modifier.width(8.dp))
                         }
                         Text(

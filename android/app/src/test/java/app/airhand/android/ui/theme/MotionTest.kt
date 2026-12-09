@@ -70,4 +70,58 @@ class MotionTest {
         val negBounce = appleSpring<Float>(visualDuration = 0.2f, bounce = -0.8f)
         assertEquals(1f, negBounce.dampingRatio, 1e-4f)
     }
+
+    @Test
+    fun rubberBandIsIdentityInsideBoundsAndDampedOutside() {
+        val limit = 200f
+        assertEquals(0f, rubberBand(0f, limit), 1e-5f)
+        assertEquals(100f, rubberBand(100f, limit), 1e-5f)
+        assertEquals(limit, rubberBand(limit, limit), 1e-5f)
+
+        // 默认阻尼 factor = 0.16f：幅度克制
+        val defaultNeg = rubberBand(-2000f, limit)
+        val defaultPos = rubberBand(limit + 2000f, limit)
+        assertTrue(defaultNeg < 0f && defaultNeg > -limit * 0.16f)
+        assertTrue(defaultPos > limit && defaultPos < limit + limit * 0.16f)
+
+        // 负方向越界：单调且受限于 -limit * factor
+        val negSmall = rubberBand(-20f, limit, factor = 0.25f)
+        val negLarge = rubberBand(-2000f, limit, factor = 0.25f)
+        assertTrue(negSmall < 0f && negSmall > -20f)
+        assertTrue(negLarge < negSmall && negLarge > -limit * 0.25f)
+
+        // 正方向越界：单调且受限于 limit + limit * factor
+        val posSmall = rubberBand(limit + 20f, limit, factor = 0.25f)
+        val posLarge = rubberBand(limit + 2000f, limit, factor = 0.25f)
+        assertTrue(posSmall > limit && posSmall < limit + 20f)
+        assertTrue(posLarge > posSmall && posLarge < limit + limit * 0.25f)
+
+        // limit == 0 时不会除零
+        val zeroLimit = rubberBand(10f, 0f, factor = 0.16f)
+        assertTrue(zeroLimit.isFinite() && zeroLimit > 0f && zeroLimit < 0.16f)
+    }
+
+    @Test
+    fun velocityStretchPreservesRestAndClampsMax() {
+        val rest = velocityStretch(0f)
+        assertEquals(1f, rest.first, 1e-5f)
+        assertEquals(1f, rest.second, 1e-5f)
+
+        // 默认 maxStretch = 0.04f（哑光硬件形变 ≤ 4%）
+        val defaultHalf = velocityStretch(1800f)
+        assertEquals(1.02f, defaultHalf.first, 1e-4f)
+        assertEquals(1f - 0.02f * 0.45f, defaultHalf.second, 1e-4f)
+
+        val defaultCap = velocityStretch(10000f)
+        assertEquals(1.04f, defaultCap.first, 1e-4f)
+        assertEquals(1f - 0.04f * 0.45f, defaultCap.second, 1e-4f)
+
+        val mid = velocityStretch(1800f, maxStretch = 0.10f)
+        assertEquals(1.05f, mid.first, 1e-4f)
+        assertEquals(0.9775f, mid.second, 1e-4f)
+
+        val fastNeg = velocityStretch(-10000f, maxStretch = 0.04f)
+        assertEquals(1.04f, fastNeg.first, 1e-4f)
+        assertEquals(1f - 0.04f * 0.45f, fastNeg.second, 1e-4f)
+    }
 }

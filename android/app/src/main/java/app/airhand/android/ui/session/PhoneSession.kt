@@ -63,7 +63,6 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,9 +71,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -130,6 +127,9 @@ import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QualityControls
+import app.airhand.android.ui.components.AirhandChoiceChip
+import app.airhand.android.ui.components.AirhandSlider
+import app.airhand.android.ui.components.AirhandSwitch
 import app.airhand.android.ui.phone.orientationModeDesc
 import app.airhand.android.ui.phone.orientationModeName
 import app.airhand.android.ui.phone.presetDesc
@@ -141,7 +141,6 @@ import app.airhand.android.ui.theme.AirhandMotion
 import app.airhand.android.ui.theme.AirhandTransitions
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.airhandPressable
-import app.airhand.android.ui.theme.airhandSwitchColors
 import app.airhand.android.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -1091,7 +1090,7 @@ private fun SwapCtrlCommand(session: RemoteSession) {
     ListItem(
         headlineContent = { Text(stringResource(R.string.swap_ctrl_command)) },
         supportingContent = { Text(stringResource(R.string.swap_ctrl_command_desc)) },
-        trailingContent = { Switch(checked = on, onCheckedChange = session::setSwapCtrlCommand, colors = airhandSwitchColors()) },
+        trailingContent = { AirhandSwitch(checked = on, onCheckedChange = session::setSwapCtrlCommand) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -1226,12 +1225,12 @@ private fun VideoCategoryPage(
         style = MaterialTheme.typography.bodyLarge,
         modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 6.dp),
     )
-    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OrientationMode.entries.forEach { m ->
-            FilterChip(
+            AirhandChoiceChip(
+                label = orientationModeName(m),
                 selected = settings.orientationMode == m,
                 onClick = { onSelectOrientation(m) },
-                label = { Text(orientationModeName(m)) },
             )
         }
     }
@@ -1333,12 +1332,12 @@ private fun MouseTouchCategoryPage(
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 4.dp),
     )
-    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         WheelMode.entries.forEach { m ->
-            FilterChip(
+            AirhandChoiceChip(
+                label = wheelModeName(m),
                 selected = settings.wheelMode == m,
                 onClick = { onUpdate { it.copy(wheelMode = m) } },
-                label = { Text(wheelModeName(m)) },
             )
         }
     }
@@ -1432,7 +1431,7 @@ private fun PercentSliderRow(label: String, value: Int, min: Int, max: Int, step
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        Slider(
+        AirhandSlider(
             value = shown.toFloat(),
             onValueChange = { shown = snapPercent(it, min, max, step) },
             onValueChangeFinished = { if (shown != value) onChange(shown) },
@@ -1446,7 +1445,7 @@ private fun ToggleRow(title: String, desc: String, checked: Boolean, enabled: Bo
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(desc) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange, enabled = enabled, colors = airhandSwitchColors()) },
+        trailingContent = { AirhandSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
@@ -1512,7 +1511,7 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         supportingContent = {
             Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
         },
-        trailingContent = { Switch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = s.usable, colors = airhandSwitchColors()) },
+        trailingContent = { AirhandSwitch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = s.usable) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()

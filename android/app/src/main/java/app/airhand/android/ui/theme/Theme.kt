@@ -2,8 +2,6 @@ package app.airhand.android.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SwitchColors
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -78,16 +76,6 @@ private val Light = lightColorScheme(
     onError = Color.White,
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF991B1B),
-)
-
-@Composable
-fun airhandSwitchColors(): SwitchColors = SwitchDefaults.colors(
-    checkedTrackColor = Brand.emerald,
-    checkedThumbColor = Color.White,
-    checkedBorderColor = Brand.emerald,
-    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
 )
 
 val Mono = FontFamily.Monospace

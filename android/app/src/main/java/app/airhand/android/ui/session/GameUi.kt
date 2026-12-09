@@ -49,16 +49,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -97,7 +94,9 @@ import app.airhand.android.data.GameTemplate
 import app.airhand.android.data.KeyMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
-import app.airhand.android.ui.theme.airhandSwitchColors
+import app.airhand.android.ui.components.AirhandChoiceChip
+import app.airhand.android.ui.components.AirhandSlider
+import app.airhand.android.ui.components.AirhandSwitch
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -142,7 +141,7 @@ fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
             Text(stringResource(R.string.game_show_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(16.dp))
-        Switch(checked = on && current != null, enabled = current != null, onCheckedChange = { games.setDevice(code, on = it, layout = current?.id) }, colors = airhandSwitchColors())
+        AirhandSwitch(checked = on && current != null, enabled = current != null, onCheckedChange = { games.setDevice(code, on = it, layout = current?.id) })
     }
 
     Text(
@@ -505,7 +504,7 @@ private fun SwitchRow(title: String, desc: String?, checked: Boolean, onChange: 
             desc?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onChange, colors = airhandSwitchColors())
+        AirhandSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
 
@@ -532,7 +531,7 @@ private fun ValueRow(title: String, value: String, onClick: () -> Unit) {
 @Composable
 private fun EditSlider(ed: LayoutEditor, key: Any, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     var sliding by remember(key) { mutableStateOf(false) }
-    Slider(
+    AirhandSlider(
         value = value.coerceIn(range),
         onValueChange = {
             if (!sliding) {
@@ -570,15 +569,15 @@ private fun ColumnScope.ControlPanel(ed: LayoutEditor, c: GameControl, onPick: (
             }
             FieldLabel(stringResource(R.string.game_mode))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
+                AirhandChoiceChip(
+                    label = stringResource(R.string.game_mode_hold),
                     selected = c.mode == KeyMode.HOLD,
                     onClick = { ed.update(c.id) { (it as GameKey).copy(mode = KeyMode.HOLD) } },
-                    label = { Text(stringResource(R.string.game_mode_hold)) },
                 )
-                FilterChip(
+                AirhandChoiceChip(
+                    label = stringResource(R.string.game_mode_toggle),
                     selected = c.mode == KeyMode.TOGGLE,
                     onClick = { ed.update(c.id) { (it as GameKey).copy(mode = KeyMode.TOGGLE) } },
-                    label = { Text(stringResource(R.string.game_mode_toggle)) },
                 )
             }
             SwitchRow(stringResource(R.string.game_look), stringResource(R.string.game_look_desc), c.look) { v ->
@@ -590,29 +589,29 @@ private fun ColumnScope.ControlPanel(ed: LayoutEditor, c: GameControl, onPick: (
         is GameStick -> {
             FieldLabel(stringResource(R.string.game_stick_keys))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
+                AirhandChoiceChip(
+                    label = "W A S D",
                     selected = c.keys == GameBind.WASD,
                     onClick = { ed.update(c.id) { (it as GameStick).copy(keys = GameBind.WASD) } },
-                    label = { Text("W A S D") },
                 )
-                FilterChip(
+                AirhandChoiceChip(
+                    label = "↑ ← ↓ →",
                     selected = c.keys == GameBind.ARROWS,
                     onClick = { ed.update(c.id) { (it as GameStick).copy(keys = GameBind.ARROWS) } },
-                    label = { Text("↑ ← ↓ →") },
                 )
             }
             FieldLabel(stringResource(R.string.game_sprint))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AirhandChoiceChip(
+                    label = stringResource(R.string.game_sprint_none),
                     selected = c.sprint == null,
                     onClick = { ed.update(c.id) { (it as GameStick).copy(sprint = null) } },
-                    label = { Text(stringResource(R.string.game_sprint_none)) },
                 )
                 GameStick.SPRINT_KEYS.forEach { k ->
-                    FilterChip(
+                    AirhandChoiceChip(
+                        label = GameKeys.label(k, text),
                         selected = c.sprint == k,
                         onClick = { ed.update(c.id) { (it as GameStick).copy(sprint = k) } },
-                        label = { Text(GameKeys.label(k, text)) },
                     )
                 }
             }
@@ -728,13 +727,13 @@ private fun KeyPicker(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
-                FilterChip(
+                AirhandChoiceChip(
+                    label = stringResource(R.string.game_pick_combo),
                     selected = combo,
                     onClick = {
                         combo = !combo
                         if (!combo) chosen.clear()
                     },
-                    label = { Text(stringResource(R.string.game_pick_combo)) },
                 )
             }
             if (combo) {
