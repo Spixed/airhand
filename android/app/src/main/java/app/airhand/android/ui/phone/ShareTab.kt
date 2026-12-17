@@ -45,9 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.BatteryAlert
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
@@ -98,6 +96,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.SpinningRefreshIcon
 import app.airhand.android.ui.StatusDot
+import app.airhand.android.ui.TopStatusFade
 import app.airhand.android.ui.components.AirhandBottomSheet
 import app.airhand.android.ui.components.AirhandButton
 import app.airhand.android.ui.components.AirhandButtonVariant
@@ -106,6 +105,7 @@ import app.airhand.android.ui.components.AirhandChoiceChip
 import app.airhand.android.ui.components.AirhandDivider
 import app.airhand.android.ui.components.AirhandSectionCard
 import app.airhand.android.ui.components.AirhandSwitch
+import app.airhand.android.ui.rememberTopBarInset
 import app.airhand.android.ui.serverColor
 import app.airhand.android.ui.theme.AirhandMotion
 import app.airhand.android.ui.theme.Brand
@@ -235,7 +235,6 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             server = st.server,
             onCopy = {
                 st.code?.let { app.clipboard.write(Code.format(it)) }
-                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
             },
             onShare = {
                 st.code?.let { c ->
@@ -255,7 +254,6 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             paired = pairing?.paired ?: emptyList(),
             onCopy = {
                 pairing?.code?.let { app.clipboard.write(Pairing.formatDisplay(it)) }
-                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
             },
             onNewCode = { HostService.newPairingCode() },
             onRefreshPolicyChange = { policy -> app.setRefreshPolicy(policy) },
@@ -401,13 +399,16 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         }
     }
 
+    val topInset = rememberTopBarInset()
+
     BoxWithConstraints(modifier, contentAlignment = Alignment.TopCenter) {
         val isWide = maxWidth >= 600.dp
         if (isWide) {
             Column(
                 Modifier
                     .widthIn(max = 1040.dp)
-                    .fillMaxSize(),
+                    .fillMaxSize()
+                    .padding(top = topInset),
             ) {
                 Text(
                     stringResource(R.string.share_title),
@@ -452,39 +453,42 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 }
             }
         } else {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 24.dp),
-            ) {
-                Text(
-                    stringResource(R.string.share_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
-                )
-                allowRemoteAssistCard()
-                AnimatedContent(
-                    targetState = st.running,
-                    transitionSpec = {
-                        ContentTransform(
-                            targetContentEnter = fadeIn(tween(if (reduced) 90 else 200)),
-                            initialContentExit = fadeOut(tween(if (reduced) 90 else 140)),
-                            sizeTransform = SizeTransform(clip = false) { _, _ -> AirhandMotion.morph(reduced) },
-                        )
-                    },
-                    label = "shareRunningTransition",
-                ) { running ->
-                    Column(Modifier.fillMaxWidth()) {
-                        if (!running) {
-                            introCard()
-                        } else {
-                            sharingControls()
-                            viewersSection()
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = topInset, bottom = 24.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.share_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
+                    )
+                    allowRemoteAssistCard()
+                    AnimatedContent(
+                        targetState = st.running,
+                        transitionSpec = {
+                            ContentTransform(
+                                targetContentEnter = fadeIn(tween(if (reduced) 90 else 200)),
+                                initialContentExit = fadeOut(tween(if (reduced) 90 else 140)),
+                                sizeTransform = SizeTransform(clip = false) { _, _ -> AirhandMotion.morph(reduced) },
+                            )
+                        },
+                        label = "shareRunningTransition",
+                    ) { running ->
+                        Column(Modifier.fillMaxWidth()) {
+                            if (!running) {
+                                introCard()
+                            } else {
+                                sharingControls()
+                                viewersSection()
+                            }
                         }
                     }
+                    permissionsSection()
                 }
-                permissionsSection()
+                TopStatusFade(topInset)
             }
         }
     }
@@ -778,9 +782,15 @@ private fun SharingCard(code: String?, server: ServerState, onCopy: () -> Unit, 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AirhandButton(
                     text = stringResource(if (copied) R.string.copied else R.string.copy),
+                    alternateText = stringResource(if (copied) R.string.copy else R.string.copied),
                     variant = AirhandButtonVariant.Secondary,
-                    leadingIcon = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                    leadingIconTint = if (copied) Brand.emerald else null,
+                    leadingContent = { fg ->
+                        AnimatedCopyIcon(
+                            copied = copied,
+                            tint = fg,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                     enabled = code != null,
                     modifier = Modifier.weight(1f),
                     onClick = {

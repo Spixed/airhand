@@ -21,14 +21,19 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,14 +76,47 @@ fun AirhandBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetHost = LocalAirhandSheetHost.current
-    DisposableEffect(sheetHost) {
-        sheetHost?.acquire()
-        onDispose { sheetHost?.release() }
-    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var acquired by remember(sheetHost) { mutableStateOf(false) }
+
+    fun acquireOnce() {
+        if (!acquired) {
+            acquired = true
+            sheetHost?.acquire()
+        }
+    }
+
+    fun releaseOnce() {
+        if (acquired) {
+            acquired = false
+            sheetHost?.release()
+        }
+    }
+
+    LaunchedEffect(sheetHost, sheetState) {
+        var hasShown = false
+        snapshotFlow { sheetState.targetValue }
+            .collect { target ->
+                if (target != SheetValue.Hidden) {
+                    hasShown = true
+                    acquireOnce()
+                } else if (hasShown) {
+                    releaseOnce()
+                }
+            }
+    }
+
+    DisposableEffect(sheetHost) {
+        acquireOnce()
+        onDispose { releaseOnce() }
+    }
+
     val c = MaterialTheme.colorScheme
     ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = {
+            releaseOnce()
+            onDismissRequest()
+        },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
         containerColor = c.surfaceContainer,

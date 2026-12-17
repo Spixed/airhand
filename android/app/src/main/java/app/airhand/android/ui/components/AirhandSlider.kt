@@ -1,9 +1,11 @@
 package app.airhand.android.ui.components
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -19,11 +21,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,23 +37,29 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.airhand.android.ui.theme.AirhandMotion
 import app.airhand.android.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * 自绘精密滑块：静止 `4dp` 轨道，按住/拖动时轨道微膨至 `5.5dp`、圆钮缩放至 `1.14f`，
- * 支持点击定位、1:1 水平拖动、边界橡皮筋微拉与初次触边 `CLOCK_TICK` 触觉反馈。
+ * 自绘精密滑块：静止 `4dp` 轨道，按住/拖动时轨道膨胀至 `6dp`、圆钮放大至 `1.20f`，
+ * 触达 `0f`/`1f` 边界继续拉动时整条轨道产生 `±6dp` 整体橡皮筋位移并在松手时弹簧回位；
+ * 提供可选 [valueLabel] 时，拖动期间在指尖正上方 `32dp` 处弹簧弹出反色数值胶囊。
  */
 @Composable
 fun AirhandSlider(
@@ -58,31 +69,33 @@ fun AirhandSlider(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onValueChangeFinished: (() -> Unit)? = null,
+    valueLabel: ((Float) -> String)? = null,
 ) {
     val reduced = rememberReducedMotion()
     val density = LocalDensity.current
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val c = MaterialTheme.colorScheme
     val isDark = c.surface.luminance() < 0.5f
     val thumbBg = if (isDark) Color(0xFFFAFAFA) else c.surfaceContainerLowest
 
     var dragging by remember { mutableStateOf(false) }
-    var rawOverflowFraction by remember { mutableFloatStateOf(0f) }
+    val rubberBandOverflow = remember { Animatable(0f) }
 
     val thumbScale by animateFloatAsState(
-        targetValue = if (dragging && enabled) 1.14f else 1f,
+        targetValue = if (dragging && enabled) 1.20f else 1f,
         animationSpec = AirhandMotion.snappy(reduced = reduced),
         label = "sliderThumbScale",
     )
     val trackHeight by animateDpAsState(
-        targetValue = if (dragging && enabled) 5.5.dp else 4.dp,
+        targetValue = if (dragging && enabled) 6.dp else 4.dp,
         animationSpec = AirhandMotion.snappy(reduced = reduced, visibilityThreshold = Dp.VisibilityThreshold),
         label = "sliderTrackHeight",
     )
-    val animatedOverflow by animateFloatAsState(
-        targetValue = if (dragging && enabled) rawOverflowFraction else 0f,
+    val bubbleProgress by animateFloatAsState(
+        targetValue = if (dragging && enabled && valueLabel != null) 1f else 0f,
         animationSpec = AirhandMotion.snappy(reduced = reduced),
-        label = "sliderEdgeOverflow",
+        label = "sliderValueBubble",
     )
 
     val currentOnChange by rememberUpdatedState(onValueChange)
@@ -104,7 +117,9 @@ fun AirhandSlider(
         val totalPx = with(density) { maxWidth.toPx() }
         val padPx = with(density) { thumbRadius.toPx() }
         val trackPx = (totalPx - padPx * 2f).coerceAtLeast(1f)
-        val maxLeanPx = with(density) { 3.dp.toPx() }
+        val maxEdgePullPx = with(density) { 6.dp.toPx() }
+        val bubbleYOffsetPx = -with(density) { 32.dp.roundToPx() }
+        var bubbleWidthPx by remember { mutableIntStateOf(0) }
 
         fun valueFromFraction(f: Float): Float {
             val clamped = f.coerceIn(0f, 1f)
@@ -113,11 +128,10 @@ fun AirhandSlider(
         }
 
         val gestureMod = if (enabled) {
-            Modifier.pointerInput(totalPx, trackPx, maxLeanPx) {
+            Modifier.pointerInput(totalPx, trackPx, maxEdgePullPx, reduced) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     dragging = true
-                    rawOverflowFraction = 0f
                     var dragX = down.position.x
                     var hitEdge = false
                     try {
@@ -143,8 +157,12 @@ fun AirhandSlider(
                                     hitEdge = false
                                 }
                                 val overflowPx = (rawF - rawF.coerceIn(0f, 1f)) * trackPx
-                                val dampedPx = overflowPx / (1f + abs(overflowPx) / maxLeanPx.coerceAtLeast(1f))
-                                rawOverflowFraction = dampedPx / trackPx
+                                val dampedPx = if (reduced) 0f else {
+                                    overflowPx / (1f + abs(overflowPx) / maxEdgePullPx.coerceAtLeast(1f))
+                                }
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    rubberBandOverflow.snapTo(dampedPx)
+                                }
                                 currentOnChange(valueFromFraction(rawF))
                             }
                             currentOnFinished?.invoke()
@@ -158,7 +176,9 @@ fun AirhandSlider(
                         }
                     } finally {
                         dragging = false
-                        rawOverflowFraction = 0f
+                        scope.launch {
+                            rubberBandOverflow.animateTo(0f, AirhandMotion.snappy(reduced))
+                        }
                     }
                 }
             }
@@ -169,6 +189,7 @@ fun AirhandSlider(
         Box(
             modifier = Modifier
                 .matchParentSize()
+                .graphicsLayer { translationX = rubberBandOverflow.value }
                 .then(gestureMod),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -193,7 +214,7 @@ fun AirhandSlider(
             // 圆钮
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(((fraction + animatedOverflow) * trackPx).roundToInt(), 0) }
+                    .offset { IntOffset((fraction * trackPx).roundToInt(), 0) }
                     .size(thumbSize)
                     .graphicsLayer {
                         scaleX = thumbScale
@@ -204,6 +225,39 @@ fun AirhandSlider(
                     .background(thumbBg)
                     .border(2.dp, c.primary, CircleShape),
             )
+
+            // 指尖正上方悬浮数值胶囊
+            if (valueLabel != null && bubbleProgress > 0.01f) {
+                val thumbCenterX = padPx + fraction * trackPx
+                val maxBubbleX = (totalPx.roundToInt() - bubbleWidthPx).coerceAtLeast(0)
+                val bubbleX = (thumbCenterX - bubbleWidthPx / 2f).roundToInt().coerceIn(0, maxBubbleX)
+                Surface(
+                    modifier = Modifier
+                        .offset { IntOffset(bubbleX, bubbleYOffsetPx) }
+                        .onSizeChanged { bubbleWidthPx = it.width }
+                        .graphicsLayer {
+                            val s = 0.78f + 0.22f * bubbleProgress
+                            scaleX = s
+                            scaleY = s
+                            alpha = bubbleProgress.coerceIn(0f, 1f)
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                        },
+                    shape = CircleShape,
+                    color = c.primary,
+                    border = if (isDark) BorderStroke(1.dp, c.outlineVariant) else null,
+                    shadowElevation = 4.dp,
+                    tonalElevation = 0.dp,
+                ) {
+                    Text(
+                        text = valueLabel(value),
+                        color = c.onPrimary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
         }
     }
 }

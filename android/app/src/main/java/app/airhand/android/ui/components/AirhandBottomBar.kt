@@ -1,11 +1,11 @@
 package app.airhand.android.ui.components
 
+import android.graphics.BlurMaskFilter
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,11 +42,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -66,12 +68,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.airhand.android.ui.theme.AirhandMotion
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.heavyRubberBand
 import app.airhand.android.ui.theme.rememberReducedMotion
-import app.airhand.android.ui.theme.rubberBand
-import app.airhand.android.ui.theme.velocityStretch
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 data class AirhandNavItem(
@@ -83,9 +85,10 @@ data class AirhandNavItem(
 )
 
 /**
- * 精密硬件微压感悬浮底栏：
- * 按住时选中胶囊向内微压并叠加顶部 `2dp` 极细内暗影；支持 1:1 槽内拖拽、克制速度形变（≤4%）、
- * 边缘橡皮筋及跨槽 `CLOCK_TICK` 触觉刻度。
+ * 荣耀 MagicOS 物理模型悬浮胶囊底栏（去玻璃折射版）：
+ * - 外层容器无 `.clip()`，浮起气泡可自由探出外框边缘；
+ * - 四层结构：外框（浅色克制影 / 深色可见外扩散底影）→ 常态选中胶囊 → 图标文字呼吸层 → 顶层通透浮起气泡；
+ * - 拖动期采用高刚度 `liquidDragTrack` 水滴牵引 + 二维重阻尼越界 + 泊松比形变 + 外框 10% 极轻跟随。
  */
 @Composable
 fun AirhandBottomBar(
@@ -107,27 +110,69 @@ fun AirhandBottomBar(
     var previewIndex by remember { mutableIntStateOf(selectedIndex) }
     var dragVelocityX by remember { mutableFloatStateOf(0f) }
 
-    val pressProgress by animateFloatAsState(
+    val bubbleAlpha by animateFloatAsState(
         targetValue = if (holding) 1f else 0f,
-        animationSpec = AirhandMotion.snappy(reduced),
-        label = "floatingPillPress",
+        animationSpec = AirhandMotion.liquidFade(reduced),
+        label = "bottomBarBubbleAlpha",
     )
-    val pillBaseScaleX by animateFloatAsState(
-        targetValue = if (holding) 0.965f else 1f,
-        animationSpec = AirhandMotion.snappy(reduced),
-        label = "floatingPillScaleX",
+    val zoomScaleX by animateFloatAsState(
+        targetValue = if (holding && !reduced) 1.08f else 1f,
+        animationSpec = AirhandMotion.liquidZoomX(reduced),
+        label = "bottomBarZoomX",
     )
-    val pillBaseScaleY by animateFloatAsState(
-        targetValue = if (holding) 0.955f else 1f,
-        animationSpec = AirhandMotion.snappy(reduced),
-        label = "floatingPillScaleY",
+    val zoomScaleY by animateFloatAsState(
+        targetValue = if (holding && !reduced) 1.20f else 1f,
+        animationSpec = AirhandMotion.liquidZoomY(reduced),
+        label = "bottomBarZoomY",
     )
-    val pillBg = lerp(
-        c.surfaceContainerHigh,
-        Color.Black,
-        pressProgress * if (isDark) 0.18f else 0.06f,
-    )
-    val pillBorderColor = lerp(c.outlineVariant, c.outline, pressProgress * 0.7f)
+
+    val barColor = if (isDark) {
+        Color(0xFF1C1C21).copy(alpha = 0.94f)
+    } else {
+        Color(0xFFECEBE8).copy(alpha = 0.94f)
+    }
+    val barBorderColor = if (isDark) Color(0xFF2E2E35) else Color(0xFFDEDCD8)
+
+    val restingPillBg = if (isDark) Color(0xFF2B2B32) else Color(0xFFFFFFFF)
+    val restingPillBorder = if (isDark) Color(0xFF3A3A44) else Color(0xFFDCDAD5)
+
+    val bubbleBg = if (isDark) Color(0xFF525260).copy(alpha = 0.36f) else Color.White.copy(alpha = 0.34f)
+    val bubbleBorder = if (isDark) Color.White.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.88f)
+
+    val darkOuterShadowPaint = remember(density) {
+        Paint().apply {
+            color = Color.Black.copy(alpha = 0.45f)
+            asFrameworkPaint().maskFilter = BlurMaskFilter(
+                with(density) { 14.dp.toPx() },
+                BlurMaskFilter.Blur.NORMAL,
+            )
+        }
+    }
+    val bubbleShadowPaint = remember(density, isDark) {
+        Paint().apply {
+            color = Color.Black.copy(alpha = if (isDark) 0.42f else 0.16f)
+            asFrameworkPaint().maskFilter = BlurMaskFilter(
+                with(density) { (if (isDark) 10.dp else 7.dp).toPx() },
+                BlurMaskFilter.Blur.NORMAL,
+            )
+        }
+    }
+    val bubbleShadowPath = remember { Path() }
+
+    val maxOverX = with(density) { 5.5.dp.toPx() }.coerceAtLeast(1f)
+    val maxOverY = with(density) { 4.5.dp.toPx() }.coerceAtLeast(1f)
+    val refPx = with(density) { 64.dp.toPx() }
+    val maxOuterTx = with(density) { 1.8.dp.toPx() }.coerceAtLeast(1f)
+    val maxOuterTy = with(density) { 1.5.dp.toPx() }.coerceAtLeast(1f)
+    val outerRefPx = with(density) { 24.dp.toPx() }
+
+    val outerTx = remember { Animatable(0f) }
+    val outerTy = remember { Animatable(0f) }
+
+    val outerOverXRatio = (abs(outerTx.value) / maxOuterTx).coerceIn(0f, 1f)
+    val outerOverYRatio = (abs(outerTy.value) / maxOuterTy).coerceIn(0f, 1f)
+    val outerScaleX = if (reduced) 1f else 1f + outerOverXRatio * 0.01f - outerOverYRatio * 0.005f
+    val outerScaleY = if (reduced) 1f else 1f + outerOverYRatio * 0.01f - outerOverXRatio * 0.005f
 
     Box(
         modifier = modifier
@@ -136,17 +181,55 @@ fun AirhandBottomBar(
             .padding(horizontal = 24.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .widthIn(max = 340.dp)
                 .fillMaxWidth()
-                .height(56.dp),
-            shape = CircleShape,
-            color = c.surfaceContainer,
-            border = BorderStroke(1.dp, c.outlineVariant),
-            shadowElevation = 6.dp,
-            tonalElevation = 0.dp,
+                .height(56.dp)
+                .graphicsLayer {
+                    translationX = outerTx.value
+                    translationY = outerTy.value
+                    scaleX = outerScaleX
+                    scaleY = outerScaleY
+                },
         ) {
+            // 第一层：外框背景 + 均匀描边 + 浅/深色平衡阴影
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .then(
+                        if (isDark) {
+                            Modifier.drawBehind {
+                                val r = size.height / 2f
+                                val yOff = 4.dp.toPx()
+                                val spreadX = 2.dp.toPx()
+                                drawIntoCanvas { canvas ->
+                                    canvas.drawRoundRect(
+                                        left = -spreadX,
+                                        top = yOff - 1.dp.toPx(),
+                                        right = size.width + spreadX,
+                                        bottom = size.height + yOff + 2.dp.toPx(),
+                                        radiusX = r,
+                                        radiusY = r,
+                                        paint = darkOuterShadowPaint,
+                                    )
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .shadow(
+                        elevation = if (isDark) 14.dp else 3.dp,
+                        shape = CircleShape,
+                        clip = false,
+                        ambientColor = if (isDark) Color.Black else Color.Black.copy(alpha = 0.05f),
+                        spotColor = if (isDark) Color.Black else Color.Black.copy(alpha = 0.12f),
+                    )
+                    .background(barColor, CircleShape)
+                    .border(1.dp, barBorderColor, CircleShape),
+            )
+
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
@@ -156,7 +239,8 @@ fun AirhandBottomBar(
                 val slotWidthPx = with(density) { slotWidth.toPx() }.coerceAtLeast(1f)
                 val maxOffsetPx = (slotWidthPx * (items.size - 1)).coerceAtLeast(0f)
 
-                val offsetAnim = remember { Animatable(0f) }
+                val offsetX = remember { Animatable(0f) }
+                val offsetY = remember { Animatable(0f) }
                 var initialized by remember { mutableStateOf(false) }
 
                 val currentSelectedIndex by rememberUpdatedState(selectedIndex)
@@ -168,24 +252,33 @@ fun AirhandBottomBar(
                     if (!holding) {
                         previewIndex = selectedIndex
                         if (!initialized) {
-                            offsetAnim.snapTo(target)
+                            offsetX.snapTo(target)
                             initialized = true
-                        } else if (abs(offsetAnim.targetValue - target) >= 0.5f || !offsetAnim.isRunning) {
-                            offsetAnim.animateTo(target, AirhandMotion.glide(reduced))
+                        } else if (abs(offsetX.targetValue - target) >= 0.5f || !offsetX.isRunning) {
+                            offsetX.animateTo(
+                                targetValue = target,
+                                animationSpec = AirhandMotion.liquidSettle(reduced),
+                                initialVelocity = offsetX.velocity,
+                            )
                         }
                     }
                 }
 
-                val (vxStretch, vyStretch) = if (holding && !reduced) {
-                    velocityStretch(dragVelocityX, maxStretch = 0.04f)
-                } else {
-                    1f to 1f
+                val currentOverX = offsetX.value - offsetX.value.coerceIn(0f, maxOffsetPx)
+                val xStretch = if (reduced) 0f else {
+                    (abs(dragVelocityX) / 2400f).coerceIn(0f, 1f) * 0.11f +
+                        (abs(currentOverX) / maxOverX).coerceIn(0f, 1f) * 0.06f
                 }
+                val yStretch = if (reduced) 0f else {
+                    (abs(offsetY.value) / maxOverY).coerceIn(0f, 1f) * 0.06f
+                }
+                val bubbleScaleX = zoomScaleX * (1f + xStretch - yStretch * 0.5f)
+                val bubbleScaleY = zoomScaleY * (1f + yStretch - xStretch * 0.5f)
 
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .pointerInput(slotWidthPx, maxOffsetPx, reduced) {
+                        .pointerInput(slotWidthPx, maxOffsetPx, maxOverX, maxOverY, reduced) {
                             val touchSlop = viewConfiguration.touchSlop
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -196,16 +289,11 @@ fun AirhandBottomBar(
 
                                 val downSlot = (down.position.x / slotWidthPx).toInt().coerceIn(0, currentItems.lastIndex)
                                 previewIndex = downSlot
-                                if (downSlot != currentSelectedIndex) {
-                                    val snapTarget = downSlot * slotWidthPx
-                                    scope.launch {
-                                        offsetAnim.animateTo(snapTarget, AirhandMotion.snappy(reduced))
-                                    }
-                                }
+                                val startedOnSelected = downSlot == currentSelectedIndex
+                                val grabOffset = if (startedOnSelected) down.position.x - offsetX.value else slotWidthPx / 2f
 
                                 var dragged = false
-                                var rawOffset = if (downSlot != currentSelectedIndex) downSlot * slotWidthPx else offsetAnim.value
-                                var totalDx = 0f
+                                var lastTargetX = offsetX.value.coerceIn(0f, maxOffsetPx)
                                 var completedNormally = false
 
                                 try {
@@ -216,53 +304,102 @@ fun AirhandBottomBar(
                                             completedNormally = true
                                             holding = false
                                             dragVelocityX = 0f
-                                            val vel = if (dragged) velocityTracker.calculateVelocity().x.coerceIn(-4500f, 4500f) else 0f
-                                            val finalIndex = if (dragged) {
-                                                val projected = rawOffset + vel * 0.06f
-                                                (projected / slotWidthPx).roundToInt().coerceIn(0, currentItems.lastIndex)
-                                            } else {
-                                                downSlot
-                                            }
-                                            previewIndex = finalIndex
-                                            val targetOffset = finalIndex * slotWidthPx
-                                            if (finalIndex != currentSelectedIndex || !dragged) {
-                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            }
-                                            if (finalIndex != currentSelectedIndex) {
-                                                currentOnSelect(currentItems[finalIndex].id)
+                                            scope.launch {
+                                                outerTx.animateTo(0f, AirhandMotion.microRestore(reduced))
                                             }
                                             scope.launch {
-                                                offsetAnim.animateTo(
-                                                    targetValue = targetOffset,
-                                                    animationSpec = AirhandMotion.glide(reduced),
-                                                    initialVelocity = vel,
-                                                )
+                                                outerTy.animateTo(0f, AirhandMotion.microRestore(reduced))
+                                            }
+                                            scope.launch {
+                                                offsetY.animateTo(0f, AirhandMotion.microRestore(reduced))
+                                            }
+                                            if (dragged) {
+                                                val velX = velocityTracker.calculateVelocity().x.coerceIn(-4500f, 4500f)
+                                                val projected = (lastTargetX.coerceIn(0f, maxOffsetPx) + velX * 0.08f).coerceIn(0f, maxOffsetPx)
+                                                val finalIndex = (projected / slotWidthPx).roundToInt().coerceIn(0, currentItems.lastIndex)
+                                                previewIndex = finalIndex
+                                                val targetOffset = finalIndex * slotWidthPx
+                                                if (finalIndex != currentSelectedIndex) {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    currentOnSelect(currentItems[finalIndex].id)
+                                                }
+                                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                    offsetX.animateTo(
+                                                        targetValue = targetOffset,
+                                                        animationSpec = AirhandMotion.liquidSettle(reduced),
+                                                        initialVelocity = velX,
+                                                    )
+                                                }
+                                            } else {
+                                                val finalIndex = downSlot
+                                                previewIndex = finalIndex
+                                                val targetOffset = finalIndex * slotWidthPx
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                if (finalIndex != currentSelectedIndex) {
+                                                    currentOnSelect(currentItems[finalIndex].id)
+                                                }
+                                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                    offsetX.animateTo(
+                                                        targetValue = targetOffset,
+                                                        animationSpec = AirhandMotion.liquidSettle(reduced),
+                                                        initialVelocity = offsetX.velocity,
+                                                    )
+                                                }
                                             }
                                             break
                                         }
 
-                                        val delta = change.position - change.previousPosition
-                                        totalDx += delta.x
-                                        if (!dragged && abs(totalDx) > touchSlop) {
+                                        val totalDx = change.position.x - down.position.x
+                                        val totalDy = change.position.y - down.position.y
+                                        if (!dragged && hypot(totalDx, totalDy) > touchSlop) {
                                             dragged = true
-                                            rawOffset = offsetAnim.value
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { offsetAnim.stop() }
                                         }
                                         if (dragged) {
                                             change.consume()
-                                            rawOffset += delta.x
-                                            val damped = rubberBand(rawOffset, maxOffsetPx, factor = 0.16f)
+                                            val rawX = change.position.x - grabOffset
+                                            val clampedX = rawX.coerceIn(0f, maxOffsetPx)
+                                            val overflowX = rawX - clampedX
+                                            val dampedOverX = if (reduced || overflowX == 0f) {
+                                                0f
+                                            } else {
+                                                heavyRubberBand(overflowX, maxOverX, refPx)
+                                            }
+                                            val targetBubbleX = clampedX + dampedOverX
+                                            lastTargetX = targetBubbleX
+
+                                            val targetBubbleY = if (reduced) 0f else heavyRubberBand(totalDy, maxOverY, refPx)
+                                            val targetOuterTx = if (reduced || overflowX == 0f) {
+                                                0f
+                                            } else {
+                                                heavyRubberBand(overflowX * 0.1f, maxOuterTx, outerRefPx)
+                                            }
+                                            val targetOuterTy = if (reduced) {
+                                                0f
+                                            } else {
+                                                heavyRubberBand(totalDy * 0.1f, maxOuterTy, outerRefPx)
+                                            }
+
                                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                                             dragVelocityX = velocityTracker.calculateVelocity().x
 
-                                            val centerX = damped + slotWidthPx / 2f
+                                            val centerX = offsetX.value.coerceIn(0f, maxOffsetPx) + slotWidthPx / 2f
                                             val newSlot = (centerX / slotWidthPx).toInt().coerceIn(0, currentItems.lastIndex)
                                             if (newSlot != previewIndex) {
                                                 previewIndex = newSlot
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                             }
+
                                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                offsetAnim.snapTo(damped)
+                                                offsetX.animateTo(targetBubbleX, AirhandMotion.liquidDragTrack(reduced))
+                                            }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                offsetY.animateTo(targetBubbleY, AirhandMotion.liquidDragTrack(reduced))
+                                            }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                outerTx.animateTo(targetOuterTx, AirhandMotion.liquidDragTrack(reduced))
+                                            }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                outerTy.animateTo(targetOuterTy, AirhandMotion.liquidDragTrack(reduced))
                                             }
                                         }
                                     }
@@ -271,63 +408,53 @@ fun AirhandBottomBar(
                                         holding = false
                                         dragVelocityX = 0f
                                         previewIndex = currentSelectedIndex
+                                        scope.launch { outerTx.animateTo(0f, AirhandMotion.microRestore(reduced)) }
+                                        scope.launch { outerTy.animateTo(0f, AirhandMotion.microRestore(reduced)) }
+                                        scope.launch { offsetY.animateTo(0f, AirhandMotion.microRestore(reduced)) }
                                         scope.launch {
-                                            offsetAnim.animateTo(currentSelectedIndex * slotWidthPx, AirhandMotion.glide(reduced))
+                                            offsetX.animateTo(
+                                                targetValue = currentSelectedIndex * slotWidthPx,
+                                                animationSpec = AirhandMotion.liquidSettle(reduced),
+                                                initialVelocity = offsetX.velocity,
+                                            )
                                         }
                                     }
                                 }
                             }
                         },
                 ) {
-                    Box(
-                        Modifier
-                            .offset { IntOffset(offsetAnim.value.roundToInt(), 0) }
-                            .width(slotWidth)
-                            .fillMaxHeight()
-                            .graphicsLayer {
-                                scaleX = pillBaseScaleX * vxStretch
-                                scaleY = pillBaseScaleY * vyStretch
-                            }
-                            .clip(CircleShape)
-                            .background(pillBg)
-                            .drawWithContent {
-                                drawContent()
-                                if (pressProgress > 0.01f) {
-                                    val shadowH = 2.dp.toPx()
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            colors = listOf(Color.Black.copy(alpha = 0.12f * pressProgress), Color.Transparent),
-                                            startY = 0f,
-                                            endY = shadowH,
-                                        ),
-                                        size = Size(size.width, shadowH),
-                                    )
-                                }
-                            }
-                            .border(1.dp, pillBorderColor, CircleShape),
-                    )
+                    // 第二层：常态选中胶囊（图标下方，随气泡出现平滑淡出）
+                    val restingAlpha = (1f - bubbleAlpha).coerceIn(0f, 1f)
+                    if (restingAlpha > 0.01f) {
+                        Box(
+                            Modifier
+                                .offset { IntOffset(offsetX.value.coerceIn(0f, maxOffsetPx).roundToInt(), 0) }
+                                .width(slotWidth)
+                                .fillMaxHeight()
+                                .graphicsLayer { alpha = restingAlpha }
+                                .background(restingPillBg, CircleShape)
+                                .border(1.dp, restingPillBorder, CircleShape),
+                        )
+                    }
 
+                    // 第三层：图标与文字层（拖动经过时按气泡中心距离轻微呼吸 0.94f..1.0f）
                     val activeIndex = if (holding) previewIndex else selectedIndex
+                    val bubbleCenterX = offsetX.value.coerceIn(0f, maxOffsetPx) + slotWidthPx / 2f
                     Row(Modifier.fillMaxSize()) {
                         items.forEachIndexed { index, item ->
                             val isSelected = item.id == selectedId
                             val isActive = index == activeIndex
+                            val slotCenterX = (index + 0.5f) * slotWidthPx
+                            val distRatio = (abs(bubbleCenterX - slotCenterX) / slotWidthPx).coerceIn(0f, 1f)
+                            val breathScale = if (reduced) 1f else 1f - 0.06f * distRatio * bubbleAlpha
+
                             val fg by animateColorAsState(
                                 targetValue = if (isActive) c.onSurface else c.onSurfaceVariant,
                                 animationSpec = tween(if (reduced) 90 else 160),
                                 label = "navItemFg",
                             )
-                            val iconScale by animateFloatAsState(
-                                targetValue = when {
-                                    holding && isActive -> 0.965f
-                                    isActive -> 1.02f
-                                    else -> 1f
-                                },
-                                animationSpec = AirhandMotion.snappy(reduced),
-                                label = "navItemIconScale",
-                            )
                             val badgeRing by animateColorAsState(
-                                targetValue = if (isActive) pillBg else c.surfaceContainer,
+                                targetValue = if (isActive) lerp(restingPillBg, barColor, bubbleAlpha) else barColor,
                                 animationSpec = tween(if (reduced) 90 else 160),
                                 label = "navBadgeRing",
                             )
@@ -336,6 +463,10 @@ fun AirhandBottomBar(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
+                                    .graphicsLayer {
+                                        scaleX = breathScale
+                                        scaleY = breathScale
+                                    }
                                     .semantics {
                                         role = Role.Tab
                                         selected = isSelected
@@ -348,12 +479,7 @@ fun AirhandBottomBar(
                                         imageVector = if (isActive) item.selectedIcon else item.icon,
                                         contentDescription = null,
                                         tint = fg,
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .graphicsLayer {
-                                                scaleX = iconScale
-                                                scaleY = iconScale
-                                            },
+                                        modifier = Modifier.size(20.dp),
                                     )
                                     if (item.badgeActive) {
                                         Box(
@@ -378,6 +504,42 @@ fun AirhandBottomBar(
                                 )
                             }
                         }
+                    }
+
+                    // 第四层：最顶层浮起液态气泡（压在图标与外框上方、不受外框裁切）
+                    if (bubbleAlpha > 0.01f) {
+                        Box(
+                            Modifier
+                                .offset { IntOffset(offsetX.value.roundToInt(), offsetY.value.roundToInt()) }
+                                .width(slotWidth)
+                                .fillMaxHeight()
+                                .graphicsLayer {
+                                    alpha = bubbleAlpha
+                                    scaleX = bubbleScaleX
+                                    scaleY = bubbleScaleY
+                                }
+                                .drawBehind {
+                                    val r = size.height / 2f
+                                    bubbleShadowPath.reset()
+                                    bubbleShadowPath.addRoundRect(RoundRect(0f, 0f, size.width, size.height, r, r))
+                                    drawIntoCanvas { canvas ->
+                                        canvas.save()
+                                        canvas.clipPath(bubbleShadowPath, ClipOp.Difference)
+                                        canvas.drawRoundRect(
+                                            left = 0f,
+                                            top = 2.dp.toPx(),
+                                            right = size.width,
+                                            bottom = size.height + 2.dp.toPx(),
+                                            radiusX = r,
+                                            radiusY = r,
+                                            paint = bubbleShadowPaint,
+                                        )
+                                        canvas.restore()
+                                    }
+                                }
+                                .background(bubbleBg, CircleShape)
+                                .border(1.25.dp, bubbleBorder, CircleShape),
+                        )
                     }
                 }
             }

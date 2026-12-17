@@ -8,7 +8,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -17,22 +19,30 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -43,11 +53,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
@@ -67,6 +82,8 @@ import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandMotion
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.AirhandTransitions
+import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.theme.airhandPressable
 import app.airhand.android.ui.theme.rememberReducedMotion
 import app.airhand.android.ui.tv.TvActivity
 import kotlinx.coroutines.Dispatchers
@@ -241,10 +258,11 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                         },
                         label = "mainTabSwitch",
                     ) { currentTab ->
+                        val bgMod = contentModifier.background(MaterialTheme.colorScheme.background)
                         when (currentTab) {
-                            MainActivity.TAB_SHARE -> ShareTab(contentModifier, snackbar)
-                            MainActivity.TAB_SETTINGS -> SettingsTab(contentModifier, snackbar)
-                            else -> ConnectTab(contentModifier, snackbar, onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) })
+                            MainActivity.TAB_SHARE -> ShareTab(bgMod, snackbar)
+                            MainActivity.TAB_SETTINGS -> SettingsTab(bgMod, snackbar)
+                            else -> ConnectTab(bgMod, snackbar, onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) })
                         }
                     }
                 }
@@ -260,15 +278,14 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
-                            contentWindowInsets = safeInsets.only(WindowInsetsSides.Vertical + WindowInsetsSides.End),
+                            contentWindowInsets = safeInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.End),
                             snackbarHost = {
-                                Box(
-                                    Modifier
+                                AirhandSnackbarHost(
+                                    snackbar = snackbar,
+                                    modifier = Modifier
                                         .navigationBarsPadding()
-                                        .padding(bottom = 12.dp),
-                                ) {
-                                    SnackbarHost(snackbar)
-                                }
+                                        .padding(bottom = 16.dp),
+                                )
                             },
                         ) { padding ->
                             contentBody(Modifier.fillMaxSize().padding(padding))
@@ -277,11 +294,12 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                 } else {
                     Scaffold(
                         modifier = Modifier.fillMaxSize(),
-                        contentWindowInsets = safeInsets,
+                        contentWindowInsets = safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
                         snackbarHost = {
-                            Box(Modifier.padding(bottom = 8.dp)) {
-                                SnackbarHost(snackbar)
-                            }
+                            AirhandSnackbarHost(
+                                snackbar = snackbar,
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
                         },
                         bottomBar = {
                             AirhandBottomBar(
@@ -292,6 +310,80 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                         },
                     ) { padding ->
                         contentBody(Modifier.fillMaxSize().padding(padding))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AirhandSnackbarHost(snackbar: SnackbarHostState, modifier: Modifier = Modifier) {
+    val c = MaterialTheme.colorScheme
+    val isDark = c.surface.luminance() < 0.5f
+    val pillBg = if (isDark) Color(0xFF222227) else Color(0xFF18181B)
+    val pillBorder = if (isDark) BorderStroke(1.dp, Color(0xFF34343C)) else null
+
+    SnackbarHost(
+        hostState = snackbar,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+    ) { data ->
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Surface(
+                modifier = Modifier.widthIn(max = 360.dp),
+                shape = CircleShape,
+                color = pillBg,
+                border = pillBorder,
+                shadowElevation = 6.dp,
+                tonalElevation = 0.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(
+                        start = 18.dp,
+                        end = if (data.visuals.actionLabel != null || data.visuals.withDismissAction) 10.dp else 18.dp,
+                        top = 10.dp,
+                        bottom = 10.dp,
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = data.visuals.message,
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    data.visuals.actionLabel?.let { action ->
+                        Text(
+                            text = action,
+                            color = Brand.emerald,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .airhandPressable(pressedScale = 0.94f) { data.performAction() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (data.visuals.withDismissAction) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .airhandPressable(pressedScale = 0.90f) { data.dismiss() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.close),
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }

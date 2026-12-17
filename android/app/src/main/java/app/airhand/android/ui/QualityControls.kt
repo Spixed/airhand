@@ -105,6 +105,7 @@ fun QualityControls(
             value = Quality.kbpsToSlider(quality.kbps),
             onValueChange = { v -> onChange(quality.copy(kbps = Quality.sliderToKbps(v))) },
             valueRange = 0f..100f,
+            valueLabel = { v -> Quality.formatKbps(Quality.sliderToKbps(v)) },
         )
 
         Spacer(Modifier.height(4.dp))

@@ -58,7 +58,7 @@ fun AirhandChoiceChip(
         modifier = modifier
             .height(34.dp)
             .alpha(if (enabled) 1f else 0.45f)
-            .airhandPressable(enabled = enabled, pressedScale = 0.95f, onClick = onClick)
+            .airhandPressable(enabled = enabled, pressedScale = 0.93f, haptic = true, onClick = onClick)
             .clip(shape),
         shape = shape,
         color = containerColor,

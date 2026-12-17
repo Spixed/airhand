@@ -14,15 +14,15 @@ class MotionTest {
     @Test
     fun presetSpringsMatchAppleVisualDurationAndBounce() {
         val snappy = AirhandMotion.snappy<Float>()
-        assertEquals(0.86f, snappy.dampingRatio, 1e-4f)
-        assertEquals(expectedStiffness(0.16f), snappy.stiffness, 1e-2f)
+        assertEquals(0.74f, snappy.dampingRatio, 1e-4f)
+        assertEquals(expectedStiffness(0.18f), snappy.stiffness, 1e-2f)
 
         val glide = AirhandMotion.glide<Float>()
-        assertEquals(0.84f, glide.dampingRatio, 1e-4f)
-        assertEquals(expectedStiffness(0.22f), glide.stiffness, 1e-2f)
+        assertEquals(0.76f, glide.dampingRatio, 1e-4f)
+        assertEquals(expectedStiffness(0.24f), glide.stiffness, 1e-2f)
 
         val morph = AirhandMotion.morph<Float>()
-        assertEquals(0.86f, morph.dampingRatio, 1e-4f)
+        assertEquals(0.92f, morph.dampingRatio, 1e-4f)
         assertEquals(expectedStiffness(0.26f), morph.stiffness, 1e-2f)
 
         val settle = AirhandMotion.settle<Float>()
@@ -47,6 +47,12 @@ class MotionTest {
             AirhandMotion.morph<Float>(reduced = true),
             AirhandMotion.settle<Float>(reduced = true),
             AirhandMotion.toolbar<Float>(reduced = true),
+            AirhandMotion.liquidDragTrack<Float>(reduced = true),
+            AirhandMotion.liquidSettle<Float>(reduced = true),
+            AirhandMotion.liquidZoomX<Float>(reduced = true),
+            AirhandMotion.liquidZoomY<Float>(reduced = true),
+            AirhandMotion.liquidFade<Float>(reduced = true),
+            AirhandMotion.microRestore<Float>(reduced = true),
         )
         specs.forEach { spec ->
             assertEquals(1f, spec.dampingRatio, 1e-4f)
@@ -107,21 +113,72 @@ class MotionTest {
         assertEquals(1f, rest.first, 1e-5f)
         assertEquals(1f, rest.second, 1e-5f)
 
-        // 默认 maxStretch = 0.04f（哑光硬件形变 ≤ 4%）
-        val defaultHalf = velocityStretch(1800f)
-        assertEquals(1.02f, defaultHalf.first, 1e-4f)
-        assertEquals(1f - 0.02f * 0.45f, defaultHalf.second, 1e-4f)
+        // 默认 maxStretch = 0.08f，参考满速 1500 px/s
+        val defaultHalf = velocityStretch(750f)
+        assertEquals(1.04f, defaultHalf.first, 1e-4f)
+        assertEquals(1f - 0.04f * 0.45f, defaultHalf.second, 1e-4f)
 
-        val defaultCap = velocityStretch(10000f)
-        assertEquals(1.04f, defaultCap.first, 1e-4f)
-        assertEquals(1f - 0.04f * 0.45f, defaultCap.second, 1e-4f)
+        val defaultCap = velocityStretch(3000f)
+        assertEquals(1.08f, defaultCap.first, 1e-4f)
+        assertEquals(1f - 0.08f * 0.45f, defaultCap.second, 1e-4f)
 
-        val mid = velocityStretch(1800f, maxStretch = 0.10f)
+        val mid = velocityStretch(750f, maxStretch = 0.10f)
         assertEquals(1.05f, mid.first, 1e-4f)
         assertEquals(0.9775f, mid.second, 1e-4f)
 
         val fastNeg = velocityStretch(-10000f, maxStretch = 0.04f)
         assertEquals(1.04f, fastNeg.first, 1e-4f)
         assertEquals(1f - 0.04f * 0.45f, fastNeg.second, 1e-4f)
+    }
+
+    @Test
+    fun heavyRubberBandStartsGentleAndAsymptoticallyClamps() {
+        val maxPx = 10f
+        val refPx = 64f
+
+        assertEquals(0f, heavyRubberBand(0f, maxPx, refPx), 1e-6f)
+        assertEquals(maxPx * 0.5f, heavyRubberBand(refPx, maxPx, refPx), 1e-5f)
+        assertEquals(-maxPx * 0.5f, heavyRubberBand(-refPx, maxPx, refPx), 1e-5f)
+
+        val small = heavyRubberBand(12f, maxPx, refPx)
+        assertTrue(small > 0f && small < maxPx * 0.2f)
+
+        val hugePos = heavyRubberBand(100_000f, maxPx, refPx)
+        val hugeNeg = heavyRubberBand(-100_000f, maxPx, refPx)
+        assertTrue(hugePos < maxPx && hugePos > maxPx * 0.99f)
+        assertTrue(hugeNeg > -maxPx && hugeNeg < -maxPx * 0.99f)
+
+        assertEquals(0f, heavyRubberBand(50f, 0f, refPx), 1e-6f)
+        assertEquals(0f, heavyRubberBand(50f, -5f, refPx), 1e-6f)
+        assertEquals(0f, heavyRubberBand(50f, maxPx, 0f), 1e-6f)
+        assertEquals(0f, heavyRubberBand(50f, maxPx, -10f), 1e-6f)
+    }
+
+    @Test
+    fun liquidBubbleSpringsMatchMagicOsPhysics() {
+        val dragTrack = AirhandMotion.liquidDragTrack<Float>()
+        assertEquals(0.50f, dragTrack.dampingRatio, 1e-4f)
+        assertEquals(986.96f, dragTrack.stiffness, 1e-2f)
+
+        val settle = AirhandMotion.liquidSettle<Float>()
+        assertEquals(0.80f, settle.dampingRatio, 1e-4f)
+        assertEquals(194.96f, settle.stiffness, 1e-2f)
+
+        val zoomX = AirhandMotion.liquidZoomX<Float>()
+        assertEquals(0.48f, zoomX.dampingRatio, 1e-4f)
+        assertEquals(300f, zoomX.stiffness, 1e-2f)
+
+        val zoomY = AirhandMotion.liquidZoomY<Float>()
+        assertEquals(0.42f, zoomY.dampingRatio, 1e-4f)
+        assertEquals(300f, zoomY.stiffness, 1e-2f)
+        assertEquals(0.06f, zoomX.dampingRatio - zoomY.dampingRatio, 1e-4f)
+
+        val fade = AirhandMotion.liquidFade<Float>()
+        assertEquals(1.0f, fade.dampingRatio, 1e-4f)
+        assertEquals(438.65f, fade.stiffness, 1e-2f)
+
+        val restore = AirhandMotion.microRestore<Float>()
+        assertEquals(0.52f, restore.dampingRatio, 1e-4f)
+        assertEquals(300f, restore.stiffness, 1e-2f)
     }
 }

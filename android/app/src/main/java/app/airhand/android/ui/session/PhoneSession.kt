@@ -514,7 +514,11 @@ fun PhoneSession(
                     },
                     label = "sessionMenuPage",
                 ) { currentPage ->
-                    Column(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainer),
+                    ) {
                         when (currentPage) {
                             Page.MAIN -> MainMenu(
                                 session, name, landscape, gameOn,

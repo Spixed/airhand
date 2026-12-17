@@ -71,6 +71,7 @@ import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.StatusDot
+import app.airhand.android.ui.TopStatusFade
 import app.airhand.android.ui.components.AirhandActionSheet
 import app.airhand.android.ui.components.AirhandBottomSheet
 import app.airhand.android.ui.components.AirhandButton
@@ -78,6 +79,7 @@ import app.airhand.android.ui.components.AirhandButtonVariant
 import app.airhand.android.ui.components.AirhandCard
 import app.airhand.android.ui.components.AirhandSegmentedControl
 import app.airhand.android.ui.components.AirhandSheetAction
+import app.airhand.android.ui.rememberTopBarInset
 import app.airhand.android.ui.serverColor
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.Brand
@@ -247,12 +249,13 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
 
     val activeSession = session?.takeIf { phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting }
     val showServerProblem = server is ServerState.Disconnected
+    val topInset = rememberTopBarInset()
 
     BoxWithConstraints(modifier) {
         val isWide = maxWidth >= 600.dp
         if (isWide) {
             val leftWidth = (maxWidth * 0.44f).coerceIn(340.dp, 420.dp)
-            Column(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(top = topInset)) {
                 headerBar()
                 Row(Modifier.fillMaxSize()) {
                     Column(
@@ -307,46 +310,52 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 }
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item { headerBar() }
-                item { connectInputCard() }
-                activeSession?.let { s ->
-                    item {
-                        ActiveSessionCard(
-                            name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
-                            os = s.hostOs.collectAsState().value,
-                            onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
-                            onDisconnect = { app.endSession(s) },
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = topInset, bottom = 24.dp),
+                ) {
+                    item { headerBar() }
+                    item { connectInputCard() }
+                    activeSession?.let { s ->
+                        item {
+                            ActiveSessionCard(
+                                name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
+                                os = s.hostOs.collectAsState().value,
+                                onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
+                                onDisconnect = { app.endSession(s) },
+                            )
+                        }
+                    }
+                    if (showServerProblem) {
+                        item {
+                            ServerProblemCard(
+                                (server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) },
+                                onOpenSettings,
+                            )
+                        }
+                    }
+                    item { SectionTitle(stringResource(R.string.my_devices)) }
+                    if (devices.isEmpty()) {
+                        item { EmptyDevices() }
+                    }
+                    items(devices, key = { it.code }) { d ->
+                        DeviceRow(
+                            d = d,
+                            modifier = Modifier.animateItem(),
+                            connecting = busyCode == d.code,
+                            waiting = waitingCode == d.code,
+                            error = if (errorCode == d.code && code != d.code) error else null,
+                            onClick = {
+                                if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
+                                connect(d.code)
+                            },
+                            onCancel = { app.endSession() },
+                            onMore = { actionDevice = d },
                         )
                     }
                 }
-                if (showServerProblem) {
-                    item {
-                        ServerProblemCard(
-                            (server as ServerState.Disconnected).let { Messages.problem(ctx, it.reason) },
-                            onOpenSettings,
-                        )
-                    }
-                }
-                item { SectionTitle(stringResource(R.string.my_devices)) }
-                if (devices.isEmpty()) {
-                    item { EmptyDevices() }
-                }
-                items(devices, key = { it.code }) { d ->
-                    DeviceRow(
-                        d = d,
-                        modifier = Modifier.animateItem(),
-                        connecting = busyCode == d.code,
-                        waiting = waitingCode == d.code,
-                        error = if (errorCode == d.code && code != d.code) error else null,
-                        onClick = {
-                            if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                            connect(d.code)
-                        },
-                        onCancel = { app.endSession() },
-                        onMore = { actionDevice = d },
-                    )
-                }
+                TopStatusFade(topInset)
             }
         }
     }

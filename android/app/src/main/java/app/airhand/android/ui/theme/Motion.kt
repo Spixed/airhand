@@ -72,12 +72,21 @@ fun rubberBand(offset: Float, limit: Float, factor: Float = 0.16f): Float {
 }
 
 /**
- * 基于水平速度的克制微拉伸：横拉微扁，哑光硬件材质默认上限严控在 `4%` 以内。
+ * 重阻尼双曲线映射（初斜率低，杜绝轻拉就到头）：
+ * 当 `|delta| == refPx` 时输出 `±0.5 * maxPx`，随 `|delta|` 增大渐近趋向 `±maxPx`。
+ */
+fun heavyRubberBand(delta: Float, maxPx: Float, refPx: Float): Float {
+    if (maxPx <= 0f || refPx <= 0f) return 0f
+    return maxPx * (delta / (abs(delta) + refPx))
+}
+
+/**
+ * 基于水平速度的克制微拉伸：横拉微扁，默认参考满速 `1500 px/s`、上限 `8%`（正常手指划动呈 4%–7% 液态拉伸）。
  * `reduced == true` 时调用方应固定采用 `1f to 1f`。
  */
-fun velocityStretch(velocityPxPerSec: Float, maxStretch: Float = 0.04f): Pair<Float, Float> {
+fun velocityStretch(velocityPxPerSec: Float, maxStretch: Float = 0.08f): Pair<Float, Float> {
     val safeMax = maxStretch.coerceIn(0f, 0.5f)
-    val s = (abs(velocityPxPerSec) / 3600f).coerceIn(0f, 1f) * safeMax
+    val s = (abs(velocityPxPerSec) / 1500f).coerceIn(0f, 1f) * safeMax
     return (1f + s) to (1f - s * 0.45f)
 }
 
@@ -89,20 +98,20 @@ object AirhandMotion {
     private fun <T> reducedSpec(visibilityThreshold: T? = null): SpringSpec<T> =
         spring(dampingRatio = 1f, stiffness = 1200f, visibilityThreshold = visibilityThreshold)
 
-    /** 按钮、开关、按压回弹 */
+    /** 按钮、开关、芯片按压回弹 */
     fun <T> snappy(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
         if (reduced) reducedSpec(visibilityThreshold)
-        else appleSpring(visualDuration = 0.16f, bounce = 0.14f, visibilityThreshold = visibilityThreshold)
+        else appleSpring(visualDuration = 0.18f, bounce = 0.26f, visibilityThreshold = visibilityThreshold)
 
     /** 底栏指示器、SegmentedControl 滑块、Tab 切换 */
     fun <T> glide(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
         if (reduced) reducedSpec(visibilityThreshold)
-        else appleSpring(visualDuration = 0.22f, bounce = 0.16f, visibilityThreshold = visibilityThreshold)
+        else appleSpring(visualDuration = 0.24f, bounce = 0.24f, visibilityThreshold = visibilityThreshold)
 
-    /** 弹窗、Sheet、二级页推进 */
+    /** 弹窗、Sheet、二级页推进（大容器保持稳重不果冻） */
     fun <T> morph(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
         if (reduced) reducedSpec(visibilityThreshold)
-        else appleSpring(visualDuration = 0.26f, bounce = 0.14f, visibilityThreshold = visibilityThreshold)
+        else appleSpring(visualDuration = 0.26f, bounce = 0.08f, visibilityThreshold = visibilityThreshold)
 
     /** 大容器、悬浮球低回弹落位 */
     fun <T> settle(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
@@ -113,6 +122,36 @@ object AirhandMotion {
     fun <T> toolbar(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
         if (reduced) reducedSpec(visibilityThreshold)
         else appleSpring(visualDuration = 0.28f, bounce = 0.16f, visibilityThreshold = visibilityThreshold)
+
+    /** 液态气泡拖动期高刚度水滴牵引 */
+    fun <T> liquidDragTrack(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
+        if (reduced) reducedSpec(visibilityThreshold)
+        else spring(dampingRatio = 0.50f, stiffness = 986.96f, visibilityThreshold = visibilityThreshold)
+
+    /** 液态气泡松手稳重落位 */
+    fun <T> liquidSettle(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
+        if (reduced) reducedSpec(visibilityThreshold)
+        else spring(dampingRatio = 0.80f, stiffness = 194.96f, visibilityThreshold = visibilityThreshold)
+
+    /** 液态气泡果冻浮起 / 收缩 X 轴 */
+    fun <T> liquidZoomX(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
+        if (reduced) reducedSpec(visibilityThreshold)
+        else spring(dampingRatio = 0.48f, stiffness = 300f, visibilityThreshold = visibilityThreshold)
+
+    /** 液态气泡果冻浮起 / 收缩 Y 轴（与 X 轴阻尼错开 0.06 产生相位差） */
+    fun <T> liquidZoomY(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
+        if (reduced) reducedSpec(visibilityThreshold)
+        else spring(dampingRatio = 0.42f, stiffness = 300f, visibilityThreshold = visibilityThreshold)
+
+    /** 常态指示器与浮起气泡显隐切换 */
+    fun <T> liquidFade(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
+        if (reduced) reducedSpec(visibilityThreshold)
+        else spring(dampingRatio = 1.0f, stiffness = 438.65f, visibilityThreshold = visibilityThreshold)
+
+    /** 外框微位移与二维微形变回弹 */
+    fun <T> microRestore(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
+        if (reduced) reducedSpec(visibilityThreshold)
+        else spring(dampingRatio = 0.52f, stiffness = 300f, visibilityThreshold = visibilityThreshold)
 }
 
 /** 检测系统是否关闭动画 / 启用减弱动态效果 */
@@ -195,7 +234,7 @@ object AirhandTransitions {
         )
     }
 
-    /** 设置二级页 / 会话子页水平推进转场 */
+    /** 设置二级页 / 会话子页水平推进转场（顶层整页滑入滑出 + 底层 22% 视差） */
     fun subpageSlide(forward: Boolean, reduced: Boolean): ContentTransform {
         if (reduced) {
             return ContentTransform(
@@ -204,21 +243,23 @@ object AirhandTransitions {
                 sizeTransform = SizeTransform(clip = false),
             )
         }
-        val enter = slideInHorizontally(
-            animationSpec = AirhandMotion.morph(reduced = false),
-        ) { width ->
-            val delta = (width * 0.24f).roundToInt()
-            if (forward) delta else -delta
-        } + fadeIn(tween(180))
-        val exit = slideOutHorizontally(
-            animationSpec = AirhandMotion.morph(reduced = false),
-        ) { width ->
-            val delta = (width * 0.24f).roundToInt()
-            if (forward) -delta else delta
-        } + fadeOut(tween(140))
+        val spec = AirhandMotion.morph<androidx.compose.ui.unit.IntOffset>(reduced = false)
+        val enter = if (forward) {
+            slideInHorizontally(animationSpec = spec) { width -> width }
+        } else {
+            slideInHorizontally(animationSpec = spec) { width -> -(width * 0.22f).roundToInt() } +
+                fadeIn(tween(200), initialAlpha = 0.85f)
+        }
+        val exit = if (forward) {
+            slideOutHorizontally(animationSpec = spec) { width -> -(width * 0.22f).roundToInt() } +
+                fadeOut(tween(200), targetAlpha = 0.85f)
+        } else {
+            slideOutHorizontally(animationSpec = spec) { width -> width }
+        }
         return ContentTransform(
             targetContentEnter = enter,
             initialContentExit = exit,
+            targetContentZIndex = if (forward) 1f else -1f,
             sizeTransform = SizeTransform(clip = false),
         )
     }

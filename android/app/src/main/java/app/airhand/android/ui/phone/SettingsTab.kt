@@ -109,6 +109,7 @@ import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.TopStatusFade
 import app.airhand.android.ui.components.AirhandBottomSheet
 import app.airhand.android.ui.components.AirhandButton
 import app.airhand.android.ui.components.AirhandButtonVariant
@@ -119,6 +120,7 @@ import app.airhand.android.ui.components.AirhandSegmentedControl
 import app.airhand.android.ui.components.AirhandSlider
 import app.airhand.android.ui.components.AirhandSwitch
 import app.airhand.android.ui.session.Gestures
+import app.airhand.android.ui.rememberTopBarInset
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.AirhandTransitions
 import app.airhand.android.ui.theme.Brand
@@ -225,6 +227,8 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
         SettingsCategory.ABOUT -> Icons.Outlined.Info
     }
 
+    val topInset = rememberTopBarInset()
+
     BoxWithConstraints(modifier) {
         val isWide = maxWidth >= 600.dp
         BackHandler(enabled = !isWide && category != null) { categoryName = null }
@@ -233,33 +237,39 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             val activeCategory = category ?: SettingsCategory.VIDEO
             val leftWidth = (maxWidth * 0.36f).coerceIn(260.dp, 320.dp)
             Row(Modifier.fillMaxSize()) {
-                Column(
+                Box(
                     Modifier
                         .width(leftWidth)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 24.dp),
+                        .fillMaxHeight(),
                 ) {
-                    Text(
-                        stringResource(R.string.tab_settings),
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
-                    )
-                    ThemeCard(Modifier.padding(horizontal = 16.dp))
-                    Spacer(Modifier.height(12.dp))
-                    AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
-                        SettingsCategory.entries.forEachIndexed { idx, cat ->
-                            if (idx > 0) AirhandDivider(startIndent = 54.dp)
-                            CategoryRow(
-                                icon = categoryIcon(cat),
-                                title = categoryTitle(cat),
-                                summary = categorySummary(cat),
-                                selected = cat == activeCategory,
-                                showChevron = false,
-                                onClick = { categoryName = cat.name },
-                            )
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = topInset, bottom = 24.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.tab_settings),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
+                        )
+                        ThemeCard(Modifier.padding(horizontal = 16.dp))
+                        Spacer(Modifier.height(12.dp))
+                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                            SettingsCategory.entries.forEachIndexed { idx, cat ->
+                                if (idx > 0) AirhandDivider(startIndent = 54.dp)
+                                CategoryRow(
+                                    icon = categoryIcon(cat),
+                                    title = categoryTitle(cat),
+                                    summary = categorySummary(cat),
+                                    selected = cat == activeCategory,
+                                    showChevron = false,
+                                    onClick = { categoryName = cat.name },
+                                )
+                            }
                         }
                     }
+                    TopStatusFade(topInset)
                 }
                 Box(
                     Modifier
@@ -282,31 +292,38 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         },
                         label = "settingsWideDetail",
                     ) { current ->
-                        Column(
+                        Box(
                             Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(bottom = 24.dp),
+                                .background(MaterialTheme.colorScheme.background),
                         ) {
-                            Column(Modifier.widthIn(max = 680.dp)) {
-                                Text(
-                                    categoryTitle(current),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
-                                )
-                                SettingsCategoryDetail(
-                                    current = current,
-                                    s = s,
-                                    server = server,
-                                    devices = devices,
-                                    host = host,
-                                    savedCode = host.code ?: app.hostCodes.load()?.code?.toString(),
-                                    paired = paired,
-                                    crashes = crashes,
-                                    update = update,
-                                    onOpenDialog = { dialog = it },
-                                )
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(top = topInset, bottom = 24.dp),
+                            ) {
+                                Column(Modifier.widthIn(max = 680.dp)) {
+                                    Text(
+                                        categoryTitle(current),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
+                                    )
+                                    SettingsCategoryDetail(
+                                        current = current,
+                                        s = s,
+                                        server = server,
+                                        devices = devices,
+                                        host = host,
+                                        savedCode = host.code ?: app.hostCodes.load()?.code?.toString(),
+                                        paired = paired,
+                                        crashes = crashes,
+                                        update = update,
+                                        onOpenDialog = { dialog = it },
+                                    )
+                                }
                             }
+                            TopStatusFade(topInset)
                         }
                     }
                 }
@@ -323,81 +340,88 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 },
                 label = "settingsCategoryTransition",
             ) { current ->
-                Column(
+                Box(
                     Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 24.dp),
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
                 ) {
-                    if (current == null) {
-                        Text(
-                            stringResource(R.string.tab_settings),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
-                        )
-                        ThemeCard(Modifier.padding(horizontal = 16.dp))
-                        Spacer(Modifier.height(12.dp))
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = topInset, bottom = 24.dp),
+                    ) {
+                        if (current == null) {
+                            Text(
+                                stringResource(R.string.tab_settings),
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 12.dp),
+                            )
+                            ThemeCard(Modifier.padding(horizontal = 16.dp))
+                            Spacer(Modifier.height(12.dp))
 
-                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
-                            listOf(
-                                SettingsCategory.VIDEO,
-                                SettingsCategory.AUDIO,
-                                SettingsCategory.MOUSE_TOUCH,
-                                SettingsCategory.KEYBOARD,
-                                SettingsCategory.ON_SCREEN_KEYS,
-                            ).forEachIndexed { idx, cat ->
-                                if (idx > 0) AirhandDivider(startIndent = 54.dp)
-                                CategoryRow(categoryIcon(cat), categoryTitle(cat), categorySummary(cat)) {
-                                    categoryName = cat.name
+                            AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                                listOf(
+                                    SettingsCategory.VIDEO,
+                                    SettingsCategory.AUDIO,
+                                    SettingsCategory.MOUSE_TOUCH,
+                                    SettingsCategory.KEYBOARD,
+                                    SettingsCategory.ON_SCREEN_KEYS,
+                                ).forEachIndexed { idx, cat ->
+                                    if (idx > 0) AirhandDivider(startIndent = 54.dp)
+                                    CategoryRow(categoryIcon(cat), categoryTitle(cat), categorySummary(cat)) {
+                                        categoryName = cat.name
+                                    }
                                 }
                             }
-                        }
-                        Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(12.dp))
 
-                        AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
-                            CategoryRow(
-                                categoryIcon(SettingsCategory.NETWORK_DEVICE),
-                                categoryTitle(SettingsCategory.NETWORK_DEVICE),
-                                categorySummary(SettingsCategory.NETWORK_DEVICE),
-                            ) { categoryName = SettingsCategory.NETWORK_DEVICE.name }
-                            AirhandDivider(startIndent = 54.dp)
-                            CategoryRow(
-                                categoryIcon(SettingsCategory.ABOUT),
-                                categoryTitle(SettingsCategory.ABOUT),
-                                categorySummary(SettingsCategory.ABOUT),
-                            ) { categoryName = SettingsCategory.ABOUT.name }
-                        }
-                    } else {
-                        Row(
-                            Modifier.padding(start = 10.dp, top = 12.dp, end = 20.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .airhandPressable(pressedScale = 0.92f) { categoryName = null },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
+                            AirhandSectionCard(Modifier.padding(horizontal = 16.dp)) {
+                                CategoryRow(
+                                    categoryIcon(SettingsCategory.NETWORK_DEVICE),
+                                    categoryTitle(SettingsCategory.NETWORK_DEVICE),
+                                    categorySummary(SettingsCategory.NETWORK_DEVICE),
+                                ) { categoryName = SettingsCategory.NETWORK_DEVICE.name }
+                                AirhandDivider(startIndent = 54.dp)
+                                CategoryRow(
+                                    categoryIcon(SettingsCategory.ABOUT),
+                                    categoryTitle(SettingsCategory.ABOUT),
+                                    categorySummary(SettingsCategory.ABOUT),
+                                ) { categoryName = SettingsCategory.ABOUT.name }
                             }
-                            Spacer(Modifier.width(4.dp))
-                            Text(categoryTitle(current), style = MaterialTheme.typography.titleLarge)
+                        } else {
+                            Row(
+                                Modifier.padding(start = 10.dp, top = 12.dp, end = 20.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .airhandPressable(pressedScale = 0.92f) { categoryName = null },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text(categoryTitle(current), style = MaterialTheme.typography.titleLarge)
+                            }
+                            SettingsCategoryDetail(
+                                current = current,
+                                s = s,
+                                server = server,
+                                devices = devices,
+                                host = host,
+                                savedCode = host.code ?: app.hostCodes.load()?.code?.toString(),
+                                paired = paired,
+                                crashes = crashes,
+                                update = update,
+                                onOpenDialog = { dialog = it },
+                            )
                         }
-                        SettingsCategoryDetail(
-                            current = current,
-                            s = s,
-                            server = server,
-                            devices = devices,
-                            host = host,
-                            savedCode = host.code ?: app.hostCodes.load()?.code?.toString(),
-                            paired = paired,
-                            crashes = crashes,
-                            update = update,
-                            onOpenDialog = { dialog = it },
-                        )
+                        Spacer(Modifier.height(8.dp))
                     }
-                    Spacer(Modifier.height(8.dp))
+                    TopStatusFade(topInset)
                 }
             }
         }

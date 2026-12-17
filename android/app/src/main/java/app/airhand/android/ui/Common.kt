@@ -3,9 +3,12 @@ package app.airhand.android.ui
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -15,6 +18,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,10 +27,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,6 +55,7 @@ import androidx.compose.material.icons.outlined.PhoneIphone
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -59,13 +71,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.vector.VectorGroup
+import androidx.compose.ui.graphics.vector.VectorNode
+import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription as semanticsContentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -85,6 +111,7 @@ import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import app.airhand.android.ui.theme.airhandPressable
 import app.airhand.android.ui.theme.rememberReducedMotion
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** 应用标志：深石墨圆角方块 + 白色光标 */
@@ -208,7 +235,178 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** 复制微动效图标：点击复制后以弹簧切换为翡翠绿对勾 */
+@Composable
+fun rememberTopBarInset(): Dp = WindowInsets.systemBars
+    .union(WindowInsets.displayCutout)
+    .only(WindowInsetsSides.Top)
+    .asPaddingValues()
+    .calculateTopPadding()
+
+/** 顶部状态栏渐隐遮罩：让滚动列表顺滑滑入状态栏下方而不在顶部产生生硬裁切 */
+@Composable
+fun TopStatusFade(topInset: Dp, modifier: Modifier = Modifier) {
+    if (topInset <= 0.dp) return
+    val bg = MaterialTheme.colorScheme.background
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(topInset + 14.dp)
+            .background(
+                Brush.verticalGradient(
+                    0f to bg,
+                    0.65f to bg.copy(alpha = 0.88f),
+                    1f to Color.Transparent,
+                ),
+            ),
+    )
+}
+
+private const val MORPH_SAMPLES = 48
+
+private fun extractVectorContours(vector: ImageVector): List<List<Offset>> {
+    val contours = mutableListOf<List<Offset>>()
+    fun visit(node: VectorNode) {
+        when (node) {
+            is VectorGroup -> node.forEach { visit(it) }
+            is VectorPath -> {
+                val composePath = PathParser().addPathNodes(node.pathData).toPath()
+                val pm = android.graphics.PathMeasure(composePath.asAndroidPath(), false)
+                val pos = FloatArray(2)
+                do {
+                    val len = pm.length
+                    if (len > 0f) {
+                        val pts = ArrayList<Offset>(MORPH_SAMPLES)
+                        for (i in 0 until MORPH_SAMPLES) {
+                            val d = len * i / (MORPH_SAMPLES - 1)
+                            pm.getPosTan(d, pos, null)
+                            pts.add(Offset(pos[0], pos[1]))
+                        }
+                        contours.add(pts)
+                    }
+                } while (pm.nextContour())
+            }
+        }
+    }
+    visit(vector.root)
+    return contours
+}
+
+private fun contourCentroid(pts: List<Offset>): Offset {
+    if (pts.isEmpty()) return Offset.Zero
+    var sx = 0f
+    var sy = 0f
+    for (p in pts) {
+        sx += p.x
+        sy += p.y
+    }
+    return Offset(sx / pts.size, sy / pts.size)
+}
+
+private fun alignContours(from: List<List<Offset>>, to: List<List<Offset>>): List<Pair<List<Offset>, List<Offset>>> {
+    if (from.isEmpty() && to.isEmpty()) return emptyList()
+    val maxCount = maxOf(from.size, to.size)
+    val pairs = ArrayList<Pair<List<Offset>, List<Offset>>>(maxCount)
+    val fallbackFrom = from.firstOrNull() ?: listOf(Offset(12f, 12f))
+    val fallbackTo = to.firstOrNull() ?: listOf(Offset(12f, 12f))
+
+    for (i in 0 until maxCount) {
+        val rawA = if (i < from.size) from[i] else {
+            val c = contourCentroid(to[i])
+            List(MORPH_SAMPLES) { c }
+        }
+        val rawB = if (i < to.size) to[i] else {
+            val anchor = if (fallbackTo.isNotEmpty()) contourCentroid(fallbackTo) else contourCentroid(rawA)
+            val c = Offset((contourCentroid(rawA).x + anchor.x) * 0.5f, (contourCentroid(rawA).y + anchor.y) * 0.5f)
+            List(MORPH_SAMPLES) { c }
+        }
+        val a = if (rawA.isEmpty()) List(MORPH_SAMPLES) { contourCentroid(fallbackFrom) } else rawA
+        val bForward = if (rawB.isEmpty()) List(MORPH_SAMPLES) { contourCentroid(fallbackTo) } else rawB
+        val bReversed = bForward.asReversed()
+        var forwardDist = 0f
+        var reverseDist = 0f
+        for (k in a.indices) {
+            forwardDist += abs(a[k].x - bForward[k].x) + abs(a[k].y - bForward[k].y)
+            reverseDist += abs(a[k].x - bReversed[k].x) + abs(a[k].y - bReversed[k].y)
+        }
+        pairs.add(a to if (reverseDist < forwardDist) bReversed else bForward)
+    }
+    return pairs
+}
+
+/**
+ * 纯 Compose 矢量路径变形图标：通过 `PathParser` + `PathMeasure` 提取轮廓采样点并插值，
+ * 支持任意状态中途无缝打断，静止端像素级回落到原生 `Icon`。
+ */
+@Composable
+fun AnimatedMorphIcon(
+    from: ImageVector,
+    to: ImageVector,
+    targetState: Boolean,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+    animationSpec: AnimationSpec<Float> = tween(
+        durationMillis = if (rememberReducedMotion()) 90 else 300,
+        easing = FastOutSlowInEasing,
+    ),
+) {
+    val progress by animateFloatAsState(
+        targetValue = if (targetState) 1f else 0f,
+        animationSpec = animationSpec,
+        label = "morphIconProgress",
+    )
+    val aligned = remember(from, to) {
+        alignContours(extractVectorContours(from), extractVectorContours(to))
+    }
+
+    if (progress <= 0.001f || progress >= 0.999f || aligned.isEmpty()) {
+        Icon(
+            imageVector = if (progress >= 0.5f) to else from,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = modifier,
+        )
+        return
+    }
+
+    val path = remember { Path() }
+    val semanticMod = if (contentDescription != null) {
+        Modifier.semantics {
+            semanticsContentDescription = contentDescription
+            role = Role.Image
+        }
+    } else {
+        Modifier
+    }
+
+    Canvas(
+        modifier = modifier
+            .size(from.defaultWidth, from.defaultHeight)
+            .then(semanticMod),
+    ) {
+        val sx = size.width / from.viewportWidth.coerceAtLeast(1f)
+        val sy = size.height / from.viewportHeight.coerceAtLeast(1f)
+        val t = progress.coerceIn(0f, 1f)
+        path.reset()
+        path.fillType = PathFillType.EvenOdd
+        for ((a, b) in aligned) {
+            val firstX = a[0].x + (b[0].x - a[0].x) * t
+            val firstY = a[0].y + (b[0].y - a[0].y) * t
+            path.moveTo(firstX, firstY)
+            for (k in 1 until a.size) {
+                val x = a[k].x + (b[k].x - a[k].x) * t
+                val y = a[k].y + (b[k].y - a[k].y) * t
+                path.lineTo(x, y)
+            }
+            path.close()
+        }
+        scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) {
+            drawPath(path = path, color = tint)
+        }
+    }
+}
+
+/** 复制矢量变形图标：将 `ContentCopy` 路径平滑变形为翡翠绿 `Check` 并支持中途打断 */
 @Composable
 fun AnimatedCopyIcon(
     copied: Boolean,
@@ -217,25 +415,23 @@ fun AnimatedCopyIcon(
     modifier: Modifier = Modifier,
 ) {
     val reduced = rememberReducedMotion()
-    AnimatedContent(
+    val iconTint by animateColorAsState(
+        targetValue = if (copied) Brand.emerald else tint,
+        animationSpec = tween(if (reduced) 90 else 180),
+        label = "copyIconTint",
+    )
+    AnimatedMorphIcon(
+        from = Icons.Outlined.ContentCopy,
+        to = Icons.Outlined.Check,
         targetState = copied,
-        transitionSpec = {
-            if (reduced) {
-                fadeIn(tween(90)) togetherWith fadeOut(tween(90))
-            } else {
-                (scaleIn(initialScale = 0.65f, animationSpec = AirhandMotion.snappy(false)) + fadeIn(tween(120))) togetherWith
-                    (scaleOut(targetScale = 0.7f, animationSpec = tween(90)) + fadeOut(tween(90)))
-            }
-        },
-        label = "animatedCopyIcon",
-    ) { isCopied ->
-        Icon(
-            imageVector = if (isCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-            contentDescription = contentDescription,
-            tint = if (isCopied) Brand.emerald else tint,
-            modifier = modifier,
-        )
-    }
+        contentDescription = contentDescription,
+        tint = iconTint,
+        animationSpec = tween(
+            durationMillis = if (reduced) 90 else 300,
+            easing = FastOutSlowInEasing,
+        ),
+        modifier = modifier,
+    )
 }
 
 /** 刷新微动效图标：每次 [spinTrigger] 递增时带弹簧顺时针旋转 360° */
