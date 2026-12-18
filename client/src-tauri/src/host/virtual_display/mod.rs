@@ -412,6 +412,17 @@ pub fn filling_in() -> Option<String> {
     }
 }
 
+pub(crate) fn is_privacy_blocking() -> bool {
+    #[cfg(windows)]
+    {
+        block::is_active()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// 进程启动时（还没有会话）、卸载时：上次意外退出没恢复的恢复掉（见模块说明）
 pub fn recover() {
     #[cfg(windows)]

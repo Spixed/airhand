@@ -553,8 +553,7 @@
     <string name="tips_menu">右侧的圆钮是菜单：键盘、快捷键、操作方式、画质……圆钮可以拖到别处。</string>
     <string name="g_slide">单指滑动</string>
     <string name="g_tap">单击</string>
-    <string name="g_long_press">长按</string>
-    <string name="g_tap_then_drag">点一下再按住拖</string>
+    <string name="g_long_press_drag">长按拖动</string>
     <string name="g_two_tap">双指点击</string>
     <string name="g_two_slide">双指拖动</string>
     <string name="g_pinch">双指捏合</string>
@@ -565,7 +564,6 @@
     <string name="g_left_click">左键单击（快速点两下 = 双击）</string>
     <string name="g_right_click">右键</string>
     <string name="g_click_there">在手指处单击</string>
-    <string name="g_right_click_there">在手指处右键</string>
     <string name="g_drag">按住左键拖动（选文字、拖窗口）</string>
     <string name="g_scroll">滚动</string>
     <string name="g_zoom">放大画面（指针会带着画面走）</string>

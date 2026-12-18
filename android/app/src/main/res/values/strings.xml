@@ -560,8 +560,7 @@
     <string name="tips_menu">The round button on the side is the menu: keyboard, shortcuts, touch input, quality… You can drag it out of the way.</string>
     <string name="g_slide">Slide one finger</string>
     <string name="g_tap">Tap</string>
-    <string name="g_long_press">Long press</string>
-    <string name="g_tap_then_drag">Tap, then hold and drag</string>
+    <string name="g_long_press_drag">Long-press drag</string>
     <string name="g_two_tap">Two-finger tap</string>
     <string name="g_two_slide">Two-finger drag</string>
     <string name="g_pinch">Pinch</string>
@@ -572,7 +571,6 @@
     <string name="g_left_click">Click (tap twice to double-click)</string>
     <string name="g_right_click">Right-click</string>
     <string name="g_click_there">Click under your finger</string>
-    <string name="g_right_click_there">Right-click under your finger</string>
     <string name="g_drag">Drag with the left button (select text, move windows)</string>
     <string name="g_scroll">Scroll</string>
     <string name="g_zoom">Zoom in (the view follows the pointer)</string>

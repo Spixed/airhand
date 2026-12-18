@@ -446,6 +446,32 @@ pub(super) fn virtual_name() -> Option<String> {
     virtual_source().map(|(name, ..)| name.trim_start_matches(r"\\.\").to_string())
 }
 
+/// 读取当前虚拟显示器实际生效的分辨率与刷新率（不在桌面上或查询失败时返回 `None`）。
+pub(super) fn virtual_current_mode() -> Option<Mode> {
+    let name = virtual_name()?;
+    let gdi_name = if name.starts_with(r"\\.\") {
+        name
+    } else {
+        format!(r"\\.\{name}")
+    };
+    let wide_name = HSTRING::from(gdi_name.as_str());
+    let mut dm = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    if !unsafe { EnumDisplaySettingsW(&wide_name, ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool() {
+        return None;
+    }
+    if dm.dmPelsWidth == 0 || dm.dmPelsHeight == 0 {
+        return None;
+    }
+    Some(Mode {
+        width: dm.dmPelsWidth,
+        height: dm.dmPelsHeight,
+        hz: dm.dmDisplayFrequency,
+    })
+}
+
 fn mode_satisfied(cur_w: u32, cur_h: u32, cur_hz: u32, target: Mode) -> bool {
     if (cur_w, cur_h) != (target.width, target.height) {
         return false;

@@ -9,6 +9,7 @@ import org.junit.Test
 /** 手势：触控板 / 触屏 / 直通三种方式下，手指动作变成什么鼠标操作 */
 class GesturesTest {
     private val log = ArrayList<String>()
+    private var haptics = 0
     private val timers = FakeTimers()
     private lateinit var g: Gestures
 
@@ -38,7 +39,9 @@ class GesturesTest {
 
         override fun pan(dx: Float, dy: Float) {}
         override fun follow() {}
-        override fun haptic() {}
+        override fun haptic() {
+            haptics++
+        }
         override fun ripple(x: Float, y: Float) {}
         override fun toggleKeyboard() {
             log += "keyboard"
@@ -79,6 +82,7 @@ class GesturesTest {
 
     @Before
     fun setUp() {
+        haptics = 0
         g = Gestures(out, timers, slop = 10f)
     }
 
@@ -144,16 +148,65 @@ class GesturesTest {
     }
 
     @Test
-    fun trackpadLongPressIsARightClick() {
+    fun trackpadLongPressThenSlideDragsWithoutRightOrExtraClick() {
         g.mode = Gestures.Mode.TRACKPAD
+        g.setCursor(0.30f, 0.40f)
         g.down(p(100f, 100f), 0)
-        timers.advance(Gestures.LONG_PRESS_MS + 10)
-        g.up(p(100f, 100f), 600)
-        assertEquals(listOf("right down", "right up"), buttons())
+        timers.advance(350L)
+        assertEquals(1, haptics)
+        assertTrue("haptic only before sliding: $log", buttons().isEmpty())
+
+        g.move(listOf(p(150f, 100f)), 370)
+        g.move(listOf(p(220f, 120f)), 420)
+        g.up(p(220f, 120f), 460)
+
+        assertEquals(listOf("left down", "left up"), buttons())
+        assertTrue("no right click: $log", log.none { it.startsWith("right") })
+        val downIdx = log.indexOf("left down")
+        assertEquals("move 0.30 0.40", log[downIdx - 1])
+        assertTrue(log.subList(downIdx + 1, log.size - 1).any { it.startsWith("move ") })
+        assertEquals("left up", log.last())
+        assertFalse(g.pressing)
     }
 
     @Test
-    fun trackpadTapThenHoldDrags() {
+    fun trackpadLongPressLiftWithoutSlidingEmitsNoButton() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.down(p(100f, 100f), 0)
+        timers.advance(350L)
+        assertEquals(1, haptics)
+        g.up(p(100f, 100f), 450)
+        assertTrue("no left or right button: $log", buttons().isEmpty())
+        assertFalse(g.pressing)
+    }
+
+    @Test
+    fun trackpadLongPressDragReleasesLeftOnSecondFingerOrCancel() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.down(p(100f, 100f), 0)
+        timers.advance(350L)
+        g.move(listOf(p(160f, 100f)), 380)
+        assertTrue(g.pressing)
+        g.pointerDown(p(260f, 100f, 1), listOf(p(160f, 100f), p(260f, 100f, 1)), 400)
+        assertFalse(g.pressing)
+        assertEquals(listOf("left down", "left up"), buttons())
+        g.pointerUp(p(260f, 100f, 1), 1, 420)
+        g.up(p(160f, 100f), 440)
+        assertEquals(listOf("left down", "left up"), buttons())
+
+        log.clear()
+        haptics = 0
+        g.down(p(100f, 100f), 500)
+        timers.advance(350L)
+        g.move(listOf(p(160f, 100f)), 880)
+        assertTrue(g.pressing)
+        g.cancel()
+        assertFalse(g.pressing)
+        assertEquals(listOf("left down", "left up"), buttons())
+    }
+
+    @Test
+    fun trackpadTapThenHoldNoLongerDragsAndDoubleTapClicksTwice() {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
         g.up(p(100f, 100f), 60)
@@ -161,20 +214,29 @@ class GesturesTest {
         g.move(listOf(p(160f, 101f)), 200)
         g.move(listOf(p(220f, 101f)), 250)
         g.up(p(220f, 101f), 300)
+        assertEquals(listOf("left down", "left up"), buttons())
+        assertFalse(g.pressing)
+
+        log.clear()
+        g.down(p(100f, 100f), 400)
+        g.up(p(100f, 100f), 450)
+        g.down(p(102f, 101f), 520)
+        g.up(p(102f, 101f), 570)
         assertEquals(listOf("left down", "left up", "left down", "left up"), buttons())
-        // 拖动期间指针在动
-        val i = log.indexOfLast { it == "left down" }
-        assertTrue(log.subList(i, log.size).any { it.startsWith("move") })
     }
 
     @Test
-    fun twoFingerTapIsARightClick() {
-        g.mode = Gestures.Mode.TRACKPAD
-        g.down(p(100f, 100f), 0)
-        g.pointerDown(p(200f, 100f, 1), listOf(p(100f, 100f), p(200f, 100f, 1)), 20)
-        g.pointerUp(p(0f, 0f, 1), 1, 120)
-        g.up(p(100f, 100f), 130)
-        assertEquals(listOf("right down", "right up"), buttons())
+    fun twoFingerTapIsARightClickInTrackpadAndTouch() {
+        for (m in listOf(Gestures.Mode.TRACKPAD, Gestures.Mode.TOUCH)) {
+            log.clear()
+            g.mode = m
+            val t0 = timers.now
+            g.down(p(100f, 100f), t0)
+            g.pointerDown(p(200f, 100f, 1), listOf(p(100f, 100f), p(200f, 100f, 1)), t0 + 20)
+            g.pointerUp(p(0f, 0f, 1), 1, t0 + 120)
+            g.up(p(100f, 100f), t0 + 130)
+            assertEquals("$m: $log", listOf("right down", "right up"), buttons())
+        }
     }
 
     @Test
@@ -256,12 +318,13 @@ class GesturesTest {
     }
 
     @Test
-    fun touchLongPressIsARightClickThere() {
+    fun touchLongPressDoesNotRightClick() {
         g.mode = Gestures.Mode.TOUCH
         g.down(p(250f, 125f), 0)
         timers.advance(Gestures.LONG_PRESS_MS + 10)
         g.up(p(250f, 125f), 600)
-        assertEquals(listOf("right down", "right up"), buttons())
+        assertTrue("no right click on touch long press: $log", buttons().none { it.startsWith("right") })
+        assertEquals(0, haptics)
         assertEquals(0.25f, g.cursorX, 0.001f)
     }
 
@@ -405,17 +468,21 @@ class GesturesTest {
 
     @Test
     fun gameKeysRestingThumbNeitherRightClicksNorClicks() {
-        // 转视角时拇指常常搭在屏幕上不动：不能因此开镜（右键）或者松手时开枪（左键）
+        // 转视角时拇指常常搭在屏幕上不动：不能因此开镜（右键）、长按拖动或者松手时开枪（左键）
         for (m in listOf(Gestures.Mode.TOUCH, Gestures.Mode.TRACKPAD)) {
             log.clear()
+            haptics = 0
             g.mode = m
             g.relative = true
             g.lookGain = 1f
             val t0 = timers.now
             g.down(p(500f, 250f), t0)
             timers.advance(Gestures.LONG_PRESS_MS + 500)
-            g.up(p(500f, 250f), timers.now)
+            g.move(listOf(p(550f, 250f)), timers.now + 20)
+            g.up(p(550f, 250f), timers.now + 40)
             assertTrue("$m: $log", buttons().isEmpty())
+            assertEquals("$m haptics", 0, haptics)
+            assertFalse(g.pressing)
         }
     }
 

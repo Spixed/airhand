@@ -77,6 +77,19 @@ pub fn point_in_hit_rect(
     px >= l && px < r && py >= t && py < b
 }
 
+pub fn should_popup_be_transparent(
+    remote_passthrough_active: bool,
+    local_mouse_active: bool,
+    inside_hit_rect: bool,
+    lbutton_down: bool,
+    currently_transparent: bool,
+) -> bool {
+    if remote_passthrough_active || !local_mouse_active {
+        return true;
+    }
+    !(inside_hit_rect || (lbutton_down && !currently_transparent))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkArea {
     pub left: i32,
@@ -252,8 +265,11 @@ fn apply_protection(window: &WebviewWindow, area: WorkArea, clamp_position: bool
 
     #[cfg(windows)]
     if let Ok(hwnd) = window.hwnd() {
-        POPUP_HWND.store(hwnd.0 as isize, Ordering::Release);
-        win_impl::protect(hwnd.0 as isize, area);
+        let raw = hwnd.0 as isize;
+        POPUP_HWND.store(raw, Ordering::Release);
+        win_impl::protect(raw, area);
+        let scale = (POPUP_SCALE_MILLI.load(Ordering::Acquire) as f64 / 1000.0).max(0.5);
+        win_impl::sync_hit_passthrough(raw, scale);
     }
 
     #[cfg(target_os = "macos")]
@@ -317,6 +333,10 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     let (px, py) = bottom_right_position_scaled(w, h, actual_scale, area);
     let _ = window.set_size(LogicalSize::new(w as f64, h as f64));
     let _ = window.set_position(PhysicalPosition::new(px, py));
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        win_impl::ensure_transparent(hwnd.0 as isize);
+    }
     apply_protection(&window, area, true);
     let _ = window.show();
 
@@ -430,47 +450,94 @@ async fn maybe_hit_tick(enabled: bool, tick: &mut tokio::time::Interval) {
 
 #[cfg(windows)]
 mod win_impl {
-    use super::{HIT_RECT, REMOTE_PASSTHROUGH_ACTIVE, WorkArea, point_in_hit_rect};
+    use super::{
+        HIT_RECT, REMOTE_PASSTHROUGH_ACTIVE, WorkArea, point_in_hit_rect,
+        should_popup_be_transparent,
+    };
     use std::sync::atomic::Ordering;
     use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetCursorPos, GetWindowLongW, GetWindowRect, HWND_TOPMOST, IsWindow,
-        SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity,
-        SetWindowLongW, SetWindowPos, SystemParametersInfoW,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED,
+        SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowDisplayAffinity, SetWindowLongW,
+        SetWindowPos, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED,
         WS_EX_TRANSPARENT,
     };
 
-    pub fn sync_hit_passthrough(raw_hwnd: isize, scale: f64) {
-        if REMOTE_PASSTHROUGH_ACTIVE.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(hit) = *HIT_RECT.lock().unwrap() else {
-            return;
-        };
+    pub fn ensure_transparent(raw_hwnd: isize) {
         let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
         if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
             return;
         }
-        let mut wr = RECT::default();
-        let mut pt = POINT::default();
-        if unsafe { GetWindowRect(hwnd, &mut wr).is_err() || GetCursorPos(&mut pt).is_err() } {
+        let cur_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+        let desired = cur_style | (WS_EX_LAYERED.0 as i32) | (WS_EX_TRANSPARENT.0 as i32);
+        if desired != cur_style {
+            unsafe {
+                let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, desired);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+
+    pub fn sync_hit_passthrough(raw_hwnd: isize, scale: f64) {
+        let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+        if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
             return;
         }
-        let inside = point_in_hit_rect(wr.left, wr.top, scale, hit, pt.x, pt.y);
-        let lbutton_down = (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16 & 0x8000) != 0;
         let cur_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+        let cur_layered = (cur_style & (WS_EX_LAYERED.0 as i32)) != 0;
         let cur_transparent = (cur_style & (WS_EX_TRANSPARENT.0 as i32)) != 0;
-        let want_transparent = !inside && !(lbutton_down && !cur_transparent);
-        if want_transparent != cur_transparent {
-            let next_style = if want_transparent {
-                cur_style | (WS_EX_LAYERED.0 as i32) | (WS_EX_TRANSPARENT.0 as i32)
-            } else {
-                cur_style & !(WS_EX_TRANSPARENT.0 as i32)
-            };
+
+        let remote_active = REMOTE_PASSTHROUGH_ACTIVE.load(Ordering::Acquire);
+        let local_active = crate::host::input_guard::is_local_mouse_active();
+        let (inside, lbutton_down) = if !remote_active && local_active {
+            let hit_opt = *HIT_RECT.lock().unwrap();
+            let mut wr = RECT::default();
+            let mut pt = POINT::default();
+            let inside = hit_opt.is_some_and(|hit| {
+                (unsafe { GetWindowRect(hwnd, &mut wr).is_ok() && GetCursorPos(&mut pt).is_ok() })
+                    && point_in_hit_rect(wr.left, wr.top, scale, hit, pt.x, pt.y)
+            });
+            let lbutton_down =
+                (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16 & 0x8000) != 0;
+            (inside, lbutton_down)
+        } else {
+            (false, false)
+        };
+
+        let want_transparent = should_popup_be_transparent(
+            remote_active,
+            local_active,
+            inside,
+            lbutton_down,
+            cur_transparent,
+        );
+        let next_style = if want_transparent {
+            cur_style | (WS_EX_LAYERED.0 as i32) | (WS_EX_TRANSPARENT.0 as i32)
+        } else {
+            (cur_style | (WS_EX_LAYERED.0 as i32)) & !(WS_EX_TRANSPARENT.0 as i32)
+        };
+        if next_style != cur_style || (want_transparent && (!cur_layered || !cur_transparent)) {
             unsafe {
                 let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_style);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
             }
         }
     }
@@ -589,5 +656,26 @@ mod tests {
         assert!(!point_in_hit_rect(1000, 500, 1.5, card, 1010, 510));
         assert!(point_in_hit_rect(1000, 500, 1.5, card, 1040, 1080));
         assert!(!point_in_hit_rect(1000, 500, 1.5, card, 1040, 1060));
+    }
+
+    #[test]
+    fn popup_defaults_to_transparent_and_only_activates_for_local_mouse() {
+        // 默认远端控制或未检测到物理鼠标：始终保持穿透
+        assert!(should_popup_be_transparent(false, false, true, false, true));
+        assert!(should_popup_be_transparent(true, true, true, true, false));
+
+        // 本机物理鼠标在 HIT_RECT 外且未拖拽：保持穿透
+        assert!(should_popup_be_transparent(false, true, false, false, true));
+
+        // 本机物理鼠标在 HIT_RECT 内（非远端穿透态）：摘掉穿透允许点击
+        assert!(!should_popup_be_transparent(false, true, true, false, true));
+
+        // 本机左键正在浮窗上拖拽时，即使短暂移出 HIT_RECT 也继续保持可交互直到松手
+        assert!(!should_popup_be_transparent(false, true, false, true, false));
+        assert!(should_popup_be_transparent(false, true, false, true, true));
+
+        // 远端一旦接管（!local_mouse_active 或 remote_passthrough_active），立即恢复穿透
+        assert!(should_popup_be_transparent(false, false, false, true, false));
+        assert!(should_popup_be_transparent(true, true, false, true, false));
     }
 }

@@ -30,10 +30,40 @@ const MAX_FAILURES: u32 = 4;
 const MAX_MODE_RETRIES: u32 = 3;
 /// 启用虚拟显示器后的稳定观察窗：此期间即便已切换成功也继续复核，防止 Windows 延迟套用历史显示配置弹回 1080p@60。
 const MODE_SETTLE: Duration = Duration::from_secs(5);
+/// 检测到虚拟显示器分辨率漂移后重新下发模式的最小冷却间隔，避免驱动重置或异常时死循环刷屏。
+const MODE_DRIFT_COOLDOWN: Duration = Duration::from_secs(5);
 
 fn next_mode_retry(retries: u32) -> (u32, bool) {
     let next = retries.saturating_add(1);
     (next, next >= MAX_MODE_RETRIES)
+}
+
+fn is_mode_drifted(current: super::Mode, target: super::Mode) -> bool {
+    (current.width, current.height) != (target.width, target.height)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn should_recover_mode_drift(
+    virtual_active: bool,
+    physical_active: bool,
+    isolated: bool,
+    mode_set: bool,
+    mode_retries: u32,
+    current: Option<super::Mode>,
+    target: super::Mode,
+    last_apply_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !virtual_active || !mode_set || (physical_active && !isolated) {
+        return false;
+    }
+    if mode_retries >= MAX_MODE_RETRIES {
+        return false;
+    }
+    if last_apply_at.is_some_and(|t| now.saturating_duration_since(t) < MODE_DRIFT_COOLDOWN) {
+        return false;
+    }
+    current.is_some_and(|cur| is_mode_drifted(cur, target))
 }
 
 fn should_apply_mode(
@@ -79,6 +109,7 @@ fn run() {
     // 这次启用之后已经把虚拟显示器换成了 `mode`（及失败重试计数）
     let mut mode_set = false;
     let mut mode_retries = 0u32;
+    let mut last_mode_apply_at: Option<Instant> = None;
     let mut was_active = false;
     let mut woken = false;
     let mut last_snapshot: Option<(Wants, super::plan::Facts, Step)> = None;
@@ -157,6 +188,7 @@ fn run() {
             enabled_at = None;
             mode_set = false;
             mode_retries = 0;
+            last_mode_apply_at = None;
         }
         let dxgi_count = if wants.sessions && !facts.enabled && facts.physical_active {
             let count = crate::host::capture::displays().len();
@@ -206,11 +238,45 @@ fn run() {
             Step::Idle => {
                 busy = false;
                 failures = 0;
+                let mut recovering_drift = false;
+                if facts.virtual_active
+                    && mode_set
+                    && (!facts.physical_active || plan.isolated)
+                    && mode_retries < MAX_MODE_RETRIES
+                    && last_mode_apply_at
+                        .is_none_or(|t| now.saturating_duration_since(t) >= MODE_DRIFT_COOLDOWN)
+                {
+                    let current = topology::virtual_current_mode();
+                    if should_recover_mode_drift(
+                        facts.virtual_active,
+                        facts.physical_active,
+                        plan.isolated,
+                        mode_set,
+                        mode_retries,
+                        current,
+                        mode,
+                        last_mode_apply_at,
+                        now,
+                    ) {
+                        info!(
+                            ?current,
+                            target = ?mode,
+                            "virtual display resolution drifted; reapplying target mode"
+                        );
+                        mode_set = false;
+                        mode_retries = 0;
+                        recovering_drift = true;
+                    }
+                }
                 if facts.virtual_active && should_apply_mode(mode_set, mode_retries, enabled_at, now) {
+                    last_mode_apply_at = Some(now);
                     match topology::apply_mode(mode) {
                         Ok(true) => {
                             mode_set = true;
                             mode_retries = 0;
+                            if recovering_drift {
+                                bump();
+                            }
                         }
                         Ok(false) => {}
                         Err(e) => {
@@ -254,6 +320,7 @@ fn run() {
                         enabled_at = Some(now);
                         mode_set = false;
                         mode_retries = 0;
+                        last_mode_apply_at = None;
                         bump();
                     }
                     Err(e) => {
@@ -271,6 +338,7 @@ fn run() {
                         enabled_at = None;
                         mode_set = false;
                         mode_retries = 0;
+                        last_mode_apply_at = None;
                         bump();
                     }
                     Err(e) => {
@@ -600,6 +668,136 @@ mod tests {
             MAX_MODE_RETRIES,
             Some(t0),
             t0 + Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn mode_drift_recovery_detects_resolution_reset_with_cooldown_and_retry_guard() {
+        let t0 = Instant::now();
+        let target = super::super::Mode {
+            width: 2560,
+            height: 1600,
+            hz: 60,
+        };
+        let drifted = super::super::Mode {
+            width: 1920,
+            height: 1080,
+            hz: 60,
+        };
+        let same_res_diff_hz = super::super::Mode {
+            width: 2560,
+            height: 1600,
+            hz: 120,
+        };
+
+        // 驱动重置导致分辨率漂移且已过冷却窗：触发重新套用
+        assert!(should_recover_mode_drift(
+            true,
+            false,
+            false,
+            true,
+            0,
+            Some(drifted),
+            target,
+            Some(t0),
+            t0 + MODE_DRIFT_COOLDOWN,
+        ));
+        // 防窥隔离模式下即使有物理屏标记也允许恢复
+        assert!(should_recover_mode_drift(
+            true,
+            true,
+            true,
+            true,
+            0,
+            Some(drifted),
+            target,
+            None,
+            t0,
+        ));
+
+        // 宽高一致仅刷新率不同不算分辨率漂移
+        assert!(!should_recover_mode_drift(
+            true,
+            false,
+            false,
+            true,
+            0,
+            Some(same_res_diff_hz),
+            target,
+            None,
+            t0,
+        ));
+
+        // 冷却窗内不频繁触发
+        assert!(!should_recover_mode_drift(
+            true,
+            false,
+            false,
+            true,
+            0,
+            Some(drifted),
+            target,
+            Some(t0),
+            t0 + MODE_DRIFT_COOLDOWN - Duration::from_millis(1),
+        ));
+
+        // 已达最大重试次数（放弃态）不再死循环恢复
+        assert!(!should_recover_mode_drift(
+            true,
+            false,
+            false,
+            true,
+            MAX_MODE_RETRIES,
+            Some(drifted),
+            target,
+            Some(t0),
+            t0 + Duration::from_secs(60),
+        ));
+
+        // 非隔离且仍有物理活跃屏、或虚拟屏未激活/未曾设置过模式/读取失败：不触发
+        assert!(!should_recover_mode_drift(
+            true,
+            true,
+            false,
+            true,
+            0,
+            Some(drifted),
+            target,
+            None,
+            t0,
+        ));
+        assert!(!should_recover_mode_drift(
+            false,
+            false,
+            false,
+            true,
+            0,
+            Some(drifted),
+            target,
+            None,
+            t0,
+        ));
+        assert!(!should_recover_mode_drift(
+            true,
+            false,
+            false,
+            false,
+            0,
+            Some(drifted),
+            target,
+            None,
+            t0,
+        ));
+        assert!(!should_recover_mode_drift(
+            true,
+            false,
+            false,
+            true,
+            0,
+            None,
+            target,
+            None,
+            t0,
         ));
     }
 }

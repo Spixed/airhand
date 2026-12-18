@@ -1388,8 +1388,7 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
     Gestures.Mode.TRACKPAD -> listOf(
         R.string.g_slide to R.string.g_move_pointer,
         R.string.g_tap to R.string.g_left_click,
-        R.string.g_long_press to R.string.g_right_click,
-        R.string.g_tap_then_drag to R.string.g_drag,
+        R.string.g_long_press_drag to R.string.g_drag,
         R.string.g_two_tap to R.string.g_right_click,
         R.string.g_two_slide to R.string.g_scroll,
         R.string.g_pinch to R.string.g_zoom,
@@ -1397,7 +1396,6 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
     )
     Gestures.Mode.TOUCH -> listOf(
         R.string.g_tap to R.string.g_click_there,
-        R.string.g_long_press to R.string.g_right_click_there,
         R.string.g_slide to R.string.g_drag,
         R.string.g_two_slide to R.string.g_scroll,
         R.string.g_pinch to R.string.g_zoom_pan,
