@@ -54,13 +54,13 @@ object QingwanPalette {
 
     val Light = Scheme(
         dark = false,
-        background = 0xFFF8FAFC.toInt(),
+        background = 0xFFF3F6F8.toInt(),
         surface = 0xFFFFFFFF.toInt(),
-        surfaceRaised = mix(0xFFF8FAFC.toInt(), BRIGHT, 0.22f),
-        surfaceTrack = PAPER,
-        border = 0xFFDCE8EE.toInt(),
+        surfaceRaised = mix(0xFFFFFFFF.toInt(), BRIGHT, 0.14f),
+        surfaceTrack = 0xFFE3EAEE.toInt(),
+        border = 0xFFDCE4EB.toInt(),
         textPrimary = 0xFF1C2D3B.toInt(),
-        textSecondary = 0xFF4E687B.toInt(),
+        textSecondary = 0xFF526575.toInt(),
         accent = MID,
         onAccent = 0xFFFFFFFF.toInt(),
         highlight = SUN,
@@ -71,33 +71,33 @@ object QingwanPalette {
         good = GOOD,
         warn = WARN,
         noticeSurface = DEEP,
-        noticeText = 0xFFF8FAFC.toInt(),
-        activeSurface = mix(0xFFFFFFFF.toInt(), BRIGHT, 0.18f),
+        noticeText = 0xFFF3F6F8.toInt(),
+        activeSurface = mix(0xFFFFFFFF.toInt(), BRIGHT, 0.14f),
         railLens = 0xFFFFFFFF.toInt(),
     )
 
     val Dark = Scheme(
         dark = true,
-        background = 0xFF141D26.toInt(),
-        surface = 0xFF202C38.toInt(),
-        surfaceRaised = 0xFF283746.toInt(),
-        surfaceTrack = 0xFF283746.toInt(),
-        border = 0xFF2C3B4A.toInt(),
-        textPrimary = 0xFFEEF4F8.toInt(),
-        textSecondary = 0xFF9BB3C4.toInt(),
+        background = 0xFF0E0F11.toInt(),
+        surface = 0xFF1A1C1F.toInt(),
+        surfaceRaised = 0xFF24272B.toInt(),
+        surfaceTrack = 0xFF26292E.toInt(),
+        border = 0xFF2E3238.toInt(),
+        textPrimary = 0xFFF2F4F7.toInt(),
+        textSecondary = 0xFF9AA1AA.toInt(),
         accent = BRIGHT,
-        onAccent = 0xFF141D26.toInt(),
+        onAccent = 0xFF0E0F11.toInt(),
         highlight = SUN,
-        onHighlight = 0xFF141D26.toInt(),
+        onHighlight = 0xFF0E0F11.toInt(),
         danger = BAD,
-        dangerSurface = 0xFF3B1A1E.toInt(),
+        dangerSurface = 0xFF33181B.toInt(),
         onDangerSurface = 0xFFFECACA.toInt(),
         good = GOOD,
         warn = WARN,
-        noticeSurface = 0xFF283746.toInt(),
-        noticeText = 0xFFEEF4F8.toInt(),
-        activeSurface = 0xFF2F4052.toInt(),
-        railLens = 0xFF374A5D.toInt(),
+        noticeSurface = 0xFF24272B.toInt(),
+        noticeText = 0xFFF2F4F7.toInt(),
+        activeSurface = 0xFF2A2E34.toInt(),
+        railLens = 0xFF32373E.toInt(),
     )
 
     fun resolve(dark: Boolean): Scheme = if (dark) Dark else Light
@@ -166,6 +166,8 @@ object MotionPresets {
             .set(ComponentTheme.Key.ICON_SIZE, 20f)
             .set(ComponentTheme.Key.TRACK_WIDTH, 6f)
             .set(ComponentTheme.Key.PRESSED_WIDTH, 10f)
+            .set(ComponentTheme.Key.OPTION_TEXT, 15f)
+            .set(ComponentTheme.Key.OPTION_PADDING, 4f)
             .color(ComponentTheme.Color.THUMB, scheme.accent)
             .color(ComponentTheme.Color.THUMB_EDGE, scheme.surface)
             .color(ComponentTheme.Color.FIELD_SURFACE, scheme.surfaceRaised)
@@ -173,7 +175,7 @@ object MotionPresets {
             .color(ComponentTheme.Color.FIELD_ACCENT, scheme.accent)
             .color(ComponentTheme.Color.NOTICE_SURFACE, scheme.noticeSurface)
             .color(ComponentTheme.Color.NOTICE_TEXT_COLOR, scheme.noticeText)
-            .color(ComponentTheme.Color.FLYOUT_VEIL, QingwanPalette.withAlpha(0xFF0B141D.toInt(), if (scheme.dark) 0.42f else 0.16f))
+            .color(ComponentTheme.Color.FLYOUT_VEIL, QingwanPalette.withAlpha(0xFF000000.toInt(), if (scheme.dark) 0.50f else 0.18f))
             .build()
 
     val lightComponentTheme: ComponentTheme by lazy { buildComponentTheme(QingwanPalette.Light) }

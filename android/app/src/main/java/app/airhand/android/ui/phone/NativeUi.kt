@@ -3,22 +3,21 @@ package app.airhand.android.ui.phone
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.ColorFilter
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.DrawableRes
+import androidx.core.content.ContextCompat
 import app.airhand.android.R
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
@@ -34,8 +33,12 @@ import dev.spixed.motion.OptionRow
 import dev.spixed.motion.Pane
 import kotlin.math.roundToInt
 
-/** 原生 View 共享工具：度量、色板应用、控件构建、矢量线框图标与浮层封装。 */
+/** 原生 View 共享工具：度量、色板应用、控件构建、Vector Drawable 图标与浮层封装。 */
 internal object NativeUi {
+    /** 卡片内选项标题与说明文字的统一左对齐基线（与 `ComponentTheme.Key.OPTION_PADDING` 一致）。 */
+    const val OPTION_START_DP = 4f
+    const val OPTION_TITLE_SP = 15f
+
     fun dp(ctx: Context, v: Float): Int = (v * ctx.resources.displayMetrics.density).roundToInt()
     fun dpf(ctx: Context, v: Float): Float = v * ctx.resources.displayMetrics.density
 
@@ -122,6 +125,7 @@ internal object NativeUi {
         }
         row.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         btn.addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        attachDragElevation(btn)
         styleButton(btn, style, scheme, theme, enabled = true)
         btn.setOnClickListener { if (btn.isEnabled) onClick() }
         return btn
@@ -135,6 +139,7 @@ internal object NativeUi {
         scheme: QingwanPalette.Scheme,
         theme: ComponentTheme,
         enabled: Boolean = btn.isEnabled,
+        disabledAlpha: Float = 0.45f,
     ) {
         btn.isEnabled = enabled
         btn.applyTheme(theme)
@@ -157,15 +162,16 @@ internal object NativeUi {
                 QingwanPalette.withAlpha(scheme.danger, 0.35f),
                 scheme.danger,
             )
+            // Pane.colors() 会执行 normal | Color.BLACK，禁止传 0x00000000 避免出现黑块
             ButtonStyle.GHOST -> Quad(
-                0x00000000,
-                QingwanPalette.withAlpha(scheme.accent, 0.12f),
-                0x00000000,
+                scheme.surface,
+                QingwanPalette.mix(scheme.surface, scheme.accent, if (scheme.dark) 0.16f else 0.10f),
+                0,
                 scheme.accent,
             )
         }
         btn.colors(bg, active, border)
-        btn.alpha = if (enabled) 1f else 0.45f
+        btn.alpha = if (enabled) 1f else disabledAlpha
         btn.findViewWithTag<TextView>(TAG_BUTTON_LABEL)?.setTextColor(fg)
         btn.findViewWithTag<View>(TAG_BUTTON_ICON)?.background?.mutate()?.setTint(fg)
     }
@@ -174,13 +180,163 @@ internal object NativeUi {
         btn.findViewWithTag<TextView>(TAG_BUTTON_LABEL)?.text = text
     }
 
-    fun styleRail(rail: ChoiceRail, scheme: QingwanPalette.Scheme, theme: ComponentTheme) {
+    /** 弹性流式胶囊按钮（圆角 12dp、高度 36dp、水平内边距 14dp、13sp 半粗体） */
+    fun makeChipButton(
+        ctx: Context,
+        label: String,
+        scheme: QingwanPalette.Scheme,
+        theme: ComponentTheme,
+        selected: Boolean = false,
+        enabled: Boolean = true,
+        onClick: () -> Unit,
+    ): LensButton {
+        val btn = LensButton(ctx)
+        btn.applyTheme(theme)
+        btn.setMotionTheme(MotionPresets.briskMotionTheme)
+        btn.corners(12f)
+        btn.isClickable = true
+        btn.isFocusable = true
+        btn.minimumHeight = dp(ctx, 36f)
+        val hp = dp(ctx, 14f)
+        btn.setPadding(hp, dp(ctx, 7f), hp, dp(ctx, 7f))
+        val tv = TextView(ctx).apply {
+            text = label
+            tag = TAG_BUTTON_LABEL
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+        }
+        btn.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        attachDragElevation(btn)
+        styleChipButton(btn, selected, scheme, theme, enabled)
+        btn.setOnClickListener { if (btn.isEnabled) onClick() }
+        return btn
+    }
+
+    fun styleChipButton(
+        btn: LensButton,
+        selected: Boolean,
+        scheme: QingwanPalette.Scheme,
+        theme: ComponentTheme,
+        enabled: Boolean = btn.isEnabled,
+    ) {
+        btn.isEnabled = enabled
+        btn.applyTheme(theme)
+        val bg = if (selected) scheme.accent else scheme.surfaceTrack
+        val pressed = if (selected) {
+            QingwanPalette.mix(scheme.accent, scheme.textPrimary, 0.12f)
+        } else {
+            QingwanPalette.mix(scheme.surfaceTrack, scheme.accent, 0.14f)
+        }
+        val fg = if (selected) scheme.onAccent else scheme.textPrimary
+        btn.colors(bg, pressed, 0)
+        btn.alpha = if (enabled) 1f else 0.42f
+        btn.findViewWithTag<TextView>(TAG_BUTTON_LABEL)?.setTextColor(fg)
+    }
+
+    /** 按「晴湾」配色为 `OptionRow` 启用分组卡片背景 */
+    fun styleOptionCard(row: OptionRow, scheme: QingwanPalette.Scheme, theme: ComponentTheme) {
+        val normal = scheme.surfaceTrack
+        val selected = QingwanPalette.mix(scheme.surface, scheme.accent, if (scheme.dark) 0.22f else 0.14f)
+        val pressed = QingwanPalette.mix(normal, scheme.accent, if (scheme.dark) 0.24f else 0.16f)
+        row.applyTheme(theme)
+        row.palette(scheme.textPrimary, scheme.accent)
+        row.card(normal, selected, pressed, 14f)
+    }
+
+    /** 为 `FormSheet` 后续添加的选项开启「晴湾」卡片背景样式 */
+    fun applyOptionCardToSheet(sheet: FormSheet, scheme: QingwanPalette.Scheme, theme: ComponentTheme) {
+        sheet.optionCards(true)
+    }
+
+    /** 轻量自动换行流式布局（横/纵向间距默认 8dp，`clipChildren = false` 保留弹簧溢出） */
+    class ChipFlowLayout(
+        context: Context,
+        private val hGapDp: Float = 8f,
+        private val vGapDp: Float = 8f,
+    ) : ViewGroup(context) {
+        private val hGap = dp(context, hGapDp)
+        private val vGap = dp(context, vGapDp)
+
+        init {
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val maxW = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+                Int.MAX_VALUE
+            } else {
+                MeasureSpec.getSize(widthMeasureSpec)
+            }
+            val availW = (maxW - paddingLeft - paddingRight).coerceAtLeast(0)
+            var x = 0
+            var y = 0
+            var rowH = 0
+            var maxLineW = 0
+
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == View.GONE) continue
+                measureChild(child, widthMeasureSpec, heightMeasureSpec)
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+                if (x > 0 && x + cw > availW) {
+                    maxLineW = maxOf(maxLineW, x - hGap)
+                    x = 0
+                    y += rowH + vGap
+                    rowH = 0
+                }
+                x += cw + hGap
+                rowH = maxOf(rowH, ch)
+            }
+            if (x > 0) maxLineW = maxOf(maxLineW, x - hGap)
+            val totalW = resolveSize(maxLineW + paddingLeft + paddingRight, widthMeasureSpec)
+            val totalH = resolveSize(y + rowH + paddingTop + paddingBottom, heightMeasureSpec)
+            setMeasuredDimension(totalW, totalH)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val availW = (r - l - paddingLeft - paddingRight).coerceAtLeast(0)
+            var x = paddingLeft
+            var y = paddingTop
+            var rowH = 0
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == View.GONE) continue
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+                if (x > paddingLeft && x - paddingLeft + cw > availW) {
+                    x = paddingLeft
+                    y += rowH + vGap
+                    rowH = 0
+                }
+                child.layout(x, y, x + cw, y + ch)
+                x += cw + hGap
+                rowH = maxOf(rowH, ch)
+            }
+        }
+    }
+
+    /** 主导航栏专用（对照 `AtelierUi.navigationDefaults(Ink.BAY)`）：底色 surface，选中浅雾蓝胶囊。 */
+    fun styleNavRail(rail: ChoiceRail, scheme: QingwanPalette.Scheme, theme: ComponentTheme) {
         rail.applyTheme(theme)
         rail.setMotionTheme(MotionPresets.briskMotionTheme)
-        val capsule = scheme.surfaceTrack
-        val raised = scheme.railLens
-        rail.colors(capsule, capsule, scheme.border)
-        rail.palette(scheme.textSecondary, scheme.textPrimary, capsule, raised)
+        val capsule = QingwanPalette.mix(scheme.surface, scheme.accent, if (scheme.dark) 0.20f else 0.14f)
+        val raised = QingwanPalette.mix(scheme.surface, scheme.accent, if (scheme.dark) 0.34f else 0.30f)
+        rail.colors(scheme.surface, scheme.surface, scheme.border)
+        rail.palette(scheme.textSecondary, scheme.accent, capsule, raised)
+    }
+
+    /** 卡片内分段选择器专用（对照 `AtelierUi.styleChoices`）：无外边框灰蓝轨道，实色海湾蓝选中胶囊。 */
+    fun styleSegmentedRail(rail: ChoiceRail, scheme: QingwanPalette.Scheme, theme: ComponentTheme) {
+        rail.applyTheme(theme)
+        rail.setMotionTheme(MotionPresets.briskMotionTheme)
+        val raised = QingwanPalette.mix(scheme.accent, scheme.textPrimary, 0.12f)
+        rail.colors(scheme.surfaceTrack, scheme.surfaceTrack, 0)
+        rail.palette(scheme.textPrimary, scheme.onAccent, scheme.accent, raised)
     }
 
     fun makeSectionHeader(ctx: Context, title: String, scheme: QingwanPalette.Scheme): TextView =
@@ -192,12 +348,12 @@ internal object NativeUi {
             setPadding(dp(ctx, 20f), dp(ctx, 20f), dp(ctx, 20f), dp(ctx, 8f))
         }
 
-    fun makeDivider(ctx: Context, scheme: QingwanPalette.Scheme, startInsetDp: Float = 16f): View =
+    fun makeDivider(ctx: Context, scheme: QingwanPalette.Scheme, startInsetDp: Float = OPTION_START_DP): View =
         View(ctx).apply {
             setBackgroundColor(scheme.border)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 1f).coerceAtLeast(1)).apply {
                 marginStart = dp(ctx, startInsetDp)
-                marginEnd = dp(ctx, 12f)
+                marginEnd = dp(ctx, OPTION_START_DP)
             }
         }
 
@@ -342,7 +498,6 @@ internal object NativeUi {
         edit.inputType = inputType
         edit.isSingleLine = singleLine
 
-        // 附加支持/错误提示在 EntryField 的父容器下方
         val errView = makeText(ctx, supporting.orEmpty(), 12f, scheme.textSecondary)
         errView.setPadding(dp(ctx, 4f), dp(ctx, 6f), dp(ctx, 4f), 0)
         errView.visibility = if (supporting.isNullOrBlank()) View.GONE else View.VISIBLE
@@ -371,11 +526,9 @@ internal object NativeUi {
     class StatusDotView(ctx: Context) : View(ctx) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var pulse: ValueAnimator? = null
-        private var dotColor: Int = QingwanPalette.GOOD
         private var pulsing: Boolean = false
 
         fun setState(color: Int, pulsing: Boolean) {
-            dotColor = color
             paint.color = color
             if (this.pulsing != pulsing) {
                 this.pulsing = pulsing
@@ -416,157 +569,84 @@ internal object NativeUi {
         }
     }
 
-    /** 极简 24×24 线框矢量图标 Drawable（零外部资源依赖） */
-    class LineIcon(
-        private val sizePx: Int,
-        color: Int,
-        private val strokeWidthRatio: Float = 1.8f,
-        private val drawBlock: (Path) -> Unit,
-    ) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            this.color = color
-        }
-        private val path = Path()
-        private var alphaVal = 255
-
-        override fun getIntrinsicWidth(): Int = sizePx
-        override fun getIntrinsicHeight(): Int = sizePx
-
-        override fun setTint(tintColor: Int) {
-            paint.color = tintColor
-            invalidateSelf()
+    /** 标准 24×24dp Vector Drawable XML 图标加载器 */
+    object Icons {
+        private fun load(ctx: Context, @DrawableRes resId: Int, tint: Int? = null, dpSize: Float = 20f): Drawable {
+            val d = checkNotNull(ContextCompat.getDrawable(ctx, resId)).mutate()
+            val px = dp(ctx, dpSize)
+            d.setBounds(0, 0, px, px)
+            if (tint != null) d.setTint(tint)
+            return d
         }
 
-        override fun setAlpha(alpha: Int) {
-            alphaVal = alpha
-            paint.alpha = alpha
-            invalidateSelf()
-        }
+        fun devices(ctx: Context, tint: Int? = null, dpSize: Float = 20f): Drawable =
+            load(ctx, R.drawable.ic_nav_devices, tint, dpSize)
 
-        override fun getAlpha(): Int = alphaVal
+        fun shareScreen(ctx: Context, tint: Int? = null, dpSize: Float = 20f): Drawable =
+            load(ctx, R.drawable.ic_nav_share_screen, tint, dpSize)
 
-        override fun setColorFilter(colorFilter: ColorFilter?) {
-            paint.colorFilter = colorFilter
-            invalidateSelf()
-        }
+        fun settings(ctx: Context, tint: Int? = null, dpSize: Float = 20f): Drawable =
+            load(ctx, R.drawable.ic_nav_settings, tint, dpSize)
 
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+        fun paste(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_paste, color, 18f)
+        fun copy(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_copy, color, 18f)
+        fun share(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_share, color, 18f)
+        fun refresh(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_refresh, color, 18f)
+        fun moreVert(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_more_vert, color, 20f)
+        fun eye(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_eye, color, 18f)
+        fun edit(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_edit, color, 18f)
+        fun trash(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_trash, color, 18f)
+        fun check(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_check, color, 18f)
+        fun chevronDown(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_chevron_down, color, 18f)
 
-        override fun draw(canvas: Canvas) {
-            val b = bounds
-            if (b.isEmpty) return
-            val s = minOf(b.width(), b.height()) / 24f
-            path.reset()
-            drawBlock(path)
-            paint.strokeWidth = strokeWidthRatio * s
-            canvas.save()
-            canvas.translate(b.left + (b.width() - 24f * s) * 0.5f, b.top + (b.height() - 24f * s) * 0.5f)
-            canvas.scale(s, s)
-            canvas.drawPath(path, paint)
-            canvas.restore()
+        fun os(ctx: Context, os: String?, color: Int): Drawable = when (OsKind.of(os)) {
+            OsKind.ANDROID, OsKind.IOS -> load(ctx, R.drawable.ic_os_mobile, color, 20f)
+            OsKind.LINUX -> load(ctx, R.drawable.ic_os_linux, color, 20f)
+            else -> load(ctx, R.drawable.ic_os_desktop, color, 20f)
         }
     }
 
-    object Icons {
-        private fun icon(ctx: Context, color: Int, dpSize: Float = 20f, build: (Path) -> Unit): Drawable =
-            LineIcon(dp(ctx, dpSize), color, 1.85f, build)
+    private val pendingElevResets = java.util.WeakHashMap<View, Runnable>()
 
-        fun devices(ctx: Context, color: Int, dpSize: Float = 20f): Drawable = icon(ctx, color, dpSize) { p ->
-            p.addRoundRect(RectF(3f, 5f, 17f, 15f), 1.8f, 1.8f, Path.Direction.CW)
-            p.moveTo(2f, 18f); p.lineTo(14f, 18f)
-            p.addRoundRect(RectF(15f, 9f, 21f, 19f), 1.5f, 1.5f, Path.Direction.CW)
-        }
-
-        fun shareScreen(ctx: Context, color: Int, dpSize: Float = 20f): Drawable = icon(ctx, color, dpSize) { p ->
-            p.addRoundRect(RectF(3f, 4f, 21f, 16f), 2f, 2f, Path.Direction.CW)
-            p.moveTo(8f, 20f); p.lineTo(16f, 20f)
-            p.moveTo(12f, 16f); p.lineTo(12f, 20f)
-            p.moveTo(12f, 13f); p.lineTo(12f, 7f)
-            p.moveTo(9f, 10f); p.lineTo(12f, 7f); p.lineTo(15f, 10f)
-        }
-
-        fun settings(ctx: Context, color: Int, dpSize: Float = 20f): Drawable = icon(ctx, color, dpSize) { p ->
-            p.addCircle(12f, 12f, 3.2f, Path.Direction.CW)
-            p.addCircle(12f, 12f, 7.2f, Path.Direction.CW)
-            p.moveTo(12f, 2.5f); p.lineTo(12f, 4.8f)
-            p.moveTo(12f, 19.2f); p.lineTo(12f, 21.5f)
-            p.moveTo(2.5f, 12f); p.lineTo(4.8f, 12f)
-            p.moveTo(19.2f, 12f); p.lineTo(21.5f, 12f)
-        }
-
-        fun paste(ctx: Context, color: Int): Drawable = icon(ctx, color, 18f) { p ->
-            p.addRoundRect(RectF(5f, 5f, 19f, 21f), 2f, 2f, Path.Direction.CW)
-            p.addRoundRect(RectF(9f, 3f, 15f, 6.5f), 1f, 1f, Path.Direction.CW)
-            p.moveTo(9f, 12f); p.lineTo(15f, 12f)
-            p.moveTo(9f, 16f); p.lineTo(13f, 16f)
-        }
-
-        fun copy(ctx: Context, color: Int): Drawable = icon(ctx, color, 18f) { p ->
-            p.addRoundRect(RectF(9f, 8f, 20f, 21f), 2f, 2f, Path.Direction.CW)
-            p.moveTo(15f, 8f); p.lineTo(15f, 5f); p.lineTo(5f, 5f); p.lineTo(5f, 17f); p.lineTo(9f, 17f)
-        }
-
-        fun share(ctx: Context, color: Int): Drawable = icon(ctx, color, 18f) { p ->
-            p.addCircle(18f, 5f, 2.5f, Path.Direction.CW)
-            p.addCircle(6f, 12f, 2.5f, Path.Direction.CW)
-            p.addCircle(18f, 19f, 2.5f, Path.Direction.CW)
-            p.moveTo(8.3f, 10.7f); p.lineTo(15.7f, 6.3f)
-            p.moveTo(8.3f, 13.3f); p.lineTo(15.7f, 17.7f)
-        }
-
-        fun refresh(ctx: Context, color: Int): Drawable = icon(ctx, color, 18f) { p ->
-            p.addArc(RectF(5f, 5f, 19f, 19f), -45f, 285f)
-            p.moveTo(16f, 4f); p.lineTo(19f, 7f); p.lineTo(15f, 8.5f)
-        }
-
-        fun moreVert(ctx: Context, color: Int): Drawable = icon(ctx, color, 20f) { p ->
-            p.addCircle(12f, 6f, 1.1f, Path.Direction.CW)
-            p.addCircle(12f, 12f, 1.1f, Path.Direction.CW)
-            p.addCircle(12f, 18f, 1.1f, Path.Direction.CW)
-        }
-
-        fun eye(ctx: Context, color: Int): Drawable = icon(ctx, color, 18f) { p ->
-            p.moveTo(2.5f, 12f)
-            p.quadTo(12f, 4.5f, 21.5f, 12f)
-            p.quadTo(12f, 19.5f, 2.5f, 12f)
-            p.addCircle(12f, 12f, 2.8f, Path.Direction.CW)
-        }
-
-        fun edit(ctx: Context, color: Int): Drawable = icon(ctx, color, 18f) { p ->
-            p.moveTo(4f, 20f); p.lineTo(8.5f, 19f); p.lineTo(19f, 8.5f); p.lineTo(15.5f, 5f); p.lineTo(5f, 15.5f); p.close()
-        }
-
-        fun trash(ctx: Context, color: Int): Drawable = icon(ctx, color, 18f) { p ->
-            p.moveTo(4f, 7f); p.lineTo(20f, 7f)
-            p.moveTo(9f, 4f); p.lineTo(15f, 4f)
-            p.addRoundRect(RectF(6f, 7f, 18f, 20f), 1.5f, 1.5f, Path.Direction.CW)
-            p.moveTo(10f, 11f); p.lineTo(10f, 16f)
-            p.moveTo(14f, 11f); p.lineTo(14f, 16f)
-        }
-
-        fun check(ctx: Context, color: Int): Drawable = icon(ctx, color, 18f) { p ->
-            p.moveTo(5f, 12.5f); p.lineTo(10f, 17.5f); p.lineTo(19.5f, 7f)
-        }
-
-        fun os(ctx: Context, os: String?, color: Int): Drawable = when (OsKind.of(os)) {
-            OsKind.ANDROID, OsKind.IOS -> icon(ctx, color, 20f) { p ->
-                p.addRoundRect(RectF(7f, 3f, 17f, 21f), 2f, 2f, Path.Direction.CW)
-                p.moveTo(10.5f, 18f); p.lineTo(13.5f, 18f)
+    /**
+     * 按下/拖拽 `LensButton` 时临时抬高自身与直接行容器的 `translationZ`，防止被同级或下一行兄弟遮挡；
+     * 松手/取消后延迟 220ms（待弹簧归位）再复位，期间再次按下会取消旧的归零回调。
+     * 回调始终返回 `false`，不拦截 `LensButton` 自身触摸逻辑。
+     */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    fun attachDragElevation(btn: LensButton) {
+        val elevPx = dpf(btn.context, 12f)
+        btn.setOnTouchListener { v, event ->
+            val rowParent = (v.parent as? LinearLayout)?.takeIf { it.orientation == LinearLayout.HORIZONTAL }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pendingElevResets.remove(v)?.let { v.removeCallbacks(it) }
+                    v.translationZ = elevPx
+                    rowParent?.let { row ->
+                        pendingElevResets.remove(row)?.let { row.removeCallbacks(it) }
+                        row.translationZ = elevPx
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pendingElevResets.remove(v)?.let { v.removeCallbacks(it) }
+                    val resetBtn = Runnable {
+                        v.translationZ = 0f
+                        pendingElevResets.remove(v)
+                    }
+                    pendingElevResets[v] = resetBtn
+                    v.postDelayed(resetBtn, 220L)
+                    rowParent?.let { row ->
+                        pendingElevResets.remove(row)?.let { row.removeCallbacks(it) }
+                        val resetRow = Runnable {
+                            row.translationZ = 0f
+                            pendingElevResets.remove(row)
+                        }
+                        pendingElevResets[row] = resetRow
+                        row.postDelayed(resetRow, 220L)
+                    }
+                }
             }
-            OsKind.LINUX -> icon(ctx, color, 20f) { p ->
-                p.addRoundRect(RectF(3f, 5f, 21f, 19f), 2f, 2f, Path.Direction.CW)
-                p.moveTo(7f, 10f); p.lineTo(10f, 12f); p.lineTo(7f, 14f)
-                p.moveTo(12f, 14f); p.lineTo(16f, 14f)
-            }
-            else -> icon(ctx, color, 20f) { p ->
-                p.addRoundRect(RectF(3f, 4.5f, 21f, 16f), 2f, 2f, Path.Direction.CW)
-                p.moveTo(8f, 19.5f); p.lineTo(16f, 19.5f)
-                p.moveTo(12f, 16f); p.lineTo(12f, 19.5f)
-            }
+            false
         }
     }
 

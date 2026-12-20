@@ -116,7 +116,9 @@ class MainActivity : ComponentActivity() {
 
         buildHierarchy()
         setContentView(rootHost)
-        applyInsetsAndLayout()
+        rebuildShellForOrientation()
+        applyInsets()
+        syncWideLayoutToTabs()
         applyTheme(currentDark)
         switchTab(currentTab, animate = false)
 
@@ -150,7 +152,9 @@ class MainActivity : ComponentActivity() {
         val newWide = isWideConfig(newConfig)
         if (newWide != isWideLayout) {
             isWideLayout = newWide
-            applyInsetsAndLayout()
+            rebuildShellForOrientation()
+            applyInsets()
+            syncWideLayoutToTabs()
         }
         val nextDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
         if (nextDark != currentDark) {
@@ -175,8 +179,8 @@ class MainActivity : ComponentActivity() {
         }
 
         contentHost = FrameLayout(this).apply {
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
         }
 
         connectTab = ConnectTabView(
@@ -234,12 +238,12 @@ class MainActivity : ComponentActivity() {
             safeLeftPx = bars.left
             safeRightPx = bars.right
             imeBottomPx = ime.bottom
-            applyInsetsAndLayout()
+            applyInsets()
             insets
         }
     }
 
-    private fun applyInsetsAndLayout() {
+    private fun rebuildShellForOrientation() {
         val dp = { v: Float -> NativeUi.dp(this, v) }
         shellContainer.removeAllViews()
 
@@ -247,20 +251,31 @@ class MainActivity : ComponentActivity() {
             shellContainer.orientation = LinearLayout.HORIZONTAL
             navRail.setVertical(true)
             navRail.setHeightDp(72f)
+            navRail.layoutParams = FrameLayout.LayoutParams(dp(72f), dp(248f), Gravity.CENTER_VERTICAL)
+            shellContainer.addView(navWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            shellContainer.addView(contentHost, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        } else {
+            shellContainer.orientation = LinearLayout.VERTICAL
+            navRail.setVertical(false)
+            navRail.setHeightDp(58f)
+            navRail.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            shellContainer.addView(contentHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            shellContainer.addView(navWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private fun applyInsets() {
+        val dp = { v: Float -> NativeUi.dp(this, v) }
+        if (isWideLayout) {
+            navWrap.visibility = View.VISIBLE
             navWrap.setPadding(
                 safeLeftPx + dp(12f),
                 safeTopPx + dp(16f),
                 dp(8f),
                 safeBottomPx + dp(16f),
             )
-            navRail.layoutParams = FrameLayout.LayoutParams(dp(72f), dp(248f), Gravity.CENTER_VERTICAL)
-            shellContainer.addView(navWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            shellContainer.addView(contentHost, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
             contentHost.setPadding(0, 0, safeRightPx, maxOf(safeBottomPx, imeBottomPx))
         } else {
-            shellContainer.orientation = LinearLayout.VERTICAL
-            navRail.setVertical(false)
-            navRail.setHeightDp(58f)
             val hideBottomNav = imeBottomPx > safeBottomPx + dp(80f)
             navWrap.visibility = if (hideBottomNav) View.GONE else View.VISIBLE
             navWrap.setPadding(
@@ -269,15 +284,18 @@ class MainActivity : ComponentActivity() {
                 safeRightPx + dp(14f),
                 safeBottomPx + dp(10f),
             )
-            navRail.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
-            shellContainer.addView(contentHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            shellContainer.addView(navWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             contentHost.setPadding(safeLeftPx, 0, safeRightPx, if (hideBottomNav) imeBottomPx else 0)
         }
 
         connectTab.setTopPadding(safeTopPx)
         shareTab.setTopPadding(safeTopPx)
         settingsTab.setTopPadding(safeTopPx)
+    }
+
+    private fun syncWideLayoutToTabs() {
+        connectTab.setWideLayout(isWideLayout)
+        shareTab.setWideLayout(isWideLayout)
+        settingsTab.setWideLayout(isWideLayout)
     }
 
     private fun applyTheme(dark: Boolean) {
@@ -288,9 +306,10 @@ class MainActivity : ComponentActivity() {
         rootHost.setBackgroundColor(scheme.background)
         contentHost.setBackgroundColor(scheme.background)
         shellContainer.setBackgroundColor(scheme.background)
+        navWrap.setBackgroundColor(scheme.background)
 
-        NativeUi.styleRail(navRail, scheme, theme)
-        refreshNavIcons(scheme)
+        refreshNavIcons()
+        NativeUi.styleNavRail(navRail, scheme, theme)
 
         connectTab.applyTheme(dark)
         shareTab.applyTheme(dark)
@@ -301,14 +320,11 @@ class MainActivity : ComponentActivity() {
         controller.isAppearanceLightNavigationBars = !dark
     }
 
-    private fun refreshNavIcons(scheme: QingwanPalette.Scheme) {
-        val color = scheme.textPrimary
-        navRail.icon(TAB_CONNECT, NativeUi.Icons.devices(this, color, 20f))
-        navRail.icon(TAB_SHARE, NativeUi.Icons.shareScreen(this, color, 20f))
-        navRail.icon(TAB_SETTINGS, NativeUi.Icons.settings(this, color, 20f))
+    private fun refreshNavIcons() {
+        navRail.icon(TAB_CONNECT, NativeUi.Icons.devices(this, null, 20f))
+        navRail.icon(TAB_SHARE, NativeUi.Icons.shareScreen(this, null, 20f))
+        navRail.icon(TAB_SETTINGS, NativeUi.Icons.settings(this, null, 20f))
     }
-
-    private fun appTheme(dark: Boolean) = MotionPresets.componentThemeFor(dark)
 
     private fun switchTab(index: Int, animate: Boolean) {
         val clamped = index.coerceIn(TAB_CONNECT, TAB_SETTINGS)

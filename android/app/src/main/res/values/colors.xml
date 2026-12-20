@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 晴湾亮色主题基底与强调色 -->
-    <color name="bg">#FFF8FAFC</color>
+    <color name="bg">#FFF3F6F8</color>
     <color name="accent">#FF376D88</color>
 </resources>

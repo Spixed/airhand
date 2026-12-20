@@ -114,17 +114,18 @@ import app.airhand.android.ui.theme.rememberReducedMotion
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 应用标志：深石墨圆角方块 + 白色光标 */
+/** 应用标志：深海墨蓝圆角方块 + 白色光标 */
 @Composable
 fun Logo(size: Dp = 36.dp) {
     val shape = RoundedCornerShape(size * 0.24f)
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val c = MaterialTheme.colorScheme
+    val dark = c.surface.luminance() < 0.5f
     Box(
         Modifier
             .size(size)
             .clip(shape)
-            .background(Color(0xFF18181B))
-            .then(if (dark) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape) else Modifier),
+            .background(Brand.bayDeep)
+            .then(if (dark) Modifier.border(1.dp, c.outlineVariant, shape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(size * 1.5f))

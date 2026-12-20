@@ -144,16 +144,39 @@ class GesturesTest {
     }
 
     @Test
-    fun trackpadLongPressIsARightClick() {
-        g.mode = Gestures.Mode.TRACKPAD
-        g.down(p(100f, 100f), 0)
-        timers.advance(Gestures.LONG_PRESS_MS + 10)
-        g.up(p(100f, 100f), 600)
-        assertEquals(listOf("right down", "right up"), buttons())
+    fun trackpadLongPressDragsWithLeftButton() {
+        var haptics = 0
+        val trackOut = object : Gestures.Out by out {
+            override fun haptic() { haptics++ }
+        }
+        val tg = Gestures(trackOut, timers, slop = 10f)
+        tg.mode = Gestures.Mode.TRACKPAD
+        tg.setCursor(0.25f, 0.5f)
+        tg.down(p(100f, 100f), 0)
+        timers.advance(Gestures.LONG_PRESS_MS)
+        assertEquals(1, haptics)
+        assertEquals(listOf("left down"), buttons())
+        assertTrue(tg.pressing)
+        tg.move(listOf(p(160f, 100f)), 400)
+        tg.move(listOf(p(220f, 100f)), 450)
+        tg.up(p(220f, 100f), 500)
+        assertEquals(listOf("left down", "left up"), buttons())
+        assertFalse(tg.pressing)
+        assertTrue(log.any { it.startsWith("move") && it != "move 0.25 0.50" })
     }
 
     @Test
-    fun trackpadTapThenHoldDrags() {
+    fun trackpadLongPressWithoutMoveReleasesOnlyLeftButton() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.down(p(100f, 100f), 0)
+        timers.advance(Gestures.LONG_PRESS_MS + 10)
+        g.up(p(100f, 100f), 500)
+        assertEquals(listOf("left down", "left up"), buttons())
+        assertTrue("must not send right click: $log", log.none { it.startsWith("right") })
+    }
+
+    @Test
+    fun trackpadDoubleTapDragDoesNotTriggerLeftDrag() {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
         g.up(p(100f, 100f), 60)
@@ -161,10 +184,8 @@ class GesturesTest {
         g.move(listOf(p(160f, 101f)), 200)
         g.move(listOf(p(220f, 101f)), 250)
         g.up(p(220f, 101f), 300)
-        assertEquals(listOf("left down", "left up", "left down", "left up"), buttons())
-        // 拖动期间指针在动
-        val i = log.indexOfLast { it == "left down" }
-        assertTrue(log.subList(i, log.size).any { it.startsWith("move") })
+        assertEquals(listOf("left down", "left up"), buttons())
+        assertFalse(g.pressing)
     }
 
     @Test
@@ -256,12 +277,12 @@ class GesturesTest {
     }
 
     @Test
-    fun touchLongPressIsARightClickThere() {
+    fun touchLongPressDoesNotRightClick() {
         g.mode = Gestures.Mode.TOUCH
         g.down(p(250f, 125f), 0)
         timers.advance(Gestures.LONG_PRESS_MS + 10)
         g.up(p(250f, 125f), 600)
-        assertEquals(listOf("right down", "right up"), buttons())
+        assertTrue("touch long press must not send right or left click: $log", buttons().isEmpty())
         assertEquals(0.25f, g.cursorX, 0.001f)
     }
 

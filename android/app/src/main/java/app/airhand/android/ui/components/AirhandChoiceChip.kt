@@ -2,7 +2,6 @@ package app.airhand.android.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,7 +22,7 @@ import app.airhand.android.ui.theme.airhandPressable
 import app.airhand.android.ui.theme.rememberReducedMotion
 
 /**
- * 自绘精密选择标签：`8dp` 圆角、`34dp` 高度，选中态高对比反色填充（浅色黑底白字 / 暗色白底黑字）。
+ * 晴湾风格选择胶囊：`12dp` 圆角、`36dp` 高度，选中态实色 `primary` + `onPrimary`，未选中态 `surfaceVariant` + `onSurface`。
  */
 @Composable
 fun AirhandChoiceChip(
@@ -35,11 +34,11 @@ fun AirhandChoiceChip(
 ) {
     val reduced = rememberReducedMotion()
     val c = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(12.dp)
     val duration = if (reduced) 90 else 160
 
     val containerColor by animateColorAsState(
-        targetValue = if (selected) c.primary else c.surfaceContainerHigh,
+        targetValue = if (selected) c.primary else c.surfaceVariant,
         animationSpec = tween(duration),
         label = "choiceChipBg",
     )
@@ -48,26 +47,21 @@ fun AirhandChoiceChip(
         animationSpec = tween(duration),
         label = "choiceChipFg",
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) c.primary else c.outlineVariant,
-        animationSpec = tween(duration),
-        label = "choiceChipBorder",
-    )
 
     Surface(
         modifier = modifier
-            .height(34.dp)
-            .alpha(if (enabled) 1f else 0.45f)
-            .airhandPressable(enabled = enabled, pressedScale = 0.93f, haptic = true, onClick = onClick)
+            .height(36.dp)
+            .alpha(if (enabled) 1f else 0.42f)
+            .airhandPressable(enabled = enabled, pressedScale = 0.94f, haptic = true, onClick = onClick)
             .clip(shape),
         shape = shape,
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = null,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(

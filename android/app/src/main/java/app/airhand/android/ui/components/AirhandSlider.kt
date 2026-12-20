@@ -77,7 +77,7 @@ fun AirhandSlider(
     val scope = rememberCoroutineScope()
     val c = MaterialTheme.colorScheme
     val isDark = c.surface.luminance() < 0.5f
-    val thumbBg = if (isDark) Color(0xFFFAFAFA) else c.surfaceContainerLowest
+    val thumbBg = c.surfaceContainerLowest
 
     var dragging by remember { mutableStateOf(false) }
     val rubberBandOverflow = remember { Animatable(0f) }
@@ -200,7 +200,7 @@ fun AirhandSlider(
                     .padding(horizontal = thumbRadius)
                     .height(trackHeight)
                     .clip(CircleShape)
-                    .background(c.surfaceContainerHighest),
+                    .background(c.surfaceVariant),
             )
             // 已激活轨道
             Box(

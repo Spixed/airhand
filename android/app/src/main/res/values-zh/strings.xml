@@ -176,6 +176,12 @@
     <string name="settings_current_code">当前 %1$s · 更换后旧控制码立即失效</string>
     <string name="settings_no_code">还没有控制码（第一次共享时分配）</string>
     <string name="settings_code_reset">下次共享时会分配新的控制码</string>
+    <string name="settings_advanced_external">高级与外接设备</string>
+    <string name="settings_advanced_external_desc">外接滚轮、本地光标、音画同步</string>
+    <string name="settings_relay_server">中继服务器</string>
+    <string name="settings_relay_default">默认服务器</string>
+    <string name="settings_relay_saved">中继服务器设置已保存</string>
+    <string name="settings_relay_restored">已恢复默认中继服务器</string>
     <string name="default_quality">默认画质</string>
     <string name="touch_mode">操作方式</string>
     <string name="mode_auto">自动（推荐）</string>
@@ -288,6 +294,7 @@
     <string name="preset_ultra">极速高刷</string>
     <string name="preset_ultra_desc">原始分辨率 · 120 fps · 40 Mbps</string>
     <string name="preset_custom">自定义</string>
+    <string name="quality_custom_params">自定义画质参数</string>
     <string name="quality_resolution">分辨率</string>
     <string name="quality_native">原始</string>
     <string name="quality_fps">帧率</string>
@@ -560,7 +567,7 @@
     <string name="tips_menu">右侧的圆钮是菜单：键盘、快捷键、操作方式、画质……圆钮可以拖到别处。</string>
     <string name="g_slide">单指滑动</string>
     <string name="g_tap">单击</string>
-    <string name="g_long_press">长按</string>
+    <string name="g_long_press">单指长按</string>
     <string name="g_tap_then_drag">点一下再按住拖</string>
     <string name="g_two_tap">双指点击</string>
     <string name="g_two_slide">双指拖动</string>

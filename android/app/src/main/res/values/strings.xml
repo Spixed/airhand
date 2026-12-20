@@ -181,6 +181,12 @@
     <string name="settings_current_code">Now %1$s · the old code stops working right away</string>
     <string name="settings_no_code">No control code yet (assigned the first time you share)</string>
     <string name="settings_code_reset">You\'ll get a new control code the next time you share</string>
+    <string name="settings_advanced_external">Advanced &amp; external devices</string>
+    <string name="settings_advanced_external_desc">Mouse wheel, local cursor, A/V sync</string>
+    <string name="settings_relay_server">Relay server</string>
+    <string name="settings_relay_default">Default server</string>
+    <string name="settings_relay_saved">Relay server settings saved</string>
+    <string name="settings_relay_restored">Restored default relay server</string>
     <string name="default_quality">Default quality</string>
     <string name="touch_mode">Touch input</string>
     <string name="mode_auto">Automatic (recommended)</string>
@@ -295,6 +301,7 @@
     <string name="preset_ultra">Ultra 120</string>
     <string name="preset_ultra_desc">Native resolution · 120 fps · 40 Mbps</string>
     <string name="preset_custom">Custom</string>
+    <string name="quality_custom_params">Custom quality settings</string>
     <string name="quality_resolution">Resolution</string>
     <string name="quality_native">Native</string>
     <string name="quality_fps">Frame rate</string>
@@ -567,7 +574,7 @@
     <string name="tips_menu">The round button on the side is the menu: keyboard, shortcuts, touch input, quality… You can drag it out of the way.</string>
     <string name="g_slide">Slide one finger</string>
     <string name="g_tap">Tap</string>
-    <string name="g_long_press">Long press</string>
+    <string name="g_long_press">One-finger long press</string>
     <string name="g_tap_then_drag">Tap, then hold and drag</string>
     <string name="g_two_tap">Two-finger tap</string>
     <string name="g_two_slide">Two-finger drag</string>

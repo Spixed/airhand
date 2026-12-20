@@ -107,8 +107,8 @@ fun AirhandSwitch(
     }
 
     val p = progress.value.coerceIn(0f, 1f)
-    val trackColor = lerp(c.surfaceContainerHighest, Brand.emerald, p)
-    val borderColor = lerp(c.outline, Brand.emerald, p)
+    val trackColor = lerp(c.surfaceVariant, c.primary, p)
+    val borderColor = lerp(c.outlineVariant, c.primary, p)
 
     val zoomScaleX by animateFloatAsState(
         targetValue = if (holding && enabled && !reduced) 1.25f else 1f,

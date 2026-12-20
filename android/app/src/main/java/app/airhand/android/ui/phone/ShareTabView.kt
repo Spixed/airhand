@@ -38,11 +38,13 @@ import app.airhand.android.ui.theme.QingwanPalette
 import dev.spixed.motion.ChoiceRail
 import dev.spixed.motion.ComponentTheme
 import dev.spixed.motion.FormSheet
+import dev.spixed.motion.LensButton
 import dev.spixed.motion.OptionRow
 import dev.spixed.motion.Pane
 
 /**
  * 「共享本机」页原生 View（使用 `dev.spixed.motion`）。
+ * 顶层卡片（含「允许远程协助」开关）与主要结构永久复用，状态变更时仅就地更新对应插槽，避免截断开关弹簧动画。
  */
 internal class ShareTabView(
     context: Context,
@@ -67,71 +69,92 @@ internal class ShareTabView(
     private var notifGranted = false
     private var batteryGranted = false
 
-    private var lastRenderKey: Any? = null
+    private var lastSharingKey: Any? = null
+    private var lastPairingKey: Any? = null
+    private var lastViewersKey: Any? = null
+    private var lastPermsKey: Any? = null
+    private var isWideLayout = false
+
+    private lateinit var bodySlot: LinearLayout
+
+    // 长期复用引用
+    private lateinit var pageTitle: TextView
+    private lateinit var assistCard: Pane
+    private lateinit var assistRow: OptionRow
+    private lateinit var assistDesc: TextView
+
+    private lateinit var introCard: Pane
+    private lateinit var introBadge: FrameLayout
+    private lateinit var introBadgeIcon: View
+    private lateinit var introTitle: TextView
+    private lateinit var introBody: TextView
+    private lateinit var introError: TextView
+    private lateinit var startBtn: LensButton
+
+    private lateinit var runningGroup: LinearLayout
+    private lateinit var sharingCard: Pane
+    private lateinit var sharingCodeLabel: TextView
+    private lateinit var sharingCodeTv: TextView
+    private lateinit var sharingDot: NativeUi.StatusDotView
+    private lateinit var sharingStatusTv: TextView
+    private lateinit var sharingCopyBtn: LensButton
+    private lateinit var sharingShareBtn: LensButton
+
+    private lateinit var pairingCard: Pane
+    private lateinit var pairingLabel: TextView
+    private lateinit var pairingCodeTv: TextView
+    private lateinit var pairingCopyBtn: LensButton
+    private lateinit var pairingDescTv: TextView
+    private lateinit var policyLabel: TextView
+    private lateinit var policyRail: ChoiceRail
+    private lateinit var newPairBtn: LensButton
+    private lateinit var forgetPairedBtn: LensButton
+    private lateinit var pairedListSlot: LinearLayout
+
+    private lateinit var newCodeBtn: LensButton
+    private lateinit var stopShareBtn: LensButton
+
+    private lateinit var viewersHeader: TextView
+    private lateinit var viewersCard: Pane
+    private lateinit var viewersSlot: LinearLayout
+
+    private lateinit var permsHeader: TextView
+    private lateinit var permsCard: Pane
+    private lateinit var permsSlot: LinearLayout
 
     init {
         clipChildren = false
         clipToPadding = false
-        scroll.clipChildren = false
-        scroll.clipToPadding = false
+        scroll.clipChildren = true
+        scroll.clipToPadding = true
         scroll.isFillViewport = true
         scroll.overScrollMode = View.OVER_SCROLL_ALWAYS
 
         container.orientation = LinearLayout.VERTICAL
         container.clipChildren = false
         container.clipToPadding = false
-        container.setPadding(0, 0, 0, NativeUi.dp(context, 24f))
+        container.setPadding(0, 0, 0, NativeUi.dp(context, 32f))
         scroll.addView(container, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(scroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        refreshPermissions()
-        render(force = true)
+        buildStaticLayout()
+        refreshPermissions(bind = false)
+        applyTheme(dark)
+        bindAll(force = true)
     }
 
-    fun applyTheme(isDark: Boolean) {
-        dark = isDark
-        scheme = QingwanPalette.resolve(isDark)
-        theme = MotionPresets.componentThemeFor(isDark)
-        render(force = true)
-    }
-
-    fun setTopPadding(topPx: Int) {
-        container.setPadding(0, topPx, 0, NativeUi.dp(context, 24f))
-    }
-
-    fun updateState(h: HostStatus, p: SavedPairing?, s: AppSettings) {
-        host = h
-        pairing = p
-        settings = s
-        render(force = false)
-    }
-
-    fun refreshPermissions() {
-        val ctx = context
-        a11yGranted = InputService.isEnabled(ctx)
-        audioGranted = Build.VERSION.SDK_INT < 29 || ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        notifGranted = Build.VERSION.SDK_INT < 33 || ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        batteryGranted = (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
-        render(force = false)
-    }
-
-    private fun render(force: Boolean) {
-        val key = listOf(host, pairing, settings.allowRemoteAssist, a11yGranted, audioGranted, notifGranted, batteryGranted, dark)
-        if (!force && key == lastRenderKey) return
-        lastRenderKey = key
-
-        container.removeAllViews()
+    private fun buildStaticLayout() {
         val ctx = context
         val dp = { v: Float -> NativeUi.dp(ctx, v) }
 
-        val title = NativeUi.makeText(ctx, ctx.getString(R.string.share_title), 20f, scheme.textPrimary, bold = true)
-        title.setPadding(dp(20f), dp(18f), dp(20f), dp(10f))
-        container.addView(title)
+        pageTitle = NativeUi.makeText(ctx, ctx.getString(R.string.share_title), 20f, scheme.textPrimary, bold = true)
+        pageTitle.setPadding(dp(20f), dp(18f), dp(20f), dp(10f))
+        container.addView(pageTitle)
 
-        // 允许远程协助总开关
-        val assistCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 12f, paddingV = 6f)
+        // 允许远程协助总开关（与 desc 严格左对齐在 4dp 基线）
+        assistCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 12f, paddingV = 6f)
         val assistCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val assistRow = NativeUi.makeOptionRow(
+        assistRow = NativeUi.makeOptionRow(
             ctx,
             ctx.getString(R.string.allow_remote_assist),
             OptionRow.Kind.SWITCH,
@@ -141,58 +164,43 @@ internal class ShareTabView(
             onToggle = { app.setAllowRemoteAssist(it) },
         )
         assistCol.addView(assistRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val assistDesc = NativeUi.makeText(ctx, ctx.getString(R.string.allow_remote_assist_desc), 12f, scheme.textSecondary)
-        assistDesc.setPadding(dp(12f), 0, dp(12f), dp(8f))
+        assistDesc = NativeUi.makeText(ctx, ctx.getString(R.string.allow_remote_assist_desc), 12f, scheme.textSecondary)
+        assistDesc.setPadding(dp(NativeUi.OPTION_START_DP), 0, dp(16f), dp(8f))
         assistCol.addView(assistDesc)
         assistCard.addView(assistCol)
         container.addView(assistCard, cardMargins(dp, top = 4f, bottom = 12f))
 
-        if (!host.running) {
-            renderIntroCard(dp)
-        } else {
-            renderSharingCard(dp)
-            renderPairingCard(dp)
-            renderActionRow(dp)
-            renderViewersSection(dp)
-        }
-
-        renderPermissionsSection(dp)
-    }
-
-    private fun renderIntroCard(dp: (Float) -> Int) {
-        val ctx = context
-        val card = NativeUi.makeCard(ctx, scheme, theme, paddingH = 22f, paddingV = 24f)
-        val col = LinearLayout(ctx).apply {
+        // 未共享引导卡片
+        introCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 22f, paddingV = 24f)
+        val introCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        val badge = FrameLayout(ctx).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(scheme.accent)
-            }
-            val iv = View(ctx).apply { background = NativeUi.Icons.shareScreen(ctx, scheme.onAccent, 32f) }
-            addView(iv, LayoutParams(dp(32f), dp(32f), Gravity.CENTER))
+        introBadgeIcon = View(ctx)
+        introBadge = FrameLayout(ctx).apply {
+            addView(introBadgeIcon, LayoutParams(dp(32f), dp(32f), Gravity.CENTER))
         }
-        col.addView(badge, LinearLayout.LayoutParams(dp(68f), dp(68f)))
+        introCol.addView(introBadge, LinearLayout.LayoutParams(dp(68f), dp(68f)))
 
-        val introTitle = NativeUi.makeText(ctx, ctx.getString(R.string.share_intro_title), 16f, scheme.textPrimary, bold = true)
-        introTitle.gravity = Gravity.CENTER
-        introTitle.setPadding(0, dp(16f), 0, dp(8f))
-        col.addView(introTitle)
-
-        val introBody = NativeUi.makeText(ctx, ctx.getString(R.string.share_intro_body), 14f, scheme.textSecondary)
-        introBody.gravity = Gravity.CENTER
-        col.addView(introBody)
-
-        host.stoppedReason?.let { reason ->
-            val err = NativeUi.makeText(ctx, reason, 13f, scheme.danger)
-            err.gravity = Gravity.CENTER
-            err.setPadding(0, dp(10f), 0, 0)
-            col.addView(err)
+        introTitle = NativeUi.makeText(ctx, ctx.getString(R.string.share_intro_title), 16f, scheme.textPrimary, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16f), 0, dp(8f))
         }
+        introCol.addView(introTitle)
 
-        val startBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_start), scheme, theme, NativeUi.ButtonStyle.PRIMARY) {
+        introBody = NativeUi.makeText(ctx, ctx.getString(R.string.share_intro_body), 14f, scheme.textSecondary).apply {
+            gravity = Gravity.CENTER
+        }
+        introCol.addView(introBody)
+
+        introError = NativeUi.makeText(ctx, "", 13f, scheme.danger).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10f), 0, 0)
+            visibility = View.GONE
+        }
+        introCol.addView(introError)
+
+        startBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_start), scheme, theme, NativeUi.ButtonStyle.PRIMARY) {
             HostState.update { it.copy(stoppedReason = null) }
             val needed = buildList {
                 if (Build.VERSION.SDK_INT >= 33 && !notifGranted) add(Manifest.permission.POST_NOTIFICATIONS)
@@ -200,54 +208,150 @@ internal class ShareTabView(
             }
             onRequestStartShare(needed)
         }
-        col.addView(startBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        introCol.addView(startBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(20f)
         })
-        card.addView(col)
-        container.addView(card, cardMargins(dp, top = 0f, bottom = 8f))
+        introCard.addView(introCol)
+        container.addView(introCard, cardMargins(dp, top = 0f, bottom = 8f))
+
+        // 共享中容器
+        runningGroup = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+        }
+        buildSharingCard(dp)
+        buildPairingCard(dp)
+        buildActionRow(dp)
+        viewersHeader = NativeUi.makeSectionHeader(ctx, ctx.getString(R.string.share_viewers), scheme)
+        runningGroup.addView(viewersHeader)
+        viewersCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 14f, paddingV = 12f)
+        viewersSlot = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        viewersCard.addView(viewersSlot)
+        runningGroup.addView(viewersCard, cardMargins(dp, top = 0f, bottom = 8f))
+        container.addView(runningGroup, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // 权限区（固定骨架，仅权限集合变化时更新插槽）
+        permsHeader = NativeUi.makeSectionHeader(ctx, ctx.getString(R.string.permissions), scheme)
+        container.addView(permsHeader)
+        permsCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 12f, paddingV = 6f)
+        permsSlot = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        permsCard.addView(permsSlot)
+        container.addView(permsCard, cardMargins(dp, top = 0f, bottom = 8f))
+
+        bodySlot = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        container.addView(bodySlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        rebuildBodyLayout()
     }
 
-    private fun renderSharingCard(dp: (Float) -> Int) {
+    fun setWideLayout(wide: Boolean) {
+        if (wide == isWideLayout) return
+        isWideLayout = wide
+        rebuildBodyLayout()
+    }
+
+    private fun detachFromParent(v: View) {
+        (v.parent as? ViewGroup)?.removeView(v)
+    }
+
+    private fun rebuildBodyLayout() {
+        val dp = { v: Float -> NativeUi.dp(context, v) }
+        detachFromParent(assistCard)
+        detachFromParent(permsHeader)
+        detachFromParent(permsCard)
+        detachFromParent(introCard)
+        detachFromParent(runningGroup)
+        bodySlot.removeAllViews()
+
+        fun zeroMarginCard(view: View, top: Float, bottom: Float) =
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(0, dp(top), 0, dp(bottom))
+            }
+
+        if (isWideLayout) {
+            bodySlot.orientation = LinearLayout.HORIZONTAL
+            bodySlot.setPadding(dp(16f), dp(4f), dp(16f), 0)
+            val leftCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            val rightCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            leftCol.addView(assistCard, zeroMarginCard(assistCard, 0f, 4f))
+            permsHeader.setPadding(dp(4f), dp(16f), dp(4f), dp(8f))
+            leftCol.addView(permsHeader)
+            leftCol.addView(permsCard, zeroMarginCard(permsCard, 0f, 8f))
+
+            rightCol.addView(introCard, zeroMarginCard(introCard, 0f, 8f))
+            rightCol.addView(runningGroup, zeroMarginCard(runningGroup, 0f, 8f))
+            setRunningCardMargins(horizontalDp = 0f)
+
+            bodySlot.addView(leftCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(14f)
+            })
+            bodySlot.addView(rightCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        } else {
+            bodySlot.orientation = LinearLayout.VERTICAL
+            bodySlot.setPadding(0, 0, 0, 0)
+            bodySlot.addView(assistCard, cardMargins(dp, top = 4f, bottom = 12f))
+            bodySlot.addView(introCard, cardMargins(dp, top = 0f, bottom = 8f))
+            bodySlot.addView(runningGroup, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            permsHeader.setPadding(dp(20f), dp(20f), dp(20f), dp(8f))
+            bodySlot.addView(permsHeader)
+            bodySlot.addView(permsCard, cardMargins(dp, top = 0f, bottom = 8f))
+            setRunningCardMargins(horizontalDp = 16f)
+        }
+    }
+
+    private fun setRunningCardMargins(horizontalDp: Float) {
+        val h = NativeUi.dp(context, horizontalDp)
+        val dp = { v: Float -> NativeUi.dp(context, v) }
+        (sharingCard.layoutParams as? LinearLayout.LayoutParams)?.setMargins(h, 0, h, dp(10f))
+        (pairingCard.layoutParams as? LinearLayout.LayoutParams)?.setMargins(h, 0, h, dp(10f))
+        (viewersCard.layoutParams as? LinearLayout.LayoutParams)?.setMargins(h, 0, h, dp(8f))
+        viewersHeader.setPadding(if (horizontalDp == 0f) dp(4f) else dp(20f), dp(20f), dp(20f), dp(8f))
+        val actionRow = newCodeBtn.parent as? LinearLayout
+        actionRow?.setPadding(h, dp(2f), h, dp(4f))
+    }
+
+    private fun buildSharingCard(dp: (Float) -> Int) {
         val ctx = context
-        val card = NativeUi.makeCard(ctx, scheme, theme, paddingH = 20f, paddingV = 22f, elevated = true)
+        sharingCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 20f, paddingV = 22f, elevated = true)
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        col.addView(NativeUi.makeText(ctx, ctx.getString(R.string.share_your_code), 13f, scheme.textSecondary, bold = true))
+        sharingCodeLabel = NativeUi.makeText(ctx, ctx.getString(R.string.share_your_code), 13f, scheme.textSecondary, bold = true)
+        col.addView(sharingCodeLabel)
 
-        val codeTv = NativeUi.makeText(
-            ctx,
-            host.code?.let { Code.format(it) } ?: "––– –––",
-            36f,
-            if (host.server == ServerState.Connected) scheme.textPrimary else QingwanPalette.withAlpha(scheme.textPrimary, 0.45f),
-            bold = true,
-            mono = true,
-        )
-        codeTv.letterSpacing = 0.08f
-        codeTv.setPadding(0, dp(8f), 0, dp(8f))
-        col.addView(codeTv)
+        sharingCodeTv = NativeUi.makeText(ctx, "––– –––", 36f, scheme.textPrimary, bold = true, mono = true).apply {
+            letterSpacing = 0.08f
+            setPadding(0, dp(8f), 0, dp(8f))
+        }
+        col.addView(sharingCodeTv)
 
         val statusRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val dot = NativeUi.StatusDotView(ctx).apply {
-            setState(
-                NativeUi.serverColor(scheme, host.server),
-                host.server == ServerState.Connected || host.server == ServerState.Connecting,
-            )
-        }
-        statusRow.addView(dot, LinearLayout.LayoutParams(dp(8f), dp(8f)).apply { marginEnd = dp(8f) })
-        val statusMsg = if (host.server == ServerState.Connected) ctx.getString(R.string.share_ready) else Messages.server(ctx, host.server)
-        statusRow.addView(NativeUi.makeText(ctx, statusMsg, 12f, scheme.textSecondary))
+        sharingDot = NativeUi.StatusDotView(ctx)
+        statusRow.addView(sharingDot, LinearLayout.LayoutParams(dp(8f), dp(8f)).apply { marginEnd = dp(8f) })
+        sharingStatusTv = NativeUi.makeText(ctx, "", 12f, scheme.textSecondary)
+        statusRow.addView(sharingStatusTv)
         col.addView(statusRow)
 
         val btnRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             clipChildren = false
         }
-        val copyBtn = NativeUi.makeButton(
+        sharingCopyBtn = NativeUi.makeButton(
             ctx,
             ctx.getString(R.string.copy),
             scheme,
@@ -260,9 +364,7 @@ internal class ShareTabView(
                 NativeUi.showNotice(rootHost, ctx.getString(R.string.copied), dark, noticeBottomSpace())
             }
         }
-        NativeUi.styleButton(copyBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = host.code != null)
-
-        val shareBtn = NativeUi.makeButton(
+        sharingShareBtn = NativeUi.makeButton(
             ctx,
             ctx.getString(R.string.share),
             scheme,
@@ -278,22 +380,18 @@ internal class ShareTabView(
                 )
             }
         }
-        NativeUi.styleButton(shareBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = host.code != null)
-
-        btnRow.addView(copyBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10f) })
-        btnRow.addView(shareBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        btnRow.addView(sharingCopyBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10f) })
+        btnRow.addView(sharingShareBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         col.addView(btnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(16f)
         })
-        card.addView(col)
-        container.addView(card, cardMargins(dp, top = 0f, bottom = 10f))
+        sharingCard.addView(col)
+        runningGroup.addView(sharingCard, cardMargins(dp, top = 0f, bottom = 10f))
     }
 
-    private fun renderPairingCard(dp: (Float) -> Int) {
+    private fun buildPairingCard(dp: (Float) -> Int) {
         val ctx = context
-        val p = pairing
-        val locked = p?.locked == true
-        val card = NativeUi.makeCard(ctx, scheme, theme, paddingH = 16f, paddingV = 16f)
+        pairingCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 16f, paddingV = 16f)
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
@@ -304,39 +402,31 @@ internal class ShareTabView(
             gravity = Gravity.CENTER_VERTICAL
         }
         val headText = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        headText.addView(NativeUi.makeText(ctx, ctx.getString(R.string.share_pairing), 13f, scheme.textSecondary, bold = true))
-        val pairCode = NativeUi.makeText(
-            ctx,
-            p?.code?.let { Pairing.formatDisplay(it) } ?: "–––– ––––",
-            22f,
-            if (locked || p?.code == null) QingwanPalette.withAlpha(scheme.textPrimary, 0.45f) else scheme.textPrimary,
-            bold = true,
-            mono = true,
-        )
-        headText.addView(pairCode)
+        pairingLabel = NativeUi.makeText(ctx, ctx.getString(R.string.share_pairing), 13f, scheme.textSecondary, bold = true)
+        pairingCodeTv = NativeUi.makeText(ctx, "–––– ––––", 22f, scheme.textPrimary, bold = true, mono = true)
+        headText.addView(pairingLabel)
+        headText.addView(pairingCodeTv)
         headRow.addView(headText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        val copyBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.copy), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
-            p?.code?.let {
+        pairingCopyBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.copy), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
+            pairing?.code?.let {
                 app.clipboard.write(Pairing.formatDisplay(it))
                 NativeUi.showNotice(rootHost, ctx.getString(R.string.copied), dark, noticeBottomSpace())
             }
         }
-        NativeUi.styleButton(copyBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = p?.code != null && !locked)
-        headRow.addView(copyBtn)
+        headRow.addView(pairingCopyBtn)
         col.addView(headRow)
 
-        val desc = if (locked) {
-            NativeUi.makeText(ctx, ctx.getString(R.string.share_pairing_locked), 12f, scheme.danger)
-        } else {
-            NativeUi.makeText(ctx, ctx.getString(R.string.share_pairing_desc), 12f, scheme.textSecondary)
+        pairingDescTv = NativeUi.makeText(ctx, ctx.getString(R.string.share_pairing_desc), 12f, scheme.textSecondary).apply {
+            setPadding(0, dp(6f), 0, dp(10f))
         }
-        desc.setPadding(0, dp(6f), 0, dp(10f))
-        col.addView(desc)
+        col.addView(pairingDescTv)
 
-        col.addView(NativeUi.makeText(ctx, ctx.getString(R.string.share_refresh_policy), 12f, scheme.textSecondary, bold = true))
+        policyLabel = NativeUi.makeText(ctx, ctx.getString(R.string.share_refresh_policy), 12f, scheme.textSecondary, bold = true)
+        col.addView(policyLabel)
+
         val policies = RefreshPolicy.entries
-        val policyRail = ChoiceRail(
+        policyRail = ChoiceRail(
             ctx,
             *policies.map {
                 ctx.getString(
@@ -348,11 +438,11 @@ internal class ShareTabView(
                 )
             }.toTypedArray(),
         ).apply {
-            NativeUi.styleRail(this, scheme, theme)
             setHeightDp(42f)
-            val curIdx = policies.indexOf(p?.refreshPolicy ?: RefreshPolicy.AFTER_SESSION).coerceAtLeast(0)
-            select(curIdx, false)
-            onChange { idx -> app.setRefreshPolicy(policies[idx]) }
+            onChange { idx ->
+                val target = policies[idx]
+                if (target != pairing?.refreshPolicy) app.setRefreshPolicy(target)
+            }
         }
         val railWrap = FrameLayout(ctx).apply {
             clipChildren = false
@@ -368,7 +458,7 @@ internal class ShareTabView(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(12f), 0, 0)
         }
-        val newPairBtn = NativeUi.makeButton(
+        newPairBtn = NativeUi.makeButton(
             ctx,
             ctx.getString(R.string.share_pairing_new),
             scheme,
@@ -379,41 +469,359 @@ internal class ShareTabView(
             HostService.newPairingCode()
             NativeUi.showNotice(rootHost, ctx.getString(R.string.share_pairing_new), dark, noticeBottomSpace())
         }
-        NativeUi.styleButton(newPairBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = p?.code != null)
         actionRow.addView(newPairBtn)
+        actionRow.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        forgetPairedBtn = NativeUi.makeButton(ctx, "", scheme, theme, NativeUi.ButtonStyle.DANGER) {
+            NativeUi.showConfirmSheet(
+                rootHost,
+                dark,
+                ctx.getString(R.string.share_forget_paired_title),
+                ctx.getString(R.string.share_forget_paired_text),
+                ctx.getString(R.string.forget),
+                destructive = true,
+            ) { app.forgetPaired() }
+        }
+        actionRow.addView(forgetPairedBtn)
+        col.addView(actionRow)
 
-        val paired = p?.paired.orEmpty()
-        if (paired.isNotEmpty()) {
-            actionRow.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
-            val forgetLabel = ctx.resources.getQuantityString(R.plurals.share_forget_paired, paired.size, paired.size)
-            actionRow.addView(NativeUi.makeButton(ctx, forgetLabel, scheme, theme, NativeUi.ButtonStyle.DANGER) {
+        pairedListSlot = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(pairedListSlot)
+        pairingCard.addView(col)
+        runningGroup.addView(pairingCard, cardMargins(dp, top = 0f, bottom = 10f))
+    }
+
+    private fun buildActionRow(dp: (Float) -> Int) {
+        val ctx = context
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            setPadding(dp(16f), dp(2f), dp(16f), dp(4f))
+        }
+        newCodeBtn = NativeUi.makeButton(
+            ctx,
+            ctx.getString(R.string.share_new_code_button),
+            scheme,
+            theme,
+            NativeUi.ButtonStyle.SECONDARY,
+            NativeUi.Icons.refresh(ctx, scheme.textPrimary),
+        ) {
+            NativeUi.showConfirmSheet(
+                rootHost,
+                dark,
+                ctx.getString(R.string.share_new_code_title),
+                ctx.getString(R.string.share_new_code_text),
+                ctx.getString(R.string.share_new_code),
+            ) { HostService.newCode() }
+        }
+        stopShareBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_stop), scheme, theme, NativeUi.ButtonStyle.DANGER) {
+            if (host.viewers.isEmpty()) {
+                HostService.stop(ctx)
+            } else {
                 NativeUi.showConfirmSheet(
                     rootHost,
                     dark,
-                    ctx.getString(R.string.share_forget_paired_title),
-                    ctx.getString(R.string.share_forget_paired_text),
-                    ctx.getString(R.string.forget),
+                    ctx.getString(R.string.share_stop_title),
+                    ctx.resources.getQuantityString(R.plurals.share_stop_text, host.viewers.size, host.viewers.size),
+                    ctx.getString(R.string.share_stop),
                     destructive = true,
-                ) { app.forgetPaired() }
-            })
+                ) { HostService.stop(ctx) }
+            }
         }
-        col.addView(actionRow)
+        row.addView(newCodeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10f) })
+        row.addView(stopShareBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        runningGroup.addView(row)
+    }
 
+    fun applyTheme(isDark: Boolean) {
+        dark = isDark
+        scheme = QingwanPalette.resolve(isDark)
+        theme = MotionPresets.componentThemeFor(isDark)
+
+        pageTitle.setTextColor(scheme.textPrimary)
+        NativeUi.applyCardStyle(assistCard, scheme, theme)
+        assistRow.applyTheme(theme)
+        assistRow.palette(scheme.textPrimary, scheme.accent)
+        assistDesc.setTextColor(scheme.textSecondary)
+
+        NativeUi.applyCardStyle(introCard, scheme, theme)
+        introBadge.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(scheme.accent)
+        }
+        introBadgeIcon.background = NativeUi.Icons.shareScreen(context, scheme.onAccent, 32f)
+        introTitle.setTextColor(scheme.textPrimary)
+        introBody.setTextColor(scheme.textSecondary)
+        introError.setTextColor(scheme.danger)
+        NativeUi.styleButton(startBtn, NativeUi.ButtonStyle.PRIMARY, scheme, theme, enabled = true)
+
+        NativeUi.applyCardStyle(sharingCard, scheme, theme, elevated = true)
+        sharingCodeLabel.setTextColor(scheme.textSecondary)
+        sharingStatusTv.setTextColor(scheme.textSecondary)
+
+        NativeUi.applyCardStyle(pairingCard, scheme, theme)
+        pairingLabel.setTextColor(scheme.textSecondary)
+        policyLabel.setTextColor(scheme.textSecondary)
+        NativeUi.styleSegmentedRail(policyRail, scheme, theme)
+
+        NativeUi.styleButton(stopShareBtn, NativeUi.ButtonStyle.DANGER, scheme, theme, enabled = true)
+        NativeUi.styleButton(forgetPairedBtn, NativeUi.ButtonStyle.DANGER, scheme, theme, enabled = true)
+
+        viewersHeader.setTextColor(scheme.textSecondary)
+        NativeUi.applyCardStyle(viewersCard, scheme, theme)
+
+        permsHeader.setTextColor(scheme.textSecondary)
+        NativeUi.applyCardStyle(permsCard, scheme, theme)
+
+        bindAll(force = true)
+    }
+
+    fun setTopPadding(topPx: Int) {
+        container.setPadding(0, topPx, 0, NativeUi.dp(context, 32f))
+    }
+
+    fun updateState(h: HostStatus, p: SavedPairing?, s: AppSettings) {
+        host = h
+        pairing = p
+        settings = s
+        bindAll(force = false)
+    }
+
+    fun refreshPermissions(bind: Boolean = true) {
+        val ctx = context
+        a11yGranted = InputService.isEnabled(ctx)
+        audioGranted = Build.VERSION.SDK_INT < 29 || ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        notifGranted = Build.VERSION.SDK_INT < 33 || ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        batteryGranted = (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
+        if (bind) bindPermissions(force = false)
+    }
+
+    private fun bindAll(force: Boolean) {
+        if (assistRow.isChecked != settings.allowRemoteAssist) {
+            assistRow.isChecked = settings.allowRemoteAssist
+        }
+        introCard.visibility = if (host.running) View.GONE else View.VISIBLE
+        runningGroup.visibility = if (host.running) View.VISIBLE else View.GONE
+
+        introError.text = host.stoppedReason.orEmpty()
+        introError.visibility = if (host.stoppedReason.isNullOrBlank()) View.GONE else View.VISIBLE
+
+        bindSharing(force)
+        bindPairing(force)
+        bindViewers(force)
+        bindPermissions(force)
+    }
+
+    private fun bindSharing(force: Boolean) {
+        val key = listOf(host.code, host.server, dark)
+        if (!force && key == lastSharingKey) return
+        lastSharingKey = key
+
+        val ctx = context
+        sharingCodeTv.text = host.code?.let { Code.format(it) } ?: "––– –––"
+        sharingCodeTv.setTextColor(
+            if (host.server == ServerState.Connected) scheme.textPrimary else QingwanPalette.withAlpha(scheme.textPrimary, 0.45f),
+        )
+        sharingDot.setState(
+            NativeUi.serverColor(scheme, host.server),
+            host.server == ServerState.Connected || host.server == ServerState.Connecting,
+        )
+        sharingStatusTv.text = if (host.server == ServerState.Connected) ctx.getString(R.string.share_ready) else Messages.server(ctx, host.server)
+        NativeUi.styleButton(sharingCopyBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = host.code != null)
+        NativeUi.styleButton(sharingShareBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = host.code != null)
+        NativeUi.styleButton(newCodeBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = host.server == ServerState.Connected)
+    }
+
+    private fun bindPairing(force: Boolean) {
+        val key = listOf(pairing, dark)
+        if (!force && key == lastPairingKey) return
+        lastPairingKey = key
+
+        val ctx = context
+        val dp = { v: Float -> NativeUi.dp(ctx, v) }
+        val p = pairing
+        val locked = p?.locked == true
+
+        pairingCodeTv.text = p?.code?.let { Pairing.formatDisplay(it) } ?: "–––– ––––"
+        pairingCodeTv.setTextColor(
+            if (locked || p?.code == null) QingwanPalette.withAlpha(scheme.textPrimary, 0.45f) else scheme.textPrimary,
+        )
+        NativeUi.styleButton(pairingCopyBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = p?.code != null && !locked)
+        NativeUi.styleButton(newPairBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = p?.code != null)
+
+        pairingDescTv.text = ctx.getString(if (locked) R.string.share_pairing_locked else R.string.share_pairing_desc)
+        pairingDescTv.setTextColor(if (locked) scheme.danger else scheme.textSecondary)
+
+        val policies = RefreshPolicy.entries
+        val curIdx = policies.indexOf(p?.refreshPolicy ?: RefreshPolicy.AFTER_SESSION).coerceAtLeast(0)
+        if (policyRail.selected() != curIdx) policyRail.select(curIdx, true)
+
+        val paired = p?.paired.orEmpty()
+        forgetPairedBtn.visibility = if (paired.isNotEmpty()) View.VISIBLE else View.GONE
         if (paired.isNotEmpty()) {
-            col.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = 0f).apply {
+            NativeUi.setButtonLabel(forgetPairedBtn, ctx.resources.getQuantityString(R.plurals.share_forget_paired, paired.size, paired.size))
+        }
+
+        pairedListSlot.removeAllViews()
+        if (paired.isNotEmpty()) {
+            pairedListSlot.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = 0f).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1f).coerceAtLeast(1)).apply {
                     topMargin = dp(12f)
                     bottomMargin = dp(8f)
                 }
             })
-            col.addView(NativeUi.makeText(ctx, ctx.getString(R.string.share_paired_devices), 12f, scheme.textSecondary, bold = true))
+            pairedListSlot.addView(NativeUi.makeText(ctx, ctx.getString(R.string.share_paired_devices), 12f, scheme.textSecondary, bold = true))
             for (dev in paired) {
-                col.addView(makePairedDeviceRow(dp, dev))
+                pairedListSlot.addView(makePairedDeviceRow(dp, dev))
             }
         }
+    }
 
-        card.addView(col)
-        container.addView(card, cardMargins(dp, top = 0f, bottom = 10f))
+    private fun bindViewers(force: Boolean) {
+        val key = listOf(host.viewers, dark)
+        if (!force && key == lastViewersKey) return
+        lastViewersKey = key
+
+        val ctx = context
+        val dp = { v: Float -> NativeUi.dp(ctx, v) }
+        viewersSlot.removeAllViews()
+        if (host.viewers.isEmpty()) {
+            val tv = NativeUi.makeText(ctx, ctx.getString(R.string.share_no_viewers), 14f, scheme.textSecondary)
+            tv.setPadding(dp(4f), dp(6f), dp(4f), dp(6f))
+            viewersSlot.addView(tv)
+            return
+        }
+
+        host.viewers.forEachIndexed { idx, v ->
+            if (idx > 0) viewersSlot.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = 0f))
+            val vCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(8f), 0, dp(8f))
+            }
+            val top = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val dot = NativeUi.StatusDotView(ctx).apply {
+                setState(if (v.permissions.control) scheme.good else scheme.warn, false)
+            }
+            top.addView(dot, LinearLayout.LayoutParams(dp(8f), dp(8f)).apply { marginEnd = dp(10f) })
+            val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(NativeUi.makeText(ctx, v.name.ifBlank { ctx.getString(R.string.unknown_device) }, 15f, scheme.textPrimary, bold = true))
+            info.addView(NativeUi.makeText(ctx, "${v.ip} · " + ctx.getString(R.string.session_safety, v.safety), 12f, scheme.textSecondary))
+            top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val badgeText = ctx.getString(
+                when {
+                    v.upgradeRequested -> R.string.share_upgrade_requested
+                    v.permissions.control -> R.string.share_badge_control
+                    else -> R.string.share_badge_watch
+                },
+            )
+            val badgeColor = if (v.permissions.control) scheme.good else scheme.warn
+            top.addView(NativeUi.makeBadge(ctx, badgeText, QingwanPalette.withAlpha(badgeColor, 0.16f), badgeColor))
+            vCol.addView(top)
+
+            vCol.addView(makePermissionToggles(dp, v.permissions) { next ->
+                HostService.grantSessionPermissions(v.id, next)
+            })
+            if (v.upgradeRequested) {
+                val allowBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_allow_control), scheme, theme, NativeUi.ButtonStyle.PRIMARY) {
+                    HostService.grantSessionPermissions(v.id, v.permissions.copy(control = true, watch = true))
+                }
+                vCol.addView(allowBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8f)
+                })
+            } else if (v.permissions.control) {
+                val downBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_downgrade_watch), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
+                    HostService.downgradeSessionWatch(v.id)
+                }
+                vCol.addView(downBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8f)
+                })
+            }
+            viewersSlot.addView(vCol)
+        }
+        viewersSlot.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = 0f))
+        val kickBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_kick_all), scheme, theme, NativeUi.ButtonStyle.DANGER) {
+            NativeUi.showConfirmSheet(
+                rootHost,
+                dark,
+                ctx.getString(R.string.share_kick_all),
+                ctx.getString(R.string.share_kick_text),
+                ctx.getString(R.string.disconnect),
+                destructive = true,
+            ) { HostService.kickAll() }
+        }
+        viewersSlot.addView(kickBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10f)
+        })
+    }
+
+    private fun bindPermissions(force: Boolean) {
+        val key = listOf(a11yGranted, audioGranted, notifGranted, batteryGranted, host.audioProblem, host.running, dark)
+        if (!force && key == lastPermsKey) return
+        lastPermsKey = key
+
+        val ctx = context
+        val dp = { v: Float -> NativeUi.dp(ctx, v) }
+        permsSlot.removeAllViews()
+
+        fun addPermRow(title: String, desc: String, granted: Boolean, actionLabel: String, problem: String? = null, onAction: () -> Unit) {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(NativeUi.OPTION_START_DP), dp(10f), dp(NativeUi.OPTION_START_DP), dp(10f))
+            }
+            val textCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, dp(10f), 0)
+            }
+            textCol.addView(NativeUi.makeText(ctx, title, NativeUi.OPTION_TITLE_SP, scheme.textPrimary))
+            textCol.addView(NativeUi.makeText(ctx, desc, 12f, scheme.textSecondary))
+            if (!problem.isNullOrBlank()) {
+                textCol.addView(NativeUi.makeText(ctx, problem, 12f, scheme.warn))
+            }
+            row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (granted) {
+                row.addView(NativeUi.makeBadge(ctx, ctx.getString(R.string.granted), QingwanPalette.withAlpha(scheme.good, 0.16f), scheme.good))
+            } else {
+                row.addView(NativeUi.makeButton(ctx, actionLabel, scheme, theme, NativeUi.ButtonStyle.SECONDARY) { onAction() })
+            }
+            permsSlot.addView(row)
+        }
+
+        addPermRow(
+            ctx.getString(R.string.perm_control),
+            ctx.getString(R.string.perm_control_desc),
+            a11yGranted,
+            ctx.getString(R.string.turn_on),
+        ) { showAccessibilityGuide() }
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            permsSlot.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = NativeUi.OPTION_START_DP))
+            addPermRow(
+                ctx.getString(R.string.perm_audio),
+                ctx.getString(R.string.perm_audio_desc),
+                audioGranted,
+                ctx.getString(R.string.allow),
+                problem = host.audioProblem.takeIf { host.running },
+            ) { onRequestRuntimePerms(arrayOf(Manifest.permission.RECORD_AUDIO)) }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            permsSlot.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = NativeUi.OPTION_START_DP))
+            addPermRow(
+                ctx.getString(R.string.perm_notifications),
+                ctx.getString(R.string.perm_notifications_desc),
+                notifGranted,
+                ctx.getString(R.string.allow),
+            ) { onRequestRuntimePerms(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) }
+        }
+        permsSlot.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = NativeUi.OPTION_START_DP))
+        addPermRow(
+            ctx.getString(R.string.perm_battery),
+            ctx.getString(R.string.perm_battery_desc),
+            batteryGranted,
+            ctx.getString(R.string.allow),
+        ) { requestIgnoreBattery(ctx) }
     }
 
     private fun makePairedDeviceRow(dp: (Float) -> Int, dev: PairedDevice): LinearLayout {
@@ -445,128 +853,6 @@ internal class ShareTabView(
         block.addView(topRow)
         block.addView(makePermissionToggles(dp, dev.permissions) { next -> app.updatePairedPermissions(dev.key, next) })
         return block
-    }
-
-    private fun renderActionRow(dp: (Float) -> Int) {
-        val ctx = context
-        val row = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
-            setPadding(dp(16f), dp(2f), dp(16f), dp(4f))
-        }
-        val newCodeBtn = NativeUi.makeButton(
-            ctx,
-            ctx.getString(R.string.share_new_code_button),
-            scheme,
-            theme,
-            NativeUi.ButtonStyle.SECONDARY,
-            NativeUi.Icons.refresh(ctx, scheme.textPrimary),
-        ) {
-            NativeUi.showConfirmSheet(
-                rootHost,
-                dark,
-                ctx.getString(R.string.share_new_code_title),
-                ctx.getString(R.string.share_new_code_text),
-                ctx.getString(R.string.share_new_code),
-            ) { HostService.newCode() }
-        }
-        NativeUi.styleButton(newCodeBtn, NativeUi.ButtonStyle.SECONDARY, scheme, theme, enabled = host.server == ServerState.Connected)
-
-        val stopBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_stop), scheme, theme, NativeUi.ButtonStyle.DANGER) {
-            if (host.viewers.isEmpty()) {
-                HostService.stop(ctx)
-            } else {
-                NativeUi.showConfirmSheet(
-                    rootHost,
-                    dark,
-                    ctx.getString(R.string.share_stop_title),
-                    ctx.resources.getQuantityString(R.plurals.share_stop_text, host.viewers.size, host.viewers.size),
-                    ctx.getString(R.string.share_stop),
-                    destructive = true,
-                ) { HostService.stop(ctx) }
-            }
-        }
-        row.addView(newCodeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10f) })
-        row.addView(stopBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        container.addView(row)
-    }
-
-    private fun renderViewersSection(dp: (Float) -> Int) {
-        val ctx = context
-        container.addView(NativeUi.makeSectionHeader(ctx, ctx.getString(R.string.share_viewers), scheme))
-        val card = NativeUi.makeCard(ctx, scheme, theme, paddingH = 14f, paddingV = 12f)
-        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        if (host.viewers.isEmpty()) {
-            val tv = NativeUi.makeText(ctx, ctx.getString(R.string.share_no_viewers), 14f, scheme.textSecondary)
-            tv.setPadding(dp(4f), dp(6f), dp(4f), dp(6f))
-            col.addView(tv)
-        } else {
-            host.viewers.forEachIndexed { idx, v ->
-                if (idx > 0) col.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = 0f))
-                val vCol = LinearLayout(ctx).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(0, dp(8f), 0, dp(8f))
-                }
-                val top = LinearLayout(ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                val dot = NativeUi.StatusDotView(ctx).apply {
-                    setState(if (v.permissions.control) scheme.good else scheme.warn, false)
-                }
-                top.addView(dot, LinearLayout.LayoutParams(dp(8f), dp(8f)).apply { marginEnd = dp(10f) })
-                val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-                info.addView(NativeUi.makeText(ctx, v.name.ifBlank { ctx.getString(R.string.unknown_device) }, 15f, scheme.textPrimary, bold = true))
-                info.addView(NativeUi.makeText(ctx, "${v.ip} · " + ctx.getString(R.string.session_safety, v.safety), 12f, scheme.textSecondary))
-                top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                val badgeText = ctx.getString(
-                    when {
-                        v.upgradeRequested -> R.string.share_upgrade_requested
-                        v.permissions.control -> R.string.share_badge_control
-                        else -> R.string.share_badge_watch
-                    },
-                )
-                val badgeColor = if (v.permissions.control) scheme.good else scheme.warn
-                top.addView(NativeUi.makeBadge(ctx, badgeText, QingwanPalette.withAlpha(badgeColor, 0.16f), badgeColor))
-                vCol.addView(top)
-
-                vCol.addView(makePermissionToggles(dp, v.permissions) { next ->
-                    HostService.grantSessionPermissions(v.id, next)
-                })
-                if (v.upgradeRequested) {
-                    val allowBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_allow_control), scheme, theme, NativeUi.ButtonStyle.PRIMARY) {
-                        HostService.grantSessionPermissions(v.id, v.permissions.copy(control = true, watch = true))
-                    }
-                    vCol.addView(allowBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(8f)
-                    })
-                } else if (v.permissions.control) {
-                    val downBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_downgrade_watch), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
-                        HostService.downgradeSessionWatch(v.id)
-                    }
-                    vCol.addView(downBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(8f)
-                    })
-                }
-                col.addView(vCol)
-            }
-            col.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = 0f))
-            val kickBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.share_kick_all), scheme, theme, NativeUi.ButtonStyle.DANGER) {
-                NativeUi.showConfirmSheet(
-                    rootHost,
-                    dark,
-                    ctx.getString(R.string.share_kick_all),
-                    ctx.getString(R.string.share_kick_text),
-                    ctx.getString(R.string.disconnect),
-                    destructive = true,
-                ) { HostService.kickAll() }
-            }
-            col.addView(kickBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(10f)
-            })
-        }
-        card.addView(col)
-        container.addView(card, cardMargins(dp, top = 0f, bottom = 8f))
     }
 
     private fun makePermissionToggles(
@@ -601,74 +887,6 @@ internal class ShareTabView(
             onChange(perms.copy(files = !perms.files))
         })
         return row
-    }
-
-    private fun renderPermissionsSection(dp: (Float) -> Int) {
-        val ctx = context
-        container.addView(NativeUi.makeSectionHeader(ctx, ctx.getString(R.string.permissions), scheme))
-        val card = NativeUi.makeCard(ctx, scheme, theme, paddingH = 12f, paddingV = 6f)
-        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-
-        fun addPermRow(title: String, desc: String, granted: Boolean, actionLabel: String, problem: String? = null, onAction: () -> Unit) {
-            val row = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4f), dp(10f), dp(4f), dp(10f))
-            }
-            val textCol = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, 0, dp(10f), 0)
-            }
-            textCol.addView(NativeUi.makeText(ctx, title, 15f, scheme.textPrimary, bold = true))
-            textCol.addView(NativeUi.makeText(ctx, desc, 12f, scheme.textSecondary))
-            if (!problem.isNullOrBlank()) {
-                textCol.addView(NativeUi.makeText(ctx, problem, 12f, scheme.warn))
-            }
-            row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (granted) {
-                row.addView(NativeUi.makeBadge(ctx, ctx.getString(R.string.granted), QingwanPalette.withAlpha(scheme.good, 0.16f), scheme.good))
-            } else {
-                row.addView(NativeUi.makeButton(ctx, actionLabel, scheme, theme, NativeUi.ButtonStyle.SECONDARY) { onAction() })
-            }
-            col.addView(row)
-        }
-
-        addPermRow(
-            ctx.getString(R.string.perm_control),
-            ctx.getString(R.string.perm_control_desc),
-            a11yGranted,
-            ctx.getString(R.string.turn_on),
-        ) { showAccessibilityGuide() }
-
-        if (Build.VERSION.SDK_INT >= 29) {
-            col.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = 4f))
-            addPermRow(
-                ctx.getString(R.string.perm_audio),
-                ctx.getString(R.string.perm_audio_desc),
-                audioGranted,
-                ctx.getString(R.string.allow),
-                problem = host.audioProblem.takeIf { host.running },
-            ) { onRequestRuntimePerms(arrayOf(Manifest.permission.RECORD_AUDIO)) }
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            col.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = 4f))
-            addPermRow(
-                ctx.getString(R.string.perm_notifications),
-                ctx.getString(R.string.perm_notifications_desc),
-                notifGranted,
-                ctx.getString(R.string.allow),
-            ) { onRequestRuntimePerms(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) }
-        }
-        col.addView(NativeUi.makeDivider(ctx, scheme, startInsetDp = 4f))
-        addPermRow(
-            ctx.getString(R.string.perm_battery),
-            ctx.getString(R.string.perm_battery_desc),
-            batteryGranted,
-            ctx.getString(R.string.allow),
-        ) { requestIgnoreBattery(ctx) }
-
-        card.addView(col)
-        container.addView(card, cardMargins(dp, top = 0f, bottom = 8f))
     }
 
     private fun showAccessibilityGuide() {

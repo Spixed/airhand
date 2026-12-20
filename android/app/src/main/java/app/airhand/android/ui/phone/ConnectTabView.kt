@@ -2,16 +2,20 @@ package app.airhand.android.ui.phone
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
-import android.text.InputFilter
-import android.text.InputType
 import android.text.TextWatcher
-import android.util.TypedValue
+import android.transition.ChangeBounds
+import android.transition.Fade
+import android.transition.TransitionManager
+import android.transition.TransitionSet
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -24,6 +28,7 @@ import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.Invite
+import app.airhand.android.core.OsKind
 import app.airhand.android.core.Pairing
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
@@ -32,9 +37,8 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
-import dev.spixed.motion.ChoiceRail
+import dev.spixed.motion.CodeField
 import dev.spixed.motion.ComponentTheme
-import dev.spixed.motion.EntryField
 import dev.spixed.motion.Flyout
 import dev.spixed.motion.FormSheet
 import dev.spixed.motion.LensButton
@@ -80,9 +84,9 @@ internal class ConnectTabView(
     private lateinit var connectCard: Pane
     private lateinit var connectTitle: TextView
     private lateinit var connectHint: TextView
-    private lateinit var codeField: EntryField
+    private lateinit var codeField: CodeField
     private lateinit var errorView: TextView
-    private lateinit var modeRail: ChoiceRail
+    private lateinit var viewOnlyChip: LensButton
     private lateinit var pasteBtn: LensButton
     private lateinit var connectBtn: LensButton
 
@@ -92,22 +96,27 @@ internal class ConnectTabView(
     private lateinit var devicesSlot: LinearLayout
 
     private var ignoringCodeWatch = false
+    private var isWideLayout = false
+    private var isCodeFieldError = false
     private var lastDevicesRenderKey: Any? = null
     private var lastActiveKey: Any? = null
     private var lastProblemKey: Any? = null
 
+    private lateinit var headerView: LinearLayout
+    private lateinit var bodySlot: LinearLayout
+
     init {
         clipChildren = false
         clipToPadding = false
-        scroll.clipChildren = false
-        scroll.clipToPadding = false
+        scroll.clipChildren = true
+        scroll.clipToPadding = true
         scroll.isFillViewport = true
         scroll.overScrollMode = View.OVER_SCROLL_ALWAYS
 
         container.orientation = LinearLayout.VERTICAL
         container.clipChildren = false
         container.clipToPadding = false
-        container.setPadding(0, 0, 0, NativeUi.dp(context, 24f))
+        container.setPadding(0, 0, 0, NativeUi.dp(context, 32f))
         scroll.addView(container, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(scroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -121,18 +130,25 @@ internal class ConnectTabView(
         val dp = { v: Float -> NativeUi.dp(ctx, v) }
 
         // 顶部栏：Logo + 标题 + 服务器状态胶囊
-        val header = LinearLayout(ctx).apply {
+        headerView = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20f), dp(14f), dp(16f), dp(8f))
             clipChildren = false
         }
+        val header = headerView
         headerLogoBox = FrameLayout(ctx).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = NativeUi.dpf(ctx, 9f)
                 setColor(QingwanPalette.DEEP)
             }
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, NativeUi.dpf(ctx, 9f))
+                }
+            }
+            clipToOutline = true
             val iv = ImageView(ctx).apply {
                 setImageResource(R.drawable.ic_launcher_foreground)
                 scaleType = ImageView.ScaleType.CENTER_CROP
@@ -164,87 +180,105 @@ internal class ConnectTabView(
         header.addView(serverPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         container.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // 快速连接卡片（Pane + EntryField + ChoiceRail + LensButton）
+        // 快速连接卡片（Pane + CodeField + 紧凑仅观看开关 + LensButton）
         connectCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 18f, paddingV = 18f)
         val cardCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
         }
+        val titleRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+        }
         connectTitle = NativeUi.makeText(ctx, ctx.getString(R.string.connect_title), 16f, scheme.textPrimary, bold = true)
+        titleRow.addView(connectTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8f)
+        })
+        viewOnlyChip = NativeUi.makeChipButton(
+            ctx,
+            ctx.getString(R.string.connect_mode_watch),
+            scheme,
+            theme,
+            selected = viewOnly,
+        ) {
+            viewOnly = !viewOnly
+            NativeUi.styleChipButton(viewOnlyChip, viewOnly, scheme, theme, enabled = true)
+        }.apply {
+            minimumHeight = dp(30f)
+            setPadding(dp(11f), dp(4f), dp(11f), dp(4f))
+        }
+        titleRow.addView(viewOnlyChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         connectHint = NativeUi.makeText(ctx, ctx.getString(R.string.connect_hint), 13f, scheme.textSecondary)
         connectHint.setPadding(0, dp(4f), 0, dp(14f))
-        cardCol.addView(connectTitle)
+        cardCol.addView(titleRow)
         cardCol.addView(connectHint)
 
-        codeField = EntryField(ctx).apply {
+        codeField = CodeField(ctx, 6, 3).apply {
+            setNumeric(true)
+            imeOptions = EditorInfo.IME_ACTION_GO
             applyTheme(theme)
-            palette(scheme.surfaceRaised, scheme.textPrimary, scheme.accent)
-            input().apply {
-                hint = "123 456"
-                inputType = InputType.TYPE_CLASS_NUMBER
-                imeOptions = EditorInfo.IME_ACTION_GO
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-                letterSpacing = 0.14f
-                isSingleLine = true
-                filters = arrayOf(InputFilter.LengthFilter(7))
-                addTextChangedListener(object : TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                    override fun afterTextChanged(s: Editable?) {
-                        if (ignoringCodeWatch) return
-                        val digits = s?.toString().orEmpty().filter { it.isDigit() }.take(6)
-                        val formatted = if (digits.length > 3) "${digits.substring(0, 3)} ${digits.substring(3)}" else digits
-                        if (s?.toString() != formatted) {
-                            ignoringCodeWatch = true
-                            setText(formatted)
-                            setSelection(formatted.length)
-                            ignoringCodeWatch = false
+            palette(
+                CodeField.Palette(
+                    QingwanPalette.Light.surfaceTrack,
+                    QingwanPalette.Light.border,
+                    QingwanPalette.Light.accent,
+                    QingwanPalette.Light.danger,
+                    QingwanPalette.Light.textPrimary,
+                ),
+                CodeField.Palette(
+                    QingwanPalette.Dark.surfaceTrack,
+                    QingwanPalette.Dark.border,
+                    QingwanPalette.Dark.accent,
+                    QingwanPalette.Dark.danger,
+                    QingwanPalette.Dark.textPrimary,
+                ),
+            )
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    // 彻底禁用系统原生 EditText.setError 气泡
+                    if (error != null) setError(null)
+                    if (ignoringCodeWatch) return
+                    val digits = code().filter { it.isDigit() }.take(6)
+                    if (digits != codeText) {
+                        codeText = digits
+                        if (errorCode != null || errorText != null) {
+                            errorText = null
+                            errorCode = null
                         }
-                        if (digits != codeText) {
-                            codeText = digits
-                            if (errorCode != null) {
-                                errorText = null
-                                errorCode = null
-                            }
-                            updateConnectControls()
-                        }
+                        updateConnectControls()
                     }
-                })
-                setOnEditorActionListener { _, actionId, _ ->
-                    if (actionId == EditorInfo.IME_ACTION_GO) {
-                        connect(codeText)
-                        true
-                    } else {
-                        false
-                    }
+                }
+            })
+            onComplete { raw ->
+                if (ignoringCodeWatch) return@onComplete
+                val digits = raw.filter { it.isDigit() }.take(6)
+                codeText = digits
+                updateConnectControls()
+                if (digits.length == 6) connect(digits)
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_GO) {
+                    connect(codeText)
+                    true
+                } else {
+                    false
                 }
             }
         }
-        cardCol.addView(codeField, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val codeWrap = FrameLayout(ctx).apply {
+            clipChildren = false
+            clipToPadding = false
+            addView(codeField, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        cardCol.addView(codeWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         errorView = NativeUi.makeText(ctx, "", 13f, scheme.danger)
         errorView.setPadding(dp(2f), dp(10f), dp(2f), 0)
         errorView.visibility = View.GONE
         cardCol.addView(errorView)
-
-        modeRail = ChoiceRail(
-            ctx,
-            ctx.getString(R.string.connect_mode_control),
-            ctx.getString(R.string.connect_mode_watch),
-        ).apply {
-            setHeightDp(44f)
-            select(if (viewOnly) 1 else 0, false)
-            onChange { idx -> viewOnly = idx == 1 }
-        }
-        val railWrap = FrameLayout(ctx).apply {
-            clipChildren = false
-            clipToPadding = false
-            addView(modeRail, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        cardCol.addView(railWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(14f)
-        })
 
         val btnRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -280,10 +314,6 @@ internal class ConnectTabView(
         })
 
         connectCard.addView(cardCol)
-        container.addView(connectCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            setMargins(dp(16f), dp(8f), dp(16f), dp(6f))
-        })
-
         activeSessionSlot = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
@@ -292,17 +322,81 @@ internal class ConnectTabView(
             orientation = LinearLayout.VERTICAL
             clipChildren = false
         }
-        container.addView(activeSessionSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        container.addView(serverProblemSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
         devicesHeader = NativeUi.makeSectionHeader(ctx, ctx.getString(R.string.my_devices), scheme)
-        container.addView(devicesHeader)
-
         devicesSlot = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
         }
-        container.addView(devicesSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        bodySlot = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        container.addView(bodySlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        rebuildBodyLayout()
+    }
+
+    fun setWideLayout(wide: Boolean) {
+        if (wide == isWideLayout) return
+        isWideLayout = wide
+        rebuildBodyLayout()
+    }
+
+    private fun detachFromParent(v: View) {
+        (v.parent as? ViewGroup)?.removeView(v)
+    }
+
+    private fun rebuildBodyLayout() {
+        val dp = { v: Float -> NativeUi.dp(context, v) }
+        detachFromParent(connectCard)
+        detachFromParent(activeSessionSlot)
+        detachFromParent(serverProblemSlot)
+        detachFromParent(devicesHeader)
+        detachFromParent(devicesSlot)
+        bodySlot.removeAllViews()
+
+        if (isWideLayout) {
+            bodySlot.orientation = LinearLayout.HORIZONTAL
+            bodySlot.setPadding(dp(16f), dp(4f), dp(16f), 0)
+            val leftCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            val rightCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            leftCol.addView(connectCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(0, dp(4f), 0, dp(6f))
+            })
+            leftCol.addView(activeSessionSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            leftCol.addView(serverProblemSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            devicesHeader.setPadding(dp(4f), dp(6f), dp(4f), dp(8f))
+            rightCol.addView(devicesHeader)
+            rightCol.addView(devicesSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            bodySlot.addView(leftCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(14f)
+            })
+            bodySlot.addView(rightCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        } else {
+            bodySlot.orientation = LinearLayout.VERTICAL
+            bodySlot.setPadding(0, 0, 0, 0)
+            bodySlot.addView(connectCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(16f), dp(8f), dp(16f), dp(6f))
+            })
+            bodySlot.addView(activeSessionSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            bodySlot.addView(serverProblemSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            devicesHeader.setPadding(dp(20f), dp(20f), dp(20f), dp(8f))
+            bodySlot.addView(devicesHeader)
+            bodySlot.addView(devicesSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        renderActiveSlot(force = true)
+        renderProblemSlot(force = true)
+        renderDevicesSlot(force = true)
     }
 
     fun applyTheme(isDark: Boolean) {
@@ -320,10 +414,9 @@ internal class ConnectTabView(
         connectTitle.setTextColor(scheme.textPrimary)
         connectHint.setTextColor(scheme.textSecondary)
         codeField.applyTheme(theme)
-        codeField.palette(scheme.surfaceRaised, scheme.textPrimary, scheme.accent)
-        codeField.input().setHintTextColor(QingwanPalette.withAlpha(scheme.textSecondary, 0.6f))
+        applyCodeFieldPalette(isCodeFieldError)
         errorView.setTextColor(scheme.danger)
-        NativeUi.styleRail(modeRail, scheme, theme)
+        NativeUi.styleChipButton(viewOnlyChip, viewOnly, scheme, theme, enabled = true)
         devicesHeader.setTextColor(scheme.textSecondary)
 
         updateConnectControls()
@@ -331,7 +424,7 @@ internal class ConnectTabView(
     }
 
     fun setTopPadding(topPx: Int) {
-        container.setPadding(0, topPx, 0, NativeUi.dp(context, 24f))
+        container.setPadding(0, topPx, 0, NativeUi.dp(context, 32f))
     }
 
     fun updateServer(state: ServerState) {
@@ -374,20 +467,56 @@ internal class ConnectTabView(
 
     private fun setCodeInput(digits: String) {
         codeText = digits.filter { it.isDigit() }.take(6)
-        val formatted = if (codeText.length > 3) "${codeText.substring(0, 3)} ${codeText.substring(3)}" else codeText
         ignoringCodeWatch = true
-        codeField.input().setText(formatted)
-        codeField.input().setSelection(formatted.length)
+        if (codeText.isEmpty()) codeField.clear() else codeField.setCode(codeText)
         ignoringCodeWatch = false
         updateConnectControls()
+    }
+
+    private fun applyCodeFieldPalette(isError: Boolean) {
+        val src = if (dark) QingwanPalette.Dark else QingwanPalette.Light
+        val outline = if (isError) src.danger else src.border
+        val accent = if (isError) src.danger else src.accent
+        val pal = CodeField.Palette(src.surfaceTrack, outline, accent, src.danger, src.textPrimary)
+        codeField.palette(pal, pal)
+        if (codeField.error != null) codeField.setError(null)
     }
 
     private fun updateConnectControls() {
         val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
         val connectingThis = busyCode != null && busyCode == Code.parse(codeText)
         val showErr = errorText != null && (errorCode == null || errorCode == codeText || codeText.isEmpty())
-        errorView.text = errorText.orEmpty()
-        errorView.visibility = if (showErr) View.VISIBLE else View.GONE
+
+        if (isCodeFieldError != showErr) {
+            isCodeFieldError = showErr
+            applyCodeFieldPalette(showErr)
+        } else if (codeField.error != null) {
+            codeField.setError(null)
+        }
+
+        val wasVisible = errorView.visibility == View.VISIBLE
+        if (showErr != wasVisible) {
+            val transition = TransitionSet()
+                .addTransition(ChangeBounds())
+                .addTransition(Fade())
+                .setDuration(220L)
+                .setInterpolator(DecelerateInterpolator())
+            TransitionManager.beginDelayedTransition(connectCard, transition)
+            if (showErr) {
+                errorView.text = errorText.orEmpty()
+                errorView.visibility = View.VISIBLE
+                errorView.alpha = 0f
+                errorView.translationY = -NativeUi.dpf(context, 6f)
+                errorView.animate().alpha(1f).translationY(0f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start()
+            } else {
+                errorView.animate().cancel()
+                errorView.alpha = 0f
+                errorView.translationY = 0f
+                errorView.visibility = View.GONE
+            }
+        } else if (showErr) {
+            errorView.text = errorText.orEmpty()
+        }
 
         NativeUi.setButtonLabel(
             connectBtn,
@@ -406,8 +535,9 @@ internal class ConnectTabView(
             scheme,
             theme,
             enabled = codeText.length == 6 && busyCode == null,
+            disabledAlpha = 0.62f,
         )
-        codeField.input().isEnabled = busyCode == null
+        codeField.isEnabled = busyCode == null
     }
 
     private fun onPasteInvite() {
@@ -451,7 +581,7 @@ internal class ConnectTabView(
     private fun hideKeyboard() {
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(windowToken, 0)
-        codeField.input().clearFocus()
+        codeField.clearFocus()
     }
 
     private fun renderDynamicSlots(force: Boolean) {
@@ -502,8 +632,9 @@ internal class ConnectTabView(
         }
         row.addView(disc)
         card.addView(row)
+        val hMargin = if (isWideLayout) 0 else dp(16f)
         activeSessionSlot.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            setMargins(dp(16f), dp(4f), dp(16f), dp(4f))
+            setMargins(hMargin, dp(4f), hMargin, dp(4f))
         })
     }
 
@@ -535,8 +666,9 @@ internal class ConnectTabView(
             onOpenSettings()
         })
         card.addView(row)
+        val hMargin = if (isWideLayout) 0 else dp(16f)
         serverProblemSlot.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            setMargins(dp(16f), dp(4f), dp(16f), dp(4f))
+            setMargins(hMargin, dp(4f), hMargin, dp(4f))
         })
     }
 
@@ -650,23 +782,38 @@ internal class ConnectTabView(
                 row.addView(moreBtn, LinearLayout.LayoutParams(dp(40f), dp(40f)))
             }
 
+            val hMargin = if (isWideLayout) 0 else dp(16f)
             card.addView(row)
             devicesSlot.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                setMargins(dp(16f), dp(4f), dp(16f), dp(4f))
+                setMargins(hMargin, dp(4f), hMargin, dp(4f))
             })
         }
     }
 
     private fun makeOsAvatar(ctx: Context, os: String?, sizeDp: Float): FrameLayout =
         FrameLayout(ctx).apply {
+            val kind = OsKind.of(os)
+            val (bgColor, iconColor) = when (kind) {
+                OsKind.WINDOWS, OsKind.MAC, OsKind.LINUX -> if (dark) {
+                    QingwanPalette.withAlpha(QingwanPalette.BRIGHT, 0.16f) to QingwanPalette.BRIGHT
+                } else {
+                    QingwanPalette.withAlpha(QingwanPalette.MID, 0.14f) to QingwanPalette.MID
+                }
+                OsKind.ANDROID, OsKind.IOS -> if (dark) {
+                    QingwanPalette.withAlpha(QingwanPalette.SUN, 0.16f) to QingwanPalette.SUN
+                } else {
+                    QingwanPalette.withAlpha(QingwanPalette.SUN, 0.55f) to QingwanPalette.DEEP
+                }
+                OsKind.UNKNOWN -> scheme.surfaceTrack to scheme.textSecondary
+            }
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(scheme.surfaceTrack)
-                setStroke(NativeUi.dp(ctx, 1f).coerceAtLeast(1), scheme.border)
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = NativeUi.dpf(ctx, 12f)
+                setColor(bgColor)
             }
             val iconSize = NativeUi.dp(ctx, sizeDp * 0.50f)
             val iconView = View(ctx).apply {
-                background = NativeUi.Icons.os(ctx, os, scheme.textPrimary)
+                background = NativeUi.Icons.os(ctx, os, iconColor)
             }
             addView(iconView, LayoutParams(iconSize, iconSize, Gravity.CENTER))
         }

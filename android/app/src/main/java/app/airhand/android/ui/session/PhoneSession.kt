@@ -98,6 +98,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -493,6 +494,7 @@ fun PhoneSession(
         ModalBottomSheet(
             onDismissRequest = { menu = false },
             sheetState = sheet,
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
         ) {
             val menuScroll = rememberScrollState()
@@ -767,12 +769,13 @@ private fun MenuHandle(
                 ),
             contentAlignment = Alignment.Center,
         ) {
+            val c = MaterialTheme.colorScheme
             Box(
                 Modifier
                     .size(30.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF18181B))
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+                    .background(Brand.bayDeep)
+                    .border(1.dp, c.outline.copy(alpha = 0.35f), RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), stringResource(R.string.menu), Modifier.size(44.dp))
@@ -973,7 +976,7 @@ private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: B
     val shape = RoundedCornerShape(12.dp)
     Surface(
         shape = shape,
-        color = if (selected) c.surfaceContainerHigh else c.surfaceContainerLow,
+        color = if (selected) c.primary.copy(alpha = 0.14f) else c.surfaceVariant,
         border = BorderStroke(
             if (selected) 1.5.dp else 1.dp,
             if (selected) c.primary else c.outlineVariant,
@@ -985,7 +988,7 @@ private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: B
             .clip(shape),
     ) {
         Column(Modifier.padding(14.dp)) {
-            Icon(icon, null, tint = if (selected) c.onSurface else c.onSurfaceVariant)
+            Icon(icon, null, tint = if (selected) c.primary else c.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(desc, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
@@ -1016,18 +1019,18 @@ private fun Action(
         Box(
             Modifier
                 .size(48.dp)
-                .clip(CircleShape)
+                .clip(RoundedCornerShape(14.dp))
                 .background(
                     when {
                         danger -> c.errorContainer
-                        active -> c.surfaceContainerHigh
-                        else -> c.surfaceContainerHighest
+                        active -> c.primary.copy(alpha = 0.16f)
+                        else -> c.surfaceVariant
                     },
                 )
-                .then(if (active && !danger) Modifier.border(1.5.dp, c.primary, CircleShape) else Modifier),
+                .then(if (active && !danger) Modifier.border(1.5.dp, c.primary, RoundedCornerShape(14.dp)) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = if (danger) c.error else c.onSurface)
+            Icon(icon, null, tint = if (danger) c.error else if (active) c.primary else c.onSurface)
             if (active && !danger) {
                 Box(
                     Modifier
@@ -1552,8 +1555,7 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
     Gestures.Mode.TRACKPAD -> listOf(
         R.string.g_slide to R.string.g_move_pointer,
         R.string.g_tap to R.string.g_left_click,
-        R.string.g_long_press to R.string.g_right_click,
-        R.string.g_tap_then_drag to R.string.g_drag,
+        R.string.g_long_press to R.string.g_drag,
         R.string.g_two_tap to R.string.g_right_click,
         R.string.g_two_slide to R.string.g_scroll,
         R.string.g_pinch to R.string.g_zoom,
@@ -1561,7 +1563,6 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
     )
     Gestures.Mode.TOUCH -> listOf(
         R.string.g_tap to R.string.g_click_there,
-        R.string.g_long_press to R.string.g_right_click_there,
         R.string.g_slide to R.string.g_drag,
         R.string.g_two_slide to R.string.g_scroll,
         R.string.g_pinch to R.string.g_zoom_pan,
@@ -1602,7 +1603,7 @@ private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
             .clickable(onClick = onDone),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.widthIn(max = 420.dp).padding(24.dp)) {
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), modifier = Modifier.widthIn(max = 420.dp).padding(24.dp)) {
             Column(Modifier.padding(vertical = 20.dp)) {
                 Text(
                     stringResource(
@@ -1670,22 +1671,23 @@ private fun NavKey(symbol: String, desc: String, onClick: () -> Unit) {
 
 @Composable
 private fun WatchOnlyPill(onRequestUpgrade: () -> Unit) {
-    Surface(shape = RoundedCornerShape(999.dp), color = Color.Black.copy(alpha = 0.72f)) {
+    val c = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(999.dp), color = Brand.bayDeep.copy(alpha = 0.88f)) {
         Row(
             Modifier.padding(start = 12.dp, top = 5.dp, bottom = 5.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Outlined.TouchApp, null, tint = Color.White, modifier = Modifier.size(16.dp))
-            Text(stringResource(R.string.watch_only_badge), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Icon(Icons.Outlined.TouchApp, null, tint = Brand.sun, modifier = Modifier.size(16.dp))
+            Text(stringResource(R.string.watch_only_badge), color = c.onPrimary.takeIf { c.surface.luminance() >= 0.5f } ?: c.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Box(
                 Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White)
+                    .background(c.primary)
                     .clickable(onClick = onRequestUpgrade)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                Text(stringResource(R.string.request_control_upgrade), color = Color(0xFF111113), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.request_control_upgrade), color = c.onPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -1695,8 +1697,8 @@ private fun WatchOnlyPill(onRequestUpgrade: () -> Unit) {
 private fun WatchOnlyMenuBanner(onRequestUpgrade: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = c.surfaceContainerHigh,
+        shape = RoundedCornerShape(16.dp),
+        color = c.surfaceVariant,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
     ) {
         Row(
@@ -1706,7 +1708,11 @@ private fun WatchOnlyMenuBanner(onRequestUpgrade: () -> Unit) {
         ) {
             Icon(Icons.Outlined.TouchApp, null, tint = c.primary, modifier = Modifier.size(20.dp))
             Text(stringResource(R.string.watch_only_badge), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Button(onClick = onRequestUpgrade, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+            Button(
+                onClick = onRequestUpgrade,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
                 Text(stringResource(R.string.request_control_upgrade), fontSize = 12.sp)
             }
         }
@@ -1715,14 +1721,17 @@ private fun WatchOnlyMenuBanner(onRequestUpgrade: () -> Unit) {
 
 @Composable
 private fun NoticePill(text: String, onDismiss: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val bg = Brand.bayDeep.copy(alpha = 0.92f)
+    val fg = Brand.bayPaper
     AnimatedVisibility(true, enter = fadeIn(), exit = fadeOut()) {
-        Surface(shape = RoundedCornerShape(14.dp), color = Color(0xE6261E10)) {
+        Surface(shape = RoundedCornerShape(14.dp), color = bg, border = BorderStroke(1.dp, Brand.warn.copy(alpha = 0.45f))) {
             Row(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.WarningAmber, null, tint = Brand.warn, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(text, color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
+                Text(text, color = fg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
                 IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = Color.White, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = fg, modifier = Modifier.size(16.dp))
                 }
             }
         }
