@@ -1,106 +1,103 @@
 package app.airhand.android.ui
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.media.projection.MediaProjectionManager
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ScreenShare
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.UpdateState
+import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
-import app.airhand.android.ui.components.AirhandBottomBar
-import app.airhand.android.ui.components.AirhandNavItem
-import app.airhand.android.ui.components.AirhandNavRail
-import app.airhand.android.ui.components.AirhandSheetHostState
-import app.airhand.android.ui.components.LocalAirhandSheetHost
-import app.airhand.android.ui.phone.ConnectTab
-import app.airhand.android.ui.phone.SettingsTab
-import app.airhand.android.ui.phone.ShareTab
+import app.airhand.android.host.HostStatus
+import app.airhand.android.host.InputService
+import app.airhand.android.ui.phone.ConnectTabView
+import app.airhand.android.ui.phone.NativeUi
+import app.airhand.android.ui.phone.SettingsTabView
+import app.airhand.android.ui.phone.ShareTabView
 import app.airhand.android.ui.session.SessionActivity
-import app.airhand.android.ui.theme.AirhandMotion
-import app.airhand.android.ui.theme.AirhandTheme
-import app.airhand.android.ui.theme.AirhandTransitions
-import app.airhand.android.ui.theme.Brand
-import app.airhand.android.ui.theme.airhandPressable
-import app.airhand.android.ui.theme.rememberReducedMotion
+import app.airhand.android.ui.theme.MotionPresets
+import app.airhand.android.ui.theme.QingwanPalette
 import app.airhand.android.ui.tv.TvActivity
+import dev.spixed.motion.ChoiceRail
+import dev.spixed.motion.Overlay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 手机 / 平板的主界面：三个页签
+ * 手机 / 平板主界面（纯原生 Android Views + `dev.spixed.motion`）。
  *
- * * **远程**：输入控制码连接别的设备，下面是连接过的设备，点一下就连；
- * * **共享本机**：让别人看 / 操作这台手机（控制码、谁在看、权限）；
- * * **设置**：服务器、本机名称、默认画质和操作方式等。
- *
- * 从电视的桌面打开（或者在电视上点了手机图标）时转到 [TvActivity]。
+ * 三个页签：**远程** / **共享本机** / **设置**。
+ * - 根宿主 `rootHost` 关闭裁剪，统一承载 `Overlay` / `FormSheet` / `InputPrompt` / `Dock` / `Flyout` / `Notice`。
+ * - 窄屏底部横向 `ChoiceRail`，宽屏（>= 600dp）自动切换为左侧纵向 `ChoiceRail(setVertical(true))`。
+ * - 返回键优先交给 `Overlay.dismissTop(rootHost)` 消费。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainActivity : ComponentActivity() {
-    private val pendingTab = mutableStateOf<Int?>(null)
+    private val app get() = AirhandApp.instance
+
+    private var currentTab: Int = TAB_CONNECT
+    private var currentDark: Boolean = false
+    private var isWideLayout: Boolean = false
+    private var safeTopPx: Int = 0
+    private var safeBottomPx: Int = 0
+    private var safeLeftPx: Int = 0
+    private var safeRightPx: Int = 0
+    private var imeBottomPx: Int = 0
+    private var launchedSession: RemoteSession? = null
+
+    private lateinit var rootHost: FrameLayout
+    private lateinit var shellContainer: LinearLayout
+    private lateinit var navWrap: FrameLayout
+    private lateinit var navRail: ChoiceRail
+    private lateinit var contentHost: FrameLayout
+
+    private lateinit var connectTab: ConnectTabView
+    private lateinit var shareTab: ShareTabView
+    private lateinit var settingsTab: SettingsTabView
+
+    private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val data = r.data
+        if (r.resultCode == Activity.RESULT_OK && data != null) {
+            HostService.start(this, r.resultCode, data)
+        } else {
+            NativeUi.showNotice(rootHost, getString(R.string.share_cancelled), currentDark, noticeBottomSpace())
+        }
+    }
+
+    private val startSharePermsLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        shareTab.refreshPermissions()
+        launchMediaProjection()
+    }
+
+    private val singlePermLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        shareTab.refreshPermissions()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -110,283 +107,362 @@ class MainActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
-        setContent {
-            val st by AirhandApp.instance.settings.flow.collectAsState()
-            var tab by rememberSaveable {
-                mutableIntStateOf(intent?.getIntExtra(EXTRA_TAB, TAB_CONNECT) ?: TAB_CONNECT)
+
+        currentTab = savedInstanceState?.getInt(STATE_TAB)
+            ?: intent?.getIntExtra(EXTRA_TAB, TAB_CONNECT)
+            ?: TAB_CONNECT
+        currentDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
+        isWideLayout = isWideConfig(resources.configuration)
+
+        buildHierarchy()
+        setContentView(rootHost)
+        applyInsetsAndLayout()
+        applyTheme(currentDark)
+        switchTab(currentTab, animate = false)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (Overlay.dismissTop(rootHost)) return
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
             }
-            val overrideTab = pendingTab.value
-            LaunchedEffect(overrideTab) {
-                if (overrideTab != null) {
-                    tab = overrideTab
-                    pendingTab.value = null
-                }
-            }
-            AirhandTheme(mode = st.themeMode) {
-                PhoneHome(tab) { tab = it }
-            }
-        }
+        })
+
+        observeState()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_TAB, currentTab)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.hasExtra(EXTRA_TAB)) {
-            pendingTab.value = intent.getIntExtra(EXTRA_TAB, TAB_CONNECT)
+            val next = intent.getIntExtra(EXTRA_TAB, TAB_CONNECT).coerceIn(TAB_CONNECT, TAB_SETTINGS)
+            switchTab(next, animate = true)
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val newWide = isWideConfig(newConfig)
+        if (newWide != isWideLayout) {
+            isWideLayout = newWide
+            applyInsetsAndLayout()
+        }
+        val nextDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
+        if (nextDark != currentDark) {
+            applyTheme(nextDark)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::shareTab.isInitialized) shareTab.refreshPermissions()
+    }
+
+    private fun buildHierarchy() {
+        rootHost = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        shellContainer = LinearLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        contentHost = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        connectTab = ConnectTabView(
+            context = this,
+            rootHost = rootHost,
+            onOpenSettings = { switchTab(TAB_SETTINGS, animate = true) },
+            noticeBottomSpace = ::noticeBottomSpace,
+        )
+        shareTab = ShareTabView(
+            context = this,
+            rootHost = rootHost,
+            onRequestStartShare = { needed ->
+                if (needed.isNotEmpty()) {
+                    startSharePermsLauncher.launch(needed.toTypedArray())
+                } else {
+                    launchMediaProjection()
+                }
+            },
+            onRequestRuntimePerms = { perms -> singlePermLauncher.launch(perms) },
+            noticeBottomSpace = ::noticeBottomSpace,
+        )
+        settingsTab = SettingsTabView(
+            context = this,
+            rootHost = rootHost,
+            scope = lifecycleScope,
+            noticeBottomSpace = ::noticeBottomSpace,
+        )
+
+        contentHost.addView(connectTab, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        contentHost.addView(shareTab, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        contentHost.addView(settingsTab, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        navWrap = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        navRail = ChoiceRail(
+            this,
+            getString(R.string.tab_connect),
+            getString(R.string.tab_share),
+            getString(R.string.tab_settings),
+        ).apply {
+            select(currentTab, false)
+            onChange { idx -> switchTab(idx, animate = false) }
+        }
+        navWrap.addView(navRail)
+
+        rootHost.addView(shellContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootHost) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            safeTopPx = bars.top
+            safeBottomPx = bars.bottom
+            safeLeftPx = bars.left
+            safeRightPx = bars.right
+            imeBottomPx = ime.bottom
+            applyInsetsAndLayout()
+            insets
+        }
+    }
+
+    private fun applyInsetsAndLayout() {
+        val dp = { v: Float -> NativeUi.dp(this, v) }
+        shellContainer.removeAllViews()
+
+        if (isWideLayout) {
+            shellContainer.orientation = LinearLayout.HORIZONTAL
+            navRail.setVertical(true)
+            navRail.setHeightDp(72f)
+            navWrap.setPadding(
+                safeLeftPx + dp(12f),
+                safeTopPx + dp(16f),
+                dp(8f),
+                safeBottomPx + dp(16f),
+            )
+            navRail.layoutParams = FrameLayout.LayoutParams(dp(72f), dp(248f), Gravity.CENTER_VERTICAL)
+            shellContainer.addView(navWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            shellContainer.addView(contentHost, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            contentHost.setPadding(0, 0, safeRightPx, maxOf(safeBottomPx, imeBottomPx))
+        } else {
+            shellContainer.orientation = LinearLayout.VERTICAL
+            navRail.setVertical(false)
+            navRail.setHeightDp(58f)
+            val hideBottomNav = imeBottomPx > safeBottomPx + dp(80f)
+            navWrap.visibility = if (hideBottomNav) View.GONE else View.VISIBLE
+            navWrap.setPadding(
+                safeLeftPx + dp(14f),
+                dp(6f),
+                safeRightPx + dp(14f),
+                safeBottomPx + dp(10f),
+            )
+            navRail.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            shellContainer.addView(contentHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            shellContainer.addView(navWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            contentHost.setPadding(safeLeftPx, 0, safeRightPx, if (hideBottomNav) imeBottomPx else 0)
+        }
+
+        connectTab.setTopPadding(safeTopPx)
+        shareTab.setTopPadding(safeTopPx)
+        settingsTab.setTopPadding(safeTopPx)
+    }
+
+    private fun applyTheme(dark: Boolean) {
+        currentDark = dark
+        val scheme = QingwanPalette.resolve(dark)
+        val theme = MotionPresets.componentThemeFor(dark)
+
+        rootHost.setBackgroundColor(scheme.background)
+        contentHost.setBackgroundColor(scheme.background)
+        shellContainer.setBackgroundColor(scheme.background)
+
+        NativeUi.styleRail(navRail, scheme, theme)
+        refreshNavIcons(scheme)
+
+        connectTab.applyTheme(dark)
+        shareTab.applyTheme(dark)
+        settingsTab.applyTheme(dark)
+
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
+    }
+
+    private fun refreshNavIcons(scheme: QingwanPalette.Scheme) {
+        val color = scheme.textPrimary
+        navRail.icon(TAB_CONNECT, NativeUi.Icons.devices(this, color, 20f))
+        navRail.icon(TAB_SHARE, NativeUi.Icons.shareScreen(this, color, 20f))
+        navRail.icon(TAB_SETTINGS, NativeUi.Icons.settings(this, color, 20f))
+    }
+
+    private fun appTheme(dark: Boolean) = MotionPresets.componentThemeFor(dark)
+
+    private fun switchTab(index: Int, animate: Boolean) {
+        val clamped = index.coerceIn(TAB_CONNECT, TAB_SETTINGS)
+        currentTab = clamped
+        if (navRail.selected() != clamped) {
+            navRail.select(clamped, animate)
+        }
+        connectTab.visibility = if (clamped == TAB_CONNECT) View.VISIBLE else View.GONE
+        shareTab.visibility = if (clamped == TAB_SHARE) View.VISIBLE else View.GONE
+        settingsTab.visibility = if (clamped == TAB_SETTINGS) View.VISIBLE else View.GONE
+        if (clamped == TAB_SHARE) shareTab.refreshPermissions()
+    }
+
+    private fun noticeBottomSpace(): Int {
+        val dp = { v: Float -> NativeUi.dp(this, v) }
+        return if (isWideLayout) {
+            safeBottomPx + dp(20f)
+        } else {
+            safeBottomPx + dp(84f)
+        }
+    }
+
+    private fun launchMediaProjection() {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+
+    private fun observeState() {
+        // 自动检查更新
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.updater.autoCheck()
+                app.updater.state.collect { st ->
+                    if (st is UpdateState.Available && app.updater.announce(st.release)) {
+                        NativeUi.showNotice(
+                            rootHost,
+                            getString(R.string.update_found, st.release.version),
+                            currentDark,
+                            noticeBottomSpace(),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 未读崩溃日志提醒
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                CrashLog.unseen.first { it }
+                withContext(Dispatchers.IO) { CrashLog.markSeen() }
+                NativeUi.showNotice(rootHost, getString(R.string.crash_log_notice), currentDark, noticeBottomSpace())
+            }
+        }
+
+        // 主题与基础状态同步
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.settings.flow.collect { st ->
+                    val nextDark = QingwanPalette.isDark(this@MainActivity, st.themeMode)
+                    if (nextDark != currentDark) {
+                        applyTheme(nextDark)
+                    }
+                }
+            }
+        }
+
+        // 远程页签状态
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.controller.server.collect { connectTab.updateServer(it) }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.devices.flow.collect { connectTab.updateDevices(it) }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.session
+                    .flatMapLatest { s ->
+                        if (s == null) {
+                            flowOf(SessionSnapshot(null, null, "", ""))
+                        } else {
+                            combine(s.phase, s.hostName, s.hostOs) { p, name, os ->
+                                SessionSnapshot(s, p, name, os)
+                            }
+                        }
+                    }
+                    .collect { snap ->
+                        connectTab.updateSession(snap.session, snap.phase, snap.name, snap.os)
+                        val s = snap.session
+                        if (s != null && snap.phase is RemoteSession.Phase.Live && launchedSession !== s) {
+                            launchedSession = s
+                            startActivity(Intent(this@MainActivity, SessionActivity::class.java))
+                        }
+                        if (s == null) launchedSession = null
+                    }
+            }
+        }
+
+        // 共享本机页签状态
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(HostState.flow, app.pairing.flow, app.settings.flow) { h, p, s ->
+                    Triple(h, p, s)
+                }.collect { (h, p, s) ->
+                    shareTab.updateState(h, p, s)
+                }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                InputService.connected.collect { shareTab.refreshPermissions() }
+            }
+        }
+
+        // 设置页签状态
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val partA = combine(app.settings.flow, app.controller.server, app.devices.flow) { s, srv, devs ->
+                    Triple(s, srv, devs)
+                }
+                val partB = combine(HostState.flow, app.pairing.flow, CrashLog.summary, app.updater.state) { h, p, c, u ->
+                    SettingsExtra(h, p?.paired?.size ?: 0, c, u)
+                }
+                combine(partA, partB) { (s, srv, devs), extra ->
+                    settingsTab.updateState(s, srv, devs, extra.host, extra.pairedCount, extra.crashes, extra.update)
+                }.collect {}
+            }
+        }
+    }
+
+    private fun isWideConfig(cfg: Configuration): Boolean = cfg.screenWidthDp >= 600
+
+    private data class SessionSnapshot(
+        val session: RemoteSession?,
+        val phase: RemoteSession.Phase?,
+        val name: String,
+        val os: String,
+    )
+
+    private data class SettingsExtra(
+        val host: HostStatus,
+        val pairedCount: Int,
+        val crashes: CrashLog.Summary,
+        val update: UpdateState,
+    )
+
     companion object {
+        private const val STATE_TAB = "active_tab"
         const val EXTRA_TAB = "tab"
         const val TAB_CONNECT = 0
         const val TAB_SHARE = 1
         const val TAB_SETTINGS = 2
-    }
-}
-
-@Composable
-private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
-    val app = AirhandApp.instance
-    val ctx = LocalContext.current
-    val snackbar = remember { SnackbarHostState() }
-    val host by HostState.flow.collectAsState()
-    val session by app.session.collectAsState()
-    val reduced = rememberReducedMotion()
-    val sheetHost = remember { AirhandSheetHostState() }
-
-    val backdropScale by animateFloatAsState(
-        targetValue = if (sheetHost.isAnyOpen) 0.97f else 1f,
-        animationSpec = AirhandMotion.morph(reduced),
-        label = "sheetBackdropScale",
-    )
-    val backdropRadius by animateDpAsState(
-        targetValue = if (sheetHost.isAnyOpen) 18.dp else 0.dp,
-        animationSpec = AirhandMotion.morph(reduced),
-        label = "sheetBackdropRadius",
-    )
-
-    // 连上了（或者在等对方上线时对方上线了）：打开远程画面
-    LaunchedEffect(session) {
-        val s = session ?: return@LaunchedEffect
-        var opened = false
-        s.phase.collect { p ->
-            if (p is RemoteSession.Phase.Live && !opened) {
-                opened = true
-                ctx.startActivity(Intent(ctx, SessionActivity::class.java))
-            }
-        }
-    }
-
-    // 自动检查更新（打开了的话，最多 6 小时一次）。自动检查找到了新版本：提示一次，点"更新"就下载安装
-    LaunchedEffect(Unit) {
-        app.updater.autoCheck()
-        app.updater.state.collect { st ->
-            if (st is UpdateState.Available && app.updater.announce(st.release)) {
-                val r = snackbar.showSnackbar(
-                    ctx.getString(R.string.update_found, st.release.version),
-                    ctx.getString(R.string.update_now),
-                    withDismissAction = true,
-                    duration = SnackbarDuration.Long,
-                )
-                if (r == SnackbarResult.ActionPerformed) app.updater.install(ctx)
-            }
-        }
-    }
-
-    // 之前意外退出过（闪退、无响应、正在用的时候被系统杀掉，见 CrashLog）：提示一次，可以去设置里复制崩溃日志反馈
-    LaunchedEffect(Unit) {
-        CrashLog.unseen.first { it }
-        withContext(Dispatchers.IO) { CrashLog.markSeen() }
-        val r = snackbar.showSnackbar(
-            ctx.getString(R.string.crash_log_notice),
-            ctx.getString(R.string.crash_log_view),
-            withDismissAction = true,
-            duration = SnackbarDuration.Long,
-        )
-        if (r == SnackbarResult.ActionPerformed) onTab(MainActivity.TAB_SETTINGS)
-    }
-
-    val navItems = listOf(
-        AirhandNavItem(
-            id = MainActivity.TAB_CONNECT,
-            label = stringResource(R.string.tab_connect),
-            icon = Icons.Outlined.Devices,
-        ),
-        AirhandNavItem(
-            id = MainActivity.TAB_SHARE,
-            label = stringResource(R.string.tab_share),
-            icon = Icons.AutoMirrored.Outlined.ScreenShare,
-            badgeActive = host.running,
-        ),
-        AirhandNavItem(
-            id = MainActivity.TAB_SETTINGS,
-            label = stringResource(R.string.tab_settings),
-            icon = Icons.Outlined.Settings,
-        ),
-    )
-
-    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
-
-    CompositionLocalProvider(LocalAirhandSheetHost provides sheetHost) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = backdropScale
-                        scaleY = backdropScale
-                        if (backdropRadius > 0.dp) {
-                            shape = RoundedCornerShape(backdropRadius)
-                            clip = true
-                        }
-                    }
-                    .background(MaterialTheme.colorScheme.background),
-            ) {
-                val isWide = maxWidth >= 600.dp
-
-                val contentBody: @Composable (Modifier) -> Unit = { contentModifier ->
-                    AnimatedContent(
-                        targetState = tab,
-                        transitionSpec = {
-                            AirhandTransitions.tabSwitch(
-                                forward = targetState > initialState,
-                                reduced = reduced,
-                            )
-                        },
-                        label = "mainTabSwitch",
-                    ) { currentTab ->
-                        val bgMod = contentModifier.background(MaterialTheme.colorScheme.background)
-                        when (currentTab) {
-                            MainActivity.TAB_SHARE -> ShareTab(bgMod, snackbar)
-                            MainActivity.TAB_SETTINGS -> SettingsTab(bgMod, snackbar)
-                            else -> ConnectTab(bgMod, snackbar, onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) })
-                        }
-                    }
-                }
-
-                if (isWide) {
-                    Row(Modifier.fillMaxSize()) {
-                        AirhandNavRail(
-                            items = navItems,
-                            selectedId = tab,
-                            onSelect = onTab,
-                        )
-                        Scaffold(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            contentWindowInsets = safeInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.End),
-                            snackbarHost = {
-                                AirhandSnackbarHost(
-                                    snackbar = snackbar,
-                                    modifier = Modifier
-                                        .navigationBarsPadding()
-                                        .padding(bottom = 16.dp),
-                                )
-                            },
-                        ) { padding ->
-                            contentBody(Modifier.fillMaxSize().padding(padding))
-                        }
-                    }
-                } else {
-                    Scaffold(
-                        modifier = Modifier.fillMaxSize(),
-                        contentWindowInsets = safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                        snackbarHost = {
-                            AirhandSnackbarHost(
-                                snackbar = snackbar,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                        },
-                        bottomBar = {
-                            AirhandBottomBar(
-                                items = navItems,
-                                selectedId = tab,
-                                onSelect = onTab,
-                            )
-                        },
-                    ) { padding ->
-                        contentBody(Modifier.fillMaxSize().padding(padding))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AirhandSnackbarHost(snackbar: SnackbarHostState, modifier: Modifier = Modifier) {
-    val c = MaterialTheme.colorScheme
-    val isDark = c.surface.luminance() < 0.5f
-    val pillBg = if (isDark) Color(0xFF222227) else Color(0xFF18181B)
-    val pillBorder = if (isDark) BorderStroke(1.dp, Color(0xFF34343C)) else null
-
-    SnackbarHost(
-        hostState = snackbar,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp),
-    ) { data ->
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Surface(
-                modifier = Modifier.widthIn(max = 360.dp),
-                shape = CircleShape,
-                color = pillBg,
-                border = pillBorder,
-                shadowElevation = 6.dp,
-                tonalElevation = 0.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(
-                        start = 18.dp,
-                        end = if (data.visuals.actionLabel != null || data.visuals.withDismissAction) 10.dp else 18.dp,
-                        top = 10.dp,
-                        bottom = 10.dp,
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = data.visuals.message,
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    data.visuals.actionLabel?.let { action ->
-                        Text(
-                            text = action,
-                            color = Brand.emerald,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .airhandPressable(pressedScale = 0.94f) { data.performAction() }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                    if (data.visuals.withDismissAction) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .airhandPressable(pressedScale = 0.90f) { data.dismiss() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(R.string.close),
-                                tint = Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }

@@ -12,31 +12,31 @@ class MotionTest {
     }
 
     @Test
-    fun presetSpringsMatchAppleVisualDurationAndBounce() {
+    fun presetSpringsMatchBriskMotionSpecs() {
         val snappy = AirhandMotion.snappy<Float>()
-        assertEquals(0.74f, snappy.dampingRatio, 1e-4f)
-        assertEquals(expectedStiffness(0.18f), snappy.stiffness, 1e-2f)
+        assertEquals(0.85f, snappy.dampingRatio, 1e-4f)
+        assertEquals(28f * 28f, snappy.stiffness, 1e-2f)
 
         val glide = AirhandMotion.glide<Float>()
-        assertEquals(0.76f, glide.dampingRatio, 1e-4f)
-        assertEquals(expectedStiffness(0.24f), glide.stiffness, 1e-2f)
+        assertEquals(0.91f, glide.dampingRatio, 1e-4f)
+        assertEquals(32f * 32f, glide.stiffness, 1e-2f)
 
         val morph = AirhandMotion.morph<Float>()
-        assertEquals(0.92f, morph.dampingRatio, 1e-4f)
-        assertEquals(expectedStiffness(0.26f), morph.stiffness, 1e-2f)
+        assertEquals(0.96f, morph.dampingRatio, 1e-4f)
+        assertEquals(21f * 21f, morph.stiffness, 1e-2f)
 
         val settle = AirhandMotion.settle<Float>()
-        assertEquals(0.94f, settle.dampingRatio, 1e-4f)
-        assertEquals(expectedStiffness(0.28f), settle.stiffness, 1e-2f)
+        assertEquals(1.0f, settle.dampingRatio, 1e-4f)
+        assertEquals(24f * 24f, settle.stiffness, 1e-2f)
 
         val toolbar = AirhandMotion.toolbar<Float>()
-        assertEquals(0.84f, toolbar.dampingRatio, 1e-4f)
-        assertEquals(expectedStiffness(0.28f), toolbar.stiffness, 1e-2f)
+        assertEquals(0.91f, toolbar.dampingRatio, 1e-4f)
+        assertEquals(24f * 24f, toolbar.stiffness, 1e-2f)
 
-        // 预设之间刚度符合快->慢的物理递减关系
-        assertTrue(snappy.stiffness > glide.stiffness)
-        assertTrue(glide.stiffness > morph.stiffness)
-        assertTrue(morph.stiffness > settle.stiffness)
+        // 明快基准刚度关系：拖动/导航最高，按压次之，揭示/默认居中，展开/收起最稳重
+        assertTrue(glide.stiffness > snappy.stiffness)
+        assertTrue(snappy.stiffness > settle.stiffness)
+        assertTrue(settle.stiffness > morph.stiffness)
     }
 
     @Test

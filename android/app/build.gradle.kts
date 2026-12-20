@@ -63,7 +63,7 @@ android {
 
     defaultConfig {
         applicationId = "app.airhand.android"
-        minSdk = 24
+        minSdk = 31
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersion
@@ -167,6 +167,7 @@ val cargoBuild by tasks.registering(Exec::class) {
 tasks.named("preBuild") { dependsOn(cargoBuild) }
 
 dependencies {
+    implementation(files("libs/motion-release.aar"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

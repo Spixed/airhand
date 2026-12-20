@@ -3,3 +3,15 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+
+# dev.spixed.motion custom views, theme builders, keys, and enums
+-keep public class dev.spixed.motion.** { *; }
+-keepclassmembers enum dev.spixed.motion.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keep public class * extends android.view.View {
+    public <init>(android.content.Context);
+    public <init>(android.content.Context, android.util.AttributeSet);
+    public <init>(android.content.Context, android.util.AttributeSet, int);
+}

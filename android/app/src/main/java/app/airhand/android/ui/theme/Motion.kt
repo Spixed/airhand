@@ -91,37 +91,40 @@ fun velocityStretch(velocityPxPerSec: Float, maxStretch: Float = 0.08f): Pair<Fl
 }
 
 /**
- * 与桌面端 `motion-physics.ts` 1:1 对齐的物理弹簧预设。
+ * 与「明快」动效基准对齐的物理弹簧预设（k = ω², dampingRatio = ζ，对应阻尼系数 c = 2ζω）。
  * `reduced = true` 时退化为无过冲快速过渡（`dampingRatio = 1f, stiffness = 1200f`）。
  */
 object AirhandMotion {
     private fun <T> reducedSpec(visibilityThreshold: T? = null): SpringSpec<T> =
         spring(dampingRatio = 1f, stiffness = 1200f, visibilityThreshold = visibilityThreshold)
 
-    /** 按钮、开关、芯片按压回弹 */
+    private fun <T> briskSpring(omega: Float, zeta: Float, visibilityThreshold: T? = null): SpringSpec<T> =
+        spring(dampingRatio = zeta, stiffness = omega * omega, visibilityThreshold = visibilityThreshold)
+
+    /** 按钮、开关、芯片按压回弹（对应 PRESS / DROP: ω = 28, ζ = 0.85） */
     fun <T> snappy(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
         if (reduced) reducedSpec(visibilityThreshold)
-        else appleSpring(visualDuration = 0.18f, bounce = 0.26f, visibilityThreshold = visibilityThreshold)
+        else briskSpring(omega = 28f, zeta = 0.85f, visibilityThreshold = visibilityThreshold)
 
-    /** 底栏指示器、SegmentedControl 滑块、Tab 切换 */
+    /** 指示器、滑块、Tab 切换（对应 DIRECT / DRAG / NAV_DRAG: ω = 32, ζ = 0.91） */
     fun <T> glide(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
         if (reduced) reducedSpec(visibilityThreshold)
-        else appleSpring(visualDuration = 0.24f, bounce = 0.24f, visibilityThreshold = visibilityThreshold)
+        else briskSpring(omega = 32f, zeta = 0.91f, visibilityThreshold = visibilityThreshold)
 
-    /** 弹窗、Sheet、二级页推进（大容器保持稳重不果冻） */
+    /** 弹窗、Sheet、二级页推进（对应 EXPAND / COLLAPSE: ω = 21, ζ = 0.96） */
     fun <T> morph(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
         if (reduced) reducedSpec(visibilityThreshold)
-        else appleSpring(visualDuration = 0.26f, bounce = 0.08f, visibilityThreshold = visibilityThreshold)
+        else briskSpring(omega = 21f, zeta = 0.96f, visibilityThreshold = visibilityThreshold)
 
-    /** 大容器、悬浮球低回弹落位 */
+    /** 大容器、悬浮球低回弹落位（对应 REVEAL: ω = 24, ζ = 1.0） */
     fun <T> settle(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
         if (reduced) reducedSpec(visibilityThreshold)
-        else appleSpring(visualDuration = 0.28f, bounce = 0.06f, visibilityThreshold = visibilityThreshold)
+        else briskSpring(omega = 24f, zeta = 1.0f, visibilityThreshold = visibilityThreshold)
 
-    /** 悬浮菜单 / 工具条吸附 */
+    /** 悬浮菜单 / 工具条吸附（对应默认角色: ω = 24, ζ = 0.91） */
     fun <T> toolbar(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =
         if (reduced) reducedSpec(visibilityThreshold)
-        else appleSpring(visualDuration = 0.28f, bounce = 0.16f, visibilityThreshold = visibilityThreshold)
+        else briskSpring(omega = 24f, zeta = 0.91f, visibilityThreshold = visibilityThreshold)
 
     /** 液态气泡拖动期高刚度水滴牵引 */
     fun <T> liquidDragTrack(reduced: Boolean = false, visibilityThreshold: T? = null): SpringSpec<T> =

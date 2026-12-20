@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#FF111113</color>
-    <color name="accent">#FFFAFAFA</color>
+    <!-- 晴湾暗色主题基底与强调色 -->
+    <color name="bg">#FF141D26</color>
+    <color name="accent">#FF82B7C4</color>
 </resources>
