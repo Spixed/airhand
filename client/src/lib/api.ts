@@ -325,6 +325,8 @@ export interface HostStateSnapshot {
   uacAvailable?: boolean;
 }
 
+export type HostPopupDock = "bottomRight" | "bottomCenter";
+
 export interface GeneralSettingsSnapshot {
   autostart: boolean;
   startMinimized: boolean;
@@ -338,6 +340,8 @@ export interface GeneralSettingsSnapshot {
   defaultQuality?: DefaultQualitySettings;
   defaultMouseMode?: MouseMode;
   toolbarDock?: ToolbarDock;
+  hostPopupDock?: HostPopupDock;
+  scrollStyle?: "auto" | "bar" | "edge";
   theme?: ThemeMode;
   language: Lang | null;
 }
@@ -354,6 +358,8 @@ export interface GeneralSettingsPatch {
   defaultQuality?: DefaultQualitySettings;
   defaultMouseMode?: MouseMode;
   toolbarDock?: ToolbarDock;
+  hostPopupDock?: HostPopupDock;
+  scrollStyle?: "auto" | "bar" | "edge";
   theme?: ThemeMode;
   language?: Lang;
 }

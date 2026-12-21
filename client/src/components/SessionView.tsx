@@ -40,7 +40,7 @@ import {
   Volume2 as Volume2Data,
   VolumeX as VolumeXData,
 } from "lucide";
-import { closeTab, fmtCode, toggleFullscreen, updateToolbarDock } from "../lib/actions";
+import { closeTab, fmtCode, toggleFullscreen, updateScrollStyle, updateToolbarDock } from "../lib/actions";
 import { api, MOUSE_MODES, type Codec, type MouseMode, type Platform, type ToolbarEdge } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { isValidPairingInput } from "../lib/invite";
@@ -1609,7 +1609,7 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
           disabled={zoomed}
           title={zoomed ? t("scale.zoomScrollbar") : undefined}
           onClick={() => {
-            store.setScrollStyle(m);
+            updateScrollStyle(m);
             onClose();
           }}
         >

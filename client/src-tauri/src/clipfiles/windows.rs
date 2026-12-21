@@ -50,7 +50,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HRESULT, PWSTR, Ref, Result, implement, w};
 
-use super::{Local, Source, SourceFile, local_names};
+use super::{
+    Local, Source, SourceFile, local_names, validate_remote_entry_path, validate_remote_segment,
+};
 
 /// 文件描述里的名字最多这么多个字符（`cFileName` 是 `WCHAR[260]`，留一个给结尾的 0）
 const MAX_PATH_CHARS: usize = 259;
@@ -231,6 +233,11 @@ impl DataObject {
             let mut taken = HashSet::new();
             let mut skipped = 0;
             for item in self.source.items() {
+                if let Err(reason) = validate_remote_entry_path(&item.path) {
+                    tracing::warn!(?item.path, reason, "rejected unsafe remote clipboard item path");
+                    skipped += 1;
+                    continue;
+                }
                 let tree = match item.kind {
                     FileKind::Dir => self.source.list(&item.path, true)?,
                     _ => Vec::new(),
@@ -259,7 +266,12 @@ impl DataObject {
         let size = header + tree.len().max(1) * size_of::<FILEDESCRIPTORW>();
         let flags = (FD_ATTRIBUTES.0 | FD_FILESIZE.0 | FD_WRITESTIME.0 | FD_PROGRESSUI.0) as u32
             | FD_UNICODE.0 as u32;
-        let descriptors = tree.iter().map(|l| {
+        let descriptors = tree
+            .iter()
+            .filter(|l| {
+                !l.local.is_empty() && l.local.iter().all(|s| validate_remote_segment(s).is_ok())
+            })
+            .map(|l| {
             // FILEDESCRIPTORW 是紧凑排列的（字段不对齐）：名字先放好，整个赋值
             let mut file_name = [0u16; 260];
             let name: Vec<u16> = l.local.join("\\").encode_utf16().collect();

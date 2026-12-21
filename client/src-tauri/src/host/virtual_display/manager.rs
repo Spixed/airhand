@@ -10,7 +10,7 @@ use tracing::{debug, info, warn};
 
 use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
-use super::{HUB, device, fail, topology};
+use super::{HUB, Mode, device, fail, topology};
 use crate::host::desktop;
 
 /// 有事的时候多久看一次（启用之后等它出来、改完设置之后看结果）
@@ -25,6 +25,32 @@ const APPEAR: Duration = Duration::from_secs(15);
 const LOOK_TRIES: u32 = 10;
 /// 连着这么多轮都要"只留虚拟显示器"（改不成，或者改完了又被放回去），防窥就算失败
 const MAX_FAILURES: u32 = 4;
+
+/// 虚拟显示器分辨率漂移（例如 GPU 驱动重置/TDR）后的自愈冷却时间与最大连续重试次数。
+const MODE_HEAL_COOLDOWN: Duration = Duration::from_secs(3);
+const MAX_MODE_HEALS: u32 = 5;
+
+/// 纯函数判定：当虚拟显示器已应用目标模式后，若当前实际分辨率与目标不一致（GPU 驱动重置/分辨率丢失），
+/// 是否应触发一次带冷却与上限保护的自愈恢复。
+fn should_heal_mode(
+    mode_set: bool,
+    target: Mode,
+    current: Option<Mode>,
+    last_heal_at: Option<Instant>,
+    now: Instant,
+    heal_retries: u32,
+) -> bool {
+    if !mode_set || heal_retries >= MAX_MODE_HEALS {
+        return false;
+    }
+    let Some(cur) = current else {
+        return false;
+    };
+    if cur.width == target.width && cur.height == target.height {
+        return false;
+    }
+    last_heal_at.is_none_or(|t| now.saturating_duration_since(t) >= MODE_HEAL_COOLDOWN)
+}
 
 /// 计算一次虚拟显示器 `apply_mode` 失败后的重试状态：最多重试 3 次，达到上限才标记放弃。
 const MAX_MODE_RETRIES: u32 = 3;
@@ -79,6 +105,8 @@ fn run() {
     // 这次启用之后已经把虚拟显示器换成了 `mode`（及失败重试计数）
     let mut mode_set = false;
     let mut mode_retries = 0u32;
+    let mut heal_retries = 0u32;
+    let mut last_heal_at: Option<Instant> = None;
     let mut was_active = false;
     let mut woken = false;
     let mut last_snapshot: Option<(Wants, super::plan::Facts, Step)> = None;
@@ -157,6 +185,8 @@ fn run() {
             enabled_at = None;
             mode_set = false;
             mode_retries = 0;
+            heal_retries = 0;
+            last_heal_at = None;
         }
         let dxgi_count = if wants.sessions && !facts.enabled && facts.physical_active {
             let count = crate::host::capture::displays().len();
@@ -206,6 +236,36 @@ fn run() {
             Step::Idle => {
                 busy = false;
                 failures = 0;
+                if facts.virtual_active && mode_set {
+                    let current = topology::virtual_mode();
+                    if let Some(cur) = current
+                        && cur.width == mode.width
+                        && cur.height == mode.height
+                    {
+                        heal_retries = 0;
+                    } else if should_heal_mode(
+                        mode_set,
+                        mode,
+                        current,
+                        last_heal_at,
+                        now,
+                        heal_retries,
+                    ) {
+                        warn!(
+                            ?current,
+                            target = ?mode,
+                            attempt = heal_retries + 1,
+                            "virtual display resolution drifted (possible GPU reset); healing mode"
+                        );
+                        if let Err(e) = device::write_settings(mode) {
+                            warn!("failed to rewrite virtual display settings during heal: {e:#}");
+                        }
+                        mode_set = false;
+                        mode_retries = 0;
+                        heal_retries += 1;
+                        last_heal_at = Some(now);
+                    }
+                }
                 if facts.virtual_active && should_apply_mode(mode_set, mode_retries, enabled_at, now) {
                     match topology::apply_mode(mode) {
                         Ok(true) => {
@@ -600,6 +660,49 @@ mod tests {
             MAX_MODE_RETRIES,
             Some(t0),
             t0 + Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn gpu_reset_mode_heal_respects_drift_cooldown_and_limit() {
+        let t0 = Instant::now();
+        let target = Mode {
+            width: 1920,
+            height: 1080,
+            hz: 60,
+        };
+        let drifted = Mode {
+            width: 1024,
+            height: 768,
+            hz: 60,
+        };
+        assert!(!should_heal_mode(false, target, Some(drifted), None, t0, 0));
+        assert!(!should_heal_mode(true, target, Some(target), None, t0, 0));
+        assert!(!should_heal_mode(true, target, None, None, t0, 0));
+        assert!(should_heal_mode(true, target, Some(drifted), None, t0, 0));
+        assert!(!should_heal_mode(
+            true,
+            target,
+            Some(drifted),
+            Some(t0),
+            t0 + Duration::from_secs(1),
+            1
+        ));
+        assert!(should_heal_mode(
+            true,
+            target,
+            Some(drifted),
+            Some(t0),
+            t0 + MODE_HEAL_COOLDOWN,
+            1
+        ));
+        assert!(!should_heal_mode(
+            true,
+            target,
+            Some(drifted),
+            Some(t0),
+            t0 + Duration::from_secs(30),
+            MAX_MODE_HEALS
         ));
     }
 }

@@ -12,6 +12,10 @@ use airhand_link::Problem;
 /// 就禁止触发敏感安全操作。
 pub const INJECTED_COOLDOWN_MS: u64 = 1500;
 
+/// 本地真实物理键鼠输入后的抢占保护窗口（毫秒）：窗口内暂停注入非释放类远端输入，
+/// 避免远端操作与本机用户抢夺鼠标/键盘。
+pub const LOCAL_PREEMPT_MS: u64 = 1500;
+
 static LAST_PHYSICAL_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_INJECTED_MS: AtomicU64 = AtomicU64::new(0);
 static HOOK_STARTED: AtomicBool = AtomicBool::new(false);
@@ -50,6 +54,25 @@ pub fn note_injected_input() {
 #[allow(dead_code)]
 pub fn note_physical_input() {
     LAST_PHYSICAL_MS.store(now_ms(), Ordering::Release);
+}
+
+/// 纯函数判定当前远端注入批次是否应因近期本机真实物理键鼠输入而抢占退让。
+/// `release_only` 始终放行，确保断连/松键不会造成按键卡住。
+pub fn should_preempt_for_local_input(release_only: bool, last_physical_ms: u64, now: u64) -> bool {
+    if release_only || last_physical_ms == 0 {
+        return false;
+    }
+    now.saturating_sub(last_physical_ms) < LOCAL_PREEMPT_MS
+}
+
+/// 运行时检查是否处于本地实体输入 1.5s 抢占窗口内。
+#[allow(dead_code)]
+pub fn local_input_preempting(release_only: bool) -> bool {
+    if crate::dev_ui_test_enabled() {
+        return false;
+    }
+    let phys = LAST_PHYSICAL_MS.load(Ordering::Acquire);
+    should_preempt_for_local_input(release_only, phys, now_ms())
 }
 
 /// 在桌面 UI 进程启动底层输入来源钩子（Windows 使用 `WH_MOUSE_LL` + `WH_KEYBOARD_LL`）。
@@ -176,6 +199,20 @@ mod tests {
 
         // 会话全部断开且冷却期已过 -> 放行本地配置
         assert!(verify_provenance(1_000, 2_000, 10_000, 0).is_ok());
+    }
+
+    #[test]
+    fn local_physical_input_preempts_remote_injection_for_1500ms() {
+        // 未检测到物理输入时不抢占
+        assert!(!should_preempt_for_local_input(false, 0, 5_000));
+        // 1.5s 窗口内抢占非释放远端输入
+        assert!(should_preempt_for_local_input(false, 1_000, 1_000));
+        assert!(should_preempt_for_local_input(false, 1_000, 2_499));
+        // 释放类事件始终放行，防止卡键
+        assert!(!should_preempt_for_local_input(true, 1_000, 1_200));
+        // 达到或超过 1.5s 后恢复远端控制
+        assert!(!should_preempt_for_local_input(false, 1_000, 2_500));
+        assert!(!should_preempt_for_local_input(false, 1_000, 5_000));
     }
 
     #[cfg(windows)]

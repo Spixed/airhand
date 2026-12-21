@@ -127,6 +127,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
 ///   删完之后再移除会留下一个空的偏好设置文件（见 `uninstall::remove_preferences`）；
 /// * Windows 仅为当前用户安装的那一份让开时：被控端已经停了，菜单里的控制码、连接状态都不对了
 #[cfg(any(target_os = "macos", windows))]
+/// 当前进程是否持有可见的系统托盘图标（用于关闭自启时避免无托盘不可控的后台滞留）。
+pub fn has_tray(app: &AppHandle) -> bool {
+    app.tray_by_id(TRAY_ID).is_some()
+}
+
 pub fn remove(app: &AppHandle) {
     drop(app.remove_tray_by_id(TRAY_ID));
 }

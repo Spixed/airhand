@@ -660,4 +660,7 @@ export default {
   "toolbar.expand": "展开工具栏",
   "settings.toolbarDock": "会话工具栏位置",
   "settings.toolbarDockDesc": "“自动”按画面横竖比停靠顶部或左侧；单次远控内拖动贴边仅作用于当前会话，不覆盖自动偏好",
+  "hostPopup.dock.bottomRight": "右下角",
+  "hostPopup.dock.bottomCenter": "底部居中",
+  "hostPopup.dock.toggle": "切换停靠位置（右下角 / 底部居中）",
 } satisfies Record<string, Msg>;

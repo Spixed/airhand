@@ -185,6 +185,127 @@ pub struct Local {
     pub mtime: Option<u64>,
 }
 
+/// 检查远端原始路径段是否包含路径逃逸特征（空、`.`/`..`、盘符前缀、绝对路径、UNC、路径分隔符或 `\0`）。
+/// 允许 Linux/macOS 上合法但 Windows 非法的文件名字符（如 `:`），这些字符会在后续 [`local_name`] 改写为安全字符，
+/// 并在生成本机路径后由 [`validate_remote_segment`] 严格兜底校验。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn validate_remote_entry_segment(seg: &str) -> Result<(), &'static str> {
+    if seg.is_empty() {
+        return Err("empty path segment");
+    }
+    if seg == "." || seg == ".." {
+        return Err("relative traversal segment");
+    }
+    if seg.starts_with("\\\\") || seg.starts_with("//") {
+        return Err("UNC path prefix");
+    }
+    if seg.contains(['/', '\\', '\0']) {
+        return Err("path separator or null byte in segment");
+    }
+    let bytes = seg.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err("drive letter prefix");
+    }
+    Ok(())
+}
+
+/// 校验整条远端原始路径的防穿越安全性（允许跨平台文件名字符由 [`local_name`] 改写）。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn validate_remote_entry_path(parts: &[String]) -> Result<(), &'static str> {
+    if parts.is_empty() {
+        return Err("empty path");
+    }
+    for seg in parts {
+        validate_remote_entry_segment(seg)?;
+    }
+    Ok(())
+}
+
+/// 检查远端剪贴板文件路径中的单个段是否安全（严格拒绝路径遍历、盘符前缀、绝对路径、UNC 与非法 Windows 字符）。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn validate_remote_segment(seg: &str) -> Result<(), &'static str> {
+    if seg.is_empty() {
+        return Err("empty path segment");
+    }
+    if seg == "." || seg == ".." {
+        return Err("relative traversal segment");
+    }
+    if seg.starts_with("\\\\") || seg.starts_with("//") {
+        return Err("UNC path prefix");
+    }
+    if seg.starts_with(['/', '\\']) {
+        return Err("absolute path prefix");
+    }
+    let bytes = seg.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err("drive letter prefix");
+    }
+    if seg.contains('\0') {
+        return Err("null byte in path segment");
+    }
+    if seg
+        .chars()
+        .any(|c| c < ' ' || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+    {
+        return Err("illegal Windows filename character");
+    }
+    Ok(())
+}
+
+/// 校验整条远端相对路径（非空，且每一段均通过 [`validate_remote_segment`]）。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn validate_remote_path(parts: &[String]) -> Result<(), &'static str> {
+    if parts.is_empty() {
+        return Err("empty path");
+    }
+    for seg in parts {
+        validate_remote_segment(seg)?;
+    }
+    Ok(())
+}
+
+/// 将相对路径安全解析到 `base_dir` 之下，并做规范化前缀校验，确保最终目标严格落在临时目录内。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn resolve_safe_dest_path(
+    base_dir: &std::path::Path,
+    parts: &[String],
+) -> Result<std::path::PathBuf, &'static str> {
+    validate_remote_path(parts)?;
+    let normalized_base = normalize_lexical(base_dir)?;
+    let mut candidate = base_dir.to_path_buf();
+    for seg in parts {
+        candidate.push(seg);
+    }
+    let normalized_target = normalize_lexical(&candidate)?;
+    if !normalized_target.starts_with(&normalized_base) || normalized_target == normalized_base {
+        return Err("target path escapes base directory");
+    }
+    // 若基目录与目标已存在，再做一次真实文件系统 canonicalize 前缀核验（防符号链接逃逸）
+    if let Ok(real_base) = std::fs::canonicalize(base_dir)
+        && let Ok(real_target) = std::fs::canonicalize(&candidate)
+        && (!real_target.starts_with(&real_base) || real_target == real_base)
+    {
+        return Err("canonical target path escapes base directory");
+    }
+    Ok(candidate)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn normalize_lexical(path: &std::path::Path) -> Result<std::path::PathBuf, &'static str> {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => return Err("parent directory component not allowed"),
+            Component::Normal(s) => out.push(s),
+        }
+    }
+    Ok(out)
+}
+
 /// 名字在本机的样子（Windows 的规矩：不能有 `<>:"/\|?*` 和控制字符，结尾不能是点和空格，不能是 CON、NUL、COM1 这些设备名）
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn local_name(name: &str) -> String {
@@ -234,7 +355,13 @@ pub fn local_names(
     let mut dirs: std::collections::HashMap<Vec<String>, Vec<String>> = Default::default();
     let mut push =
         |remote_rel: &[String], parent: Vec<String>, e: &FileEntry, out: &mut Vec<Local>| {
+            if validate_remote_entry_path(&e.path).is_err() {
+                return None;
+            }
             let name = unique(&parent, &local_name(e.name()), taken);
+            if validate_remote_segment(&name).is_err() {
+                return None;
+            }
             let mut local = parent;
             local.push(name);
             if local.iter().map(|s| s.chars().count() + 1).sum::<usize>() > max_path {
@@ -242,6 +369,9 @@ pub fn local_names(
             }
             let mut remote = item.path.clone();
             remote.extend(remote_rel.iter().cloned());
+            if validate_remote_entry_path(&remote).is_err() {
+                return None;
+            }
             out.push(Local {
                 remote,
                 local: local.clone(),
@@ -251,6 +381,9 @@ pub fn local_names(
             });
             Some(local)
         };
+    if validate_remote_entry_path(&item.path).is_err() {
+        return 1 + tree.len();
+    }
     match item.kind {
         FileKind::File | FileKind::Dir => {
             let Some(root) = push(&[], Vec::new(), item, out) else {
@@ -365,5 +498,82 @@ mod tests {
         // 链接、太长的目录和它下面的
         assert_eq!(skipped, 3);
         assert_eq!(out[4].remote, ["proj", "src", "x:y.rs"]);
+    }
+
+    #[test]
+    fn rejects_path_traversal_drive_unc_and_illegal_windows_chars() {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "C:",
+            "C:foo",
+            "C:\\Windows\\System32",
+            "c:/evil.exe",
+            "\\Windows\\evil",
+            "/etc/passwd",
+            "\\\\server\\share\\file",
+            "//server/share/file",
+            "bad<name",
+            "bad>name",
+            "bad:name",
+            "bad\"name",
+            "bad/name",
+            "bad\\name",
+            "bad|name",
+            "bad?name",
+            "bad*name",
+            "bad\x01name",
+            "bad\0name",
+        ] {
+            assert!(
+                validate_remote_segment(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        assert!(validate_remote_segment("报告 2026.pdf").is_ok());
+        assert!(validate_remote_segment("a.b.c").is_ok());
+
+        let base = std::env::temp_dir().join(format!("airhand-clip-safe-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&base);
+        let ok = resolve_safe_dest_path(&base, &["proj".into(), "a.txt".into()]).unwrap();
+        assert!(ok.starts_with(&base));
+        assert!(resolve_safe_dest_path(&base, &["..".into(), "evil.txt".into()]).is_err());
+        assert!(resolve_safe_dest_path(&base, &["C:\\Windows\\evil.exe".into()]).is_err());
+        assert!(resolve_safe_dest_path(&base, &["\\\\srv\\share\\x".into()]).is_err());
+        assert!(resolve_safe_dest_path(&base, &[]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+
+        // 恶意条目在 local_names 中直接被跳过，不会被改写后放行
+        let bad_item = e(&[".."], FileKind::Dir);
+        let mut out = Vec::new();
+        let skipped = local_names(
+            &bad_item,
+            &[e(&["evil.txt"], FileKind::File)],
+            &mut Default::default(),
+            259,
+            &mut out,
+        );
+        assert_eq!(skipped, 2);
+        assert!(out.is_empty());
+
+        let good_item = e(&["dir"], FileKind::Dir);
+        let mixed_tree = [
+            e(&["..", "escape.txt"], FileKind::File),
+            e(&["C:\\drive.txt"], FileKind::File),
+            e(&["\\\\unc\\share"], FileKind::File),
+            e(&["ok.txt"], FileKind::File),
+        ];
+        let mut out2 = Vec::new();
+        let skipped2 = local_names(
+            &good_item,
+            &mixed_tree,
+            &mut Default::default(),
+            259,
+            &mut out2,
+        );
+        assert_eq!(skipped2, 3);
+        assert_eq!(out2.len(), 2);
+        assert_eq!(out2[1].local, ["dir", "ok.txt"]);
     }
 }

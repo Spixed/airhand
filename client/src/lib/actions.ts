@@ -218,6 +218,7 @@ export async function loadGeneralSettings() {
     if (gs.defaultQuality) store.setDefaultQuality(gs.defaultQuality);
     if (gs.defaultMouseMode) store.setDefaultMouseMode(gs.defaultMouseMode);
     if (gs.toolbarDock) store.setToolbarDock(gs.toolbarDock);
+    if (gs.scrollStyle) store.setScrollStyle(gs.scrollStyle);
     if (gs.theme) applyStoredThemeMode(gs.theme);
   }
 }
@@ -255,6 +256,12 @@ export function updateToolbarDock(dock: ToolbarDock) {
   store.setToolbarDock(dock);
   if (api.kind !== "desktop") return;
   void updateGeneralSettings({ toolbarDock: dock }).catch(() => {});
+}
+
+export function updateScrollStyle(style: "auto" | "bar" | "edge") {
+  store.setScrollStyle(style);
+  if (api.kind !== "desktop") return;
+  void updateGeneralSettings({ scrollStyle: style }).catch(() => {});
 }
 
 const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);

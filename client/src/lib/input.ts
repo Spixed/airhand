@@ -518,6 +518,12 @@ export class RemoteInput {
       // 点一下：Esc 之后暂停的自动锁定恢复；被控端光标隐藏着就锁定（这次按下就是用户操作）
       if (this.userUnlocked) { this.userUnlocked = false; this.onModeChange?.(); }
       if (this._mode === "auto" && this.remoteHidden) this.lock();
+      // 点击进入画布时同步一次 Caps Lock 状态（避免用户只切换窗口未先按键导致状态偏差）
+      if (this.lastCaps === null && typeof (e as unknown as MouseEvent).getModifierState === "function") {
+        const caps = (e as unknown as MouseEvent).getModifierState("CapsLock");
+        this.lastCaps = caps;
+        this.enqueue([{ type: "syncLocks", capsLock: caps }], true);
+      }
       this.pointer(e, true);
     });
     on("pointerup", e => {
@@ -567,7 +573,9 @@ export class RemoteInput {
       }
       if (typeof e.getModifierState === "function") {
         const caps = e.getModifierState("CapsLock");
-        if (caps !== this.lastCaps && code !== "CapsLock") {
+        if (code === "CapsLock") {
+          this.lastCaps = !caps;
+        } else if (caps !== this.lastCaps) {
           this.lastCaps = caps;
           this.enqueue([{ type: "syncLocks", capsLock: caps }], true);
         }
@@ -589,6 +597,9 @@ export class RemoteInput {
       if (!code) return;
       if (this.swallowed.delete(code)) return;
       if (code === "Escape") this.cancelEscHold();
+      if (code === "CapsLock" && typeof e.getModifierState === "function") {
+        this.lastCaps = e.getModifierState("CapsLock");
+      }
       if (IS_MAC && code === "CapsLock") return this.tapCaps();
       this.pressed.delete(code);
       const events: InputEvent[] = [];

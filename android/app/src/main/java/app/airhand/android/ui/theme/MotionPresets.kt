@@ -82,11 +82,11 @@ object QingwanPalette {
         surface = 0xFF1A1C1F.toInt(),
         surfaceRaised = 0xFF24272B.toInt(),
         surfaceTrack = 0xFF26292E.toInt(),
-        border = 0xFF2E3238.toInt(),
+        border = 0xFF343942.toInt(),
         textPrimary = 0xFFF2F4F7.toInt(),
         textSecondary = 0xFF9AA1AA.toInt(),
-        accent = BRIGHT,
-        onAccent = 0xFF0E0F11.toInt(),
+        accent = 0xFF3B82F6.toInt(),
+        onAccent = 0xFFFFFFFF.toInt(),
         highlight = SUN,
         onHighlight = 0xFF0E0F11.toInt(),
         danger = BAD,
@@ -96,8 +96,8 @@ object QingwanPalette {
         warn = WARN,
         noticeSurface = 0xFF24272B.toInt(),
         noticeText = 0xFFF2F4F7.toInt(),
-        activeSurface = 0xFF2A2E34.toInt(),
-        railLens = 0xFF32373E.toInt(),
+        activeSurface = 0xFF1E293B.toInt(),
+        railLens = 0xFF233247.toInt(),
     )
 
     fun resolve(dark: Boolean): Scheme = if (dark) Dark else Light

@@ -142,10 +142,47 @@ pub struct SavedWindowBounds {
     pub maximized: bool,
 }
 
+const CONSOLE_DEFAULT_W: f64 = 1040.0;
+const CONSOLE_DEFAULT_H: f64 = 680.0;
 const CONSOLE_DEFAULT_MIN_W: f64 = 820.0;
 const CONSOLE_DEFAULT_MIN_H: f64 = 560.0;
 const REMOTE_MIN_W: f64 = 560.0;
 const REMOTE_MIN_H: f64 = 460.0;
+
+/// 计算恢复主窗口时的安全逻辑宽高（最小 820×560，并钳制在目标显示器工作区内）。
+pub fn clamp_window_size(
+    saved: Option<(u32, u32)>,
+    work_area_w: f64,
+    work_area_h: f64,
+) -> (f64, f64) {
+    let (raw_w, raw_h) = match saved {
+        Some((w, h)) if w > 0 && h > 0 => (f64::from(w), f64::from(h)),
+        _ => (CONSOLE_DEFAULT_W, CONSOLE_DEFAULT_H),
+    };
+    let max_w = if work_area_w.is_finite() && work_area_w > 0.0 {
+        work_area_w.floor()
+    } else {
+        raw_w.max(CONSOLE_DEFAULT_W)
+    };
+    let max_h = if work_area_h.is_finite() && work_area_h > 0.0 {
+        work_area_h.floor()
+    } else {
+        raw_h.max(CONSOLE_DEFAULT_H)
+    };
+    let min_w = CONSOLE_DEFAULT_MIN_W.min(max_w);
+    let min_h = CONSOLE_DEFAULT_MIN_H.min(max_h);
+    (raw_w.clamp(min_w, max_w), raw_h.clamp(min_h, max_h))
+}
+
+/// 关闭控制台后是否应直接退出进程：
+/// 仅在无活跃宿主（`no_host`）且已关闭开机自启（`!autostart_on`）或不存在托盘图标时退出，
+/// 避免“关闭自启 + 无托盘”导致后台进程不可控滞留。
+pub fn should_exit_after_console_close(no_host: bool, autostart_on: bool, has_tray: bool) -> bool {
+    if !no_host {
+        return false;
+    }
+    !autostart_on && !has_tray || (!autostart_on && cfg!(windows))
+}
 
 /// 根据远端画面宽高比与顶部工具栏高度计算贴合比例的主窗口逻辑位置与尺寸。
 pub fn fit_window_bounds_for_remote(
@@ -344,6 +381,59 @@ fn show_in_dock(app: &AppHandle, visible: bool) {
     let _ = app.set_activation_policy(policy);
 }
 
+#[cfg(windows)]
+fn force_console_redraw(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let _ = RedrawWindow(
+                Some(HWND(hwnd.0 as *mut core::ffi::c_void)),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME,
+            );
+        }
+    }
+}
+
+fn persist_console_window_size(window: &tauri::Window) {
+    if window.label() != CONSOLE {
+        return;
+    }
+    // 最小化、最大化、全屏或正处于远控自动贴合缩放时，不覆盖用户常规窗口尺寸记忆
+    if window.is_minimized().unwrap_or(false)
+        || window.is_maximized().unwrap_or(false)
+        || window.is_fullscreen().unwrap_or(false)
+    {
+        return;
+    }
+    if window
+        .app_handle()
+        .state::<AppState>()
+        .saved_window_bounds
+        .lock()
+        .unwrap()
+        .is_some()
+    {
+        return;
+    }
+    let scale = window
+        .scale_factor()
+        .ok()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(1.0);
+    if let Ok(size) = window.inner_size() {
+        let w = (f64::from(size.width) / scale).round();
+        let h = (f64::from(size.height) / scale).round();
+        if w >= CONSOLE_DEFAULT_MIN_W && h >= CONSOLE_DEFAULT_MIN_H {
+            let _ = config::save_window_size(w as u32, h as u32);
+        }
+    }
+}
+
 fn show_console_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     show_in_dock(app, true);
@@ -351,6 +441,9 @@ fn show_console_window(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        #[cfg(windows)]
+        force_console_redraw(&w);
+        let _ = w.emit("console-shown", ());
         return;
     }
     // 双击后的松键也会请求打开控制台；前一次还在异步建窗时不再创建。
@@ -381,6 +474,23 @@ fn show_console_window(app: &AppHandle) {
                 .push(dir.clone());
             builder.data_directory(dir)
         };
+        let (init_w, init_h) = {
+            let (wa_w, wa_h) = app
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|m| {
+                    let s = m.scale_factor();
+                    let wa = m.work_area();
+                    if s.is_finite() && s > 0.0 {
+                        (f64::from(wa.size.width) / s, f64::from(wa.size.height) / s)
+                    } else {
+                        (0.0, 0.0)
+                    }
+                })
+                .unwrap_or((0.0, 0.0));
+            clamp_window_size(config::window_size(), wa_w, wa_h)
+        };
         let builder = builder
             .title(console_title())
             // 首屏就用当前语言（之后的切换通过 lang-changed 事件通知）
@@ -388,8 +498,8 @@ fn show_console_window(app: &AppHandle) {
                 "window.__AIRHAND_LANG__ = {:?};",
                 i18n::current().code()
             ))
-            .inner_size(1040.0, 680.0)
-            .min_inner_size(820.0, 560.0)
+            .inner_size(init_w, init_h)
+            .min_inner_size(CONSOLE_DEFAULT_MIN_W, CONSOLE_DEFAULT_MIN_H)
             .center()
             .incognito(true)
             .disable_drag_drop_handler()
@@ -513,7 +623,9 @@ fn on_console_destroyed(app: &AppHandle) {
     let state = app.state::<AppState>();
     *state.saved_window_bounds.lock().unwrap() = None;
     let no_host = state.services.lock().unwrap().host.is_none();
-    if no_host && !config::settings().autostart {
+    let autostart_on = config::autostart();
+    let has_tray = tray::has_tray(app);
+    if should_exit_after_console_close(no_host, autostart_on, has_tray) {
         app.exit(0);
     }
 }
@@ -869,6 +981,8 @@ pub struct GeneralSettingsSnapshot {
     pub default_quality: config::DefaultQuality,
     pub default_mouse_mode: config::DefaultMouseMode,
     pub toolbar_dock: config::ToolbarDock,
+    pub host_popup_dock: config::HostPopupDock,
+    pub scroll_style: config::ScrollStylePref,
     pub theme: config::ThemePref,
     pub language: Option<Lang>,
 }
@@ -887,6 +1001,8 @@ pub struct GeneralSettingsPatch {
     pub default_quality: Option<config::DefaultQuality>,
     pub default_mouse_mode: Option<config::DefaultMouseMode>,
     pub toolbar_dock: Option<config::ToolbarDock>,
+    pub host_popup_dock: Option<config::HostPopupDock>,
+    pub scroll_style: Option<config::ScrollStylePref>,
     pub theme: Option<config::ThemePref>,
     pub language: Option<Lang>,
 }
@@ -1313,6 +1429,16 @@ fn host_popup_set_hit_rect(x: f64, y: f64, width: f64, height: f64) {
 }
 
 #[tauri::command]
+fn host_popup_get_dock() -> config::HostPopupDock {
+    config::host_popup_dock()
+}
+
+#[tauri::command]
+fn host_popup_set_dock(app: AppHandle, dock: config::HostPopupDock) {
+    host::popup::set_dock(&app, dock);
+}
+
+#[tauri::command]
 async fn recent_devices_list() -> Vec<devices::Device> {
     tauri::async_runtime::spawn_blocking(devices::load)
         .await
@@ -1406,6 +1532,8 @@ fn general_settings_get(state: tauri::State<'_, AppState>) -> GeneralSettingsSna
         default_quality: config::default_quality(),
         default_mouse_mode: config::default_mouse_mode(),
         toolbar_dock: config::toolbar_dock(),
+        host_popup_dock: config::host_popup_dock(),
+        scroll_style: config::scroll_style(),
         theme: config::theme(),
         language: cfg.language,
     }
@@ -1522,6 +1650,12 @@ fn general_settings_update(
         {
             let _ = config::save_toolbar_dock(dock);
         }
+    }
+    if let Some(dock) = patch.host_popup_dock {
+        host::popup::set_dock(&app, dock);
+    }
+    if let Some(style) = patch.scroll_style {
+        let _ = config::save_scroll_style(style);
     }
     if let Some(theme) = patch.theme {
         config::set_runtime_theme(theme);
@@ -2056,6 +2190,8 @@ pub fn run() {
             host_session_disconnect,
             host_popup_resize,
             host_popup_set_hit_rect,
+            host_popup_get_dock,
+            host_popup_set_dock,
             recent_devices_list,
             recent_device_star,
             recent_device_update,
@@ -2150,10 +2286,18 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
-                #[cfg(windows)]
-                MAIN_HWND.store(0, Ordering::Release);
-                on_console_destroyed(window.app_handle());
+            if window.label() == CONSOLE {
+                match event {
+                    WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. } => {
+                        persist_console_window_size(window);
+                    }
+                    WindowEvent::Destroyed => {
+                        #[cfg(windows)]
+                        MAIN_HWND.store(0, Ordering::Release);
+                        on_console_destroyed(window.app_handle());
+                    }
+                    _ => {}
+                }
             }
         })
         .build(tauri::generate_context!())
@@ -2576,5 +2720,29 @@ mod tests {
         assert!(tiny_fit.y >= tiny_work.y);
         assert!(tiny_fit.x + tiny_fit.width <= tiny_work.x + tiny_work.width);
         assert!(tiny_fit.y + tiny_fit.height <= tiny_work.y + tiny_work.height);
+    }
+
+    #[test]
+    fn clamp_window_size_enforces_min_and_work_area() {
+        assert_eq!(clamp_window_size(None, 1920.0, 1040.0), (1040.0, 680.0));
+        assert_eq!(
+            clamp_window_size(Some((1280, 800)), 1920.0, 1040.0),
+            (1280.0, 800.0)
+        );
+        assert_eq!(
+            clamp_window_size(Some((400, 300)), 1920.0, 1040.0),
+            (820.0, 560.0)
+        );
+        assert_eq!(
+            clamp_window_size(Some((3840, 2160)), 1280.0, 720.0),
+            (1280.0, 720.0)
+        );
+    }
+
+    #[test]
+    fn exit_constraint_when_autostart_disabled_without_tray() {
+        assert!(!should_exit_after_console_close(false, false, false));
+        assert!(!should_exit_after_console_close(true, true, true));
+        assert!(should_exit_after_console_close(true, false, false));
     }
 }

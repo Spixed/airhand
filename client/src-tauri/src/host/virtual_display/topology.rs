@@ -457,6 +457,38 @@ fn mode_satisfied(cur_w: u32, cur_h: u32, cur_hz: u32, target: Mode) -> bool {
     }
 }
 
+/// 查询当前虚拟显示器（MttVDD）在桌面上的实时模式（宽、高、刷新率），用于检测 GPU 驱动重置后的分辨率丢失。
+pub(super) fn virtual_mode() -> Option<Mode> {
+    let (name, w, h) = virtual_source()?;
+    let wide_name = HSTRING::from(name.as_str());
+    let mut dm = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    if unsafe { EnumDisplaySettingsW(&wide_name, ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool()
+        && dm.dmPelsWidth > 0
+        && dm.dmPelsHeight > 0
+    {
+        Some(Mode {
+            width: dm.dmPelsWidth,
+            height: dm.dmPelsHeight,
+            hz: if dm.dmDisplayFrequency > 0 {
+                dm.dmDisplayFrequency
+            } else {
+                60
+            },
+        })
+    } else if w > 0 && h > 0 {
+        Some(Mode {
+            width: w,
+            height: h,
+            hz: 60,
+        })
+    } else {
+        None
+    }
+}
+
 /// 桌面上的虚拟显示器换成 `mode`（分辨率或高刷新率不达标时切换）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
 /// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率/60Hz。
 /// 返回有没有虚拟显示器在桌面上（没有就是还不用改）

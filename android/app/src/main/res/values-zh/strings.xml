@@ -302,7 +302,7 @@
     <string name="quality_adaptive">自适应画质</string>
     <string name="theme_title">界面主题</string>
     <string name="theme_light">浅色</string>
-    <string name="theme_dark">深灰</string>
+    <string name="theme_dark">深色</string>
     <string name="theme_system">跟随系统</string>
     <string name="shortcuts_edit">编辑快捷键</string>
     <string name="shortcuts_edit_short">编辑</string>

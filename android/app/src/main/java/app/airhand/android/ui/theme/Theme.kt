@@ -28,10 +28,10 @@ object Brand {
 }
 
 private val Dark = darkColorScheme(
-    primary = Color(0xFF82B7C4),
-    onPrimary = Color(0xFF0E0F11),
-    primaryContainer = Color(0xFF24272B),
-    onPrimaryContainer = Color(0xFFF2F4F7),
+    primary = Color(0xFF3B82F6),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF1E293B),
+    onPrimaryContainer = Color(0xFFDBEAFE),
     secondary = Color(0xFF376D88),
     onSecondary = Color(0xFFF2F4F7),
     secondaryContainer = Color(0xFFFFDFA7),
@@ -47,8 +47,8 @@ private val Dark = darkColorScheme(
     surfaceContainer = Color(0xFF1A1C1F),
     surfaceContainerHigh = Color(0xFF24272B),
     surfaceContainerHighest = Color(0xFF2E3238),
-    outline = Color(0xFF3E434B),
-    outlineVariant = Color(0xFF2E3238),
+    outline = Color(0xFF434954),
+    outlineVariant = Color(0xFF343942),
     error = Brand.bad,
     onError = Color.White,
     errorContainer = Color(0xFF33181B),

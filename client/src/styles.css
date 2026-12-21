@@ -1653,6 +1653,8 @@ html.os-web .title-actions {
   display: block;
   position: absolute;
   image-rendering: auto;
+  /* 缩小时优先使用高质量重采样以保持文字边缘清晰（不支持的浏览器回退为 auto） */
+  image-rendering: high-quality;
 }
 .stage-overlay {
   position: absolute;

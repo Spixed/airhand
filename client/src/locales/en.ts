@@ -641,6 +641,9 @@ const en: Record<MsgKey, Msg> = {
   "toolbar.expand": "Expand toolbar",
   "settings.toolbarDock": "Session toolbar position",
   "settings.toolbarDockDesc": "Auto docks top on landscape and left on portrait; dragging in a session only overrides that session",
+  "hostPopup.dock.bottomRight": "Bottom right",
+  "hostPopup.dock.bottomCenter": "Bottom center",
+  "hostPopup.dock.toggle": "Toggle dock position (Bottom right / Bottom center)",
 };
 
 export default en;

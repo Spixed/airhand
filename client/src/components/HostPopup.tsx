@@ -6,11 +6,18 @@ import {
   ChevronUp as ChevronUpData,
   Eye as EyeData,
   Monitor as MonitorData,
+  PanelBottom as PanelBottomData,
   Power as PowerData,
   X as XData,
 } from "lucide";
 import { animate, motion, useMotionValue, type Transition } from "motion/react";
-import type { ControllerInfo, HostStateSnapshot, SessionDecision, SessionPermissions } from "../lib/api";
+import type {
+  ControllerInfo,
+  HostPopupDock,
+  HostStateSnapshot,
+  SessionDecision,
+  SessionPermissions,
+} from "../lib/api";
 import { useReducedMotionSpring } from "../lib/motion-physics";
 import "../lib/theme";
 import { Button } from "./ui/Button";
@@ -113,6 +120,7 @@ export function HostPopup() {
   const [hostState, setHostState] = useState<HostStateSnapshot | null>(null);
   const [pendingPresets, setPendingPresets] = useState<Record<string, SessionPermissions>>({});
   const [collapsed, setCollapsed] = useState(false);
+  const [dock, setDock] = useState<HostPopupDock>("bottomRight");
   const [openPillId, setOpenPillId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState("");
   const [drawerHeight, setDrawerHeight] = useState(140);
@@ -187,11 +195,19 @@ export function HostPopup() {
     const unlistenPromise = listen<HostStateSnapshot>("host-state-changed", (e) => {
       applyHostState(e.payload);
     }).catch(() => () => {});
+    const unlistenDockPromise = listen<HostPopupDock>("host-popup-dock-changed", (e) => {
+      setDock(e.payload === "bottomCenter" ? "bottomCenter" : "bottomRight");
+      lastHitRectKeyRef.current = "";
+    }).catch(() => () => {});
+    void invoke<HostPopupDock>("host_popup_get_dock")
+      .then((d) => setDock(d === "bottomCenter" ? "bottomCenter" : "bottomRight"))
+      .catch(() => {});
     refreshState();
     const timer = window.setInterval(refreshState, 1200);
     return () => {
       if (window.__updateHostPopup) delete window.__updateHostPopup;
       void unlistenPromise.then((unlisten) => unlisten());
+      void unlistenDockPromise.then((unlisten) => unlisten());
       window.clearInterval(timer);
       window.clearTimeout(leaveTimerRef.current);
     };
@@ -540,6 +556,15 @@ export function HostPopup() {
   const widthTransition: Transition =
     collapsed && prevCollapsedRef.current === collapsed ? pillHoverTransition : cardTransition;
 
+  const toggleDock = useCallback(() => {
+    const next: HostPopupDock = dock === "bottomCenter" ? "bottomRight" : "bottomCenter";
+    setDock(next);
+    lastHitRectKeyRef.current = "";
+    void invoke("host_popup_set_dock", { dock: next }).catch(() => {});
+  }, [dock]);
+
+  const isBottomCenter = dock === "bottomCenter";
+
   return (
     <div className="h-screen w-screen bg-transparent">
       {/* 离屏测量收起胶囊真实紧凑宽度与各按钮标签自然宽度 */}
@@ -586,6 +611,13 @@ export function HostPopup() {
         </span>
       </div>
 
+      <div
+        className={
+          isBottomCenter
+            ? "pointer-events-none fixed inset-x-0 bottom-2 flex justify-center"
+            : "contents"
+        }
+      >
       <motion.div
         ref={cardRef}
         id="card"
@@ -607,13 +639,14 @@ export function HostPopup() {
         onPointerDown={collapsed ? handleCapsulePointerDown : undefined}
         onClickCapture={collapsed ? handleCapsuleClickCapture : undefined}
         style={{
-          transformOrigin: "bottom right",
+          transformOrigin: isBottomCenter ? "bottom center" : "bottom right",
           scale: cardScaleMv,
           x: cardSinkX,
           y: cardSinkY,
         }}
         className={cn(
-          "fixed right-2 bottom-2 overflow-hidden border border-[var(--border-strong)] bg-[var(--surface-1)] text-[var(--text)] select-none",
+          isBottomCenter ? "pointer-events-auto" : "fixed right-2 bottom-2",
+          "overflow-hidden border border-[var(--border-strong)] bg-[var(--surface-1)] text-[var(--text)] select-none",
           "shadow-[0_2px_6px_rgba(0,0,0,0.14)] dark:shadow-[0_2px_6px_rgba(0,0,0,0.24)]",
           "transition-colors duration-150 hover:bg-[var(--surface-2)]",
         )}
@@ -695,12 +728,31 @@ export function HostPopup() {
                 );
               })
             ) : (
-              <span
-                data-tauri-drag-region
-                className="pointer-events-none rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] px-[7px] py-[2px] font-mono text-[11px] tracking-[0.4px] text-[var(--text)] tabular-nums"
-              >
-                {first?.safety || "---"}
-              </span>
+              <>
+                <span
+                  data-tauri-drag-region
+                  className="pointer-events-none rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] px-[7px] py-[2px] font-mono text-[11px] tracking-[0.4px] text-[var(--text)] tabular-nums"
+                >
+                  {first?.safety || "---"}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  title={isBottomCenter ? "停靠右下角" : "底部居中停靠"}
+                  aria-label={isBottomCenter ? "停靠右下角" : "底部居中停靠"}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleDock();
+                  }}
+                  className={cn(
+                    "h-6 w-6 rounded-[7px] border-transparent p-0 hover:border-[var(--border)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]",
+                    isBottomCenter ? "text-[var(--accent)]" : "text-[var(--text-3)]",
+                  )}
+                >
+                  <MorphIcon icon={PanelBottomData} size={13} strokeWidth={1.6} />
+                </Button>
+              </>
             )}
 
             {/* 常驻展开/收起箭头：与前两颗按钮同一 flex 行居中对齐，停稳前滞后旋转 0° ↔ 180° */}
@@ -989,6 +1041,7 @@ export function HostPopup() {
           </div>
         </motion.div>
       </motion.div>
+      </div>
     </div>
   );
 }

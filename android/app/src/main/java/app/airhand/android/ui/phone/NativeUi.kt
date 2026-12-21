@@ -10,7 +10,6 @@ import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -125,7 +124,6 @@ internal object NativeUi {
         }
         row.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         btn.addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        attachDragElevation(btn)
         styleButton(btn, style, scheme, theme, enabled = true)
         btn.setOnClickListener { if (btn.isEnabled) onClick() }
         return btn
@@ -139,9 +137,7 @@ internal object NativeUi {
         scheme: QingwanPalette.Scheme,
         theme: ComponentTheme,
         enabled: Boolean = btn.isEnabled,
-        disabledAlpha: Float = 0.45f,
     ) {
-        btn.isEnabled = enabled
         btn.applyTheme(theme)
         val (bg, active, border, fg) = when (style) {
             ButtonStyle.PRIMARY -> Quad(
@@ -162,18 +158,31 @@ internal object NativeUi {
                 QingwanPalette.withAlpha(scheme.danger, 0.35f),
                 scheme.danger,
             )
-            // Pane.colors() 会执行 normal | Color.BLACK，禁止传 0x00000000 避免出现黑块
             ButtonStyle.GHOST -> Quad(
-                scheme.surface,
-                QingwanPalette.mix(scheme.surface, scheme.accent, if (scheme.dark) 0.16f else 0.10f),
+                0,
+                QingwanPalette.withAlpha(scheme.accent, if (scheme.dark) 0.16f else 0.10f),
                 0,
                 scheme.accent,
             )
         }
         btn.colors(bg, active, border)
-        btn.alpha = if (enabled) 1f else disabledAlpha
-        btn.findViewWithTag<TextView>(TAG_BUTTON_LABEL)?.setTextColor(fg)
-        btn.findViewWithTag<View>(TAG_BUTTON_ICON)?.background?.mutate()?.setTint(fg)
+        btn.stroke(border, if (border != 0) 1f else 0f)
+        btn.disabledColors(scheme.surfaceTrack, scheme.textSecondary, scheme.border)
+        btn.alpha = 1f
+        val labelView = btn.findViewWithTag<TextView>(TAG_BUTTON_LABEL)
+        if (enabled) {
+            btn.isEnabled = true
+            labelView?.setTextColor(fg)
+        } else {
+            if (btn.isEnabled) {
+                labelView?.setTextColor(fg)
+                btn.isEnabled = false
+            } else {
+                labelView?.setTextColor(scheme.textSecondary)
+            }
+        }
+        val iconFg = if (enabled) fg else scheme.textSecondary
+        btn.findViewWithTag<View>(TAG_BUTTON_ICON)?.background?.mutate()?.setTint(iconFg)
     }
 
     fun setButtonLabel(btn: LensButton, text: String) {
@@ -188,6 +197,7 @@ internal object NativeUi {
         theme: ComponentTheme,
         selected: Boolean = false,
         enabled: Boolean = true,
+        icon: Drawable? = null,
         onClick: () -> Unit,
     ): LensButton {
         val btn = LensButton(ctx)
@@ -208,8 +218,24 @@ internal object NativeUi {
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
         }
-        btn.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        attachDragElevation(btn)
+        if (icon != null) {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            val iconView = View(ctx).apply {
+                background = icon
+                tag = TAG_BUTTON_ICON
+            }
+            val size = dp(ctx, 15f)
+            row.addView(iconView, LinearLayout.LayoutParams(size, size).apply {
+                marginEnd = dp(ctx, 5f)
+            })
+            row.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            btn.addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        } else {
+            btn.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
         styleChipButton(btn, selected, scheme, theme, enabled)
         btn.setOnClickListener { if (btn.isEnabled) onClick() }
         return btn
@@ -222,7 +248,6 @@ internal object NativeUi {
         theme: ComponentTheme,
         enabled: Boolean = btn.isEnabled,
     ) {
-        btn.isEnabled = enabled
         btn.applyTheme(theme)
         val bg = if (selected) scheme.accent else scheme.surfaceTrack
         val pressed = if (selected) {
@@ -232,8 +257,23 @@ internal object NativeUi {
         }
         val fg = if (selected) scheme.onAccent else scheme.textPrimary
         btn.colors(bg, pressed, 0)
-        btn.alpha = if (enabled) 1f else 0.42f
-        btn.findViewWithTag<TextView>(TAG_BUTTON_LABEL)?.setTextColor(fg)
+        btn.stroke(0, 0f)
+        btn.disabledColors(scheme.surfaceTrack, scheme.textSecondary, 0)
+        btn.alpha = 1f
+        val labelView = btn.findViewWithTag<TextView>(TAG_BUTTON_LABEL)
+        if (enabled) {
+            btn.isEnabled = true
+            labelView?.setTextColor(fg)
+        } else {
+            if (btn.isEnabled) {
+                labelView?.setTextColor(fg)
+                btn.isEnabled = false
+            } else {
+                labelView?.setTextColor(scheme.textSecondary)
+            }
+        }
+        val iconFg = if (enabled) fg else scheme.textSecondary
+        btn.findViewWithTag<View>(TAG_BUTTON_ICON)?.background?.mutate()?.setTint(iconFg)
     }
 
     /** 按「晴湾」配色为 `OptionRow` 启用分组卡片背景 */
@@ -320,12 +360,16 @@ internal object NativeUi {
         }
     }
 
-    /** 主导航栏专用（对照 `AtelierUi.navigationDefaults(Ink.BAY)`）：底色 surface，选中浅雾蓝胶囊。 */
+    /** 主导航栏专用（对照 `AtelierUi.navigationDefaults(Ink.BAY)`）：底色 surface，选中浅雾蓝/深蓝灰胶囊。 */
     fun styleNavRail(rail: ChoiceRail, scheme: QingwanPalette.Scheme, theme: ComponentTheme) {
         rail.applyTheme(theme)
         rail.setMotionTheme(MotionPresets.briskMotionTheme)
-        val capsule = QingwanPalette.mix(scheme.surface, scheme.accent, if (scheme.dark) 0.20f else 0.14f)
-        val raised = QingwanPalette.mix(scheme.surface, scheme.accent, if (scheme.dark) 0.34f else 0.30f)
+        val capsule = if (scheme.dark) scheme.railLens else QingwanPalette.mix(scheme.surface, scheme.accent, 0.14f)
+        val raised = if (scheme.dark) {
+            QingwanPalette.mix(scheme.railLens, scheme.accent, 0.22f)
+        } else {
+            QingwanPalette.mix(scheme.surface, scheme.accent, 0.30f)
+        }
         rail.colors(scheme.surface, scheme.surface, scheme.border)
         rail.palette(scheme.textSecondary, scheme.accent, capsule, raised)
     }
@@ -588,6 +632,7 @@ internal object NativeUi {
         fun settings(ctx: Context, tint: Int? = null, dpSize: Float = 20f): Drawable =
             load(ctx, R.drawable.ic_nav_settings, tint, dpSize)
 
+        fun connect(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_connect, color, 18f)
         fun paste(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_paste, color, 18f)
         fun copy(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_copy, color, 18f)
         fun share(ctx: Context, color: Int): Drawable = load(ctx, R.drawable.ic_share, color, 18f)
@@ -603,50 +648,6 @@ internal object NativeUi {
             OsKind.ANDROID, OsKind.IOS -> load(ctx, R.drawable.ic_os_mobile, color, 20f)
             OsKind.LINUX -> load(ctx, R.drawable.ic_os_linux, color, 20f)
             else -> load(ctx, R.drawable.ic_os_desktop, color, 20f)
-        }
-    }
-
-    private val pendingElevResets = java.util.WeakHashMap<View, Runnable>()
-
-    /**
-     * 按下/拖拽 `LensButton` 时临时抬高自身与直接行容器的 `translationZ`，防止被同级或下一行兄弟遮挡；
-     * 松手/取消后延迟 220ms（待弹簧归位）再复位，期间再次按下会取消旧的归零回调。
-     * 回调始终返回 `false`，不拦截 `LensButton` 自身触摸逻辑。
-     */
-    @android.annotation.SuppressLint("ClickableViewAccessibility")
-    fun attachDragElevation(btn: LensButton) {
-        val elevPx = dpf(btn.context, 12f)
-        btn.setOnTouchListener { v, event ->
-            val rowParent = (v.parent as? LinearLayout)?.takeIf { it.orientation == LinearLayout.HORIZONTAL }
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    pendingElevResets.remove(v)?.let { v.removeCallbacks(it) }
-                    v.translationZ = elevPx
-                    rowParent?.let { row ->
-                        pendingElevResets.remove(row)?.let { row.removeCallbacks(it) }
-                        row.translationZ = elevPx
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    pendingElevResets.remove(v)?.let { v.removeCallbacks(it) }
-                    val resetBtn = Runnable {
-                        v.translationZ = 0f
-                        pendingElevResets.remove(v)
-                    }
-                    pendingElevResets[v] = resetBtn
-                    v.postDelayed(resetBtn, 220L)
-                    rowParent?.let { row ->
-                        pendingElevResets.remove(row)?.let { row.removeCallbacks(it) }
-                        val resetRow = Runnable {
-                            row.translationZ = 0f
-                            pendingElevResets.remove(row)
-                        }
-                        pendingElevResets[row] = resetRow
-                        row.postDelayed(resetRow, 220L)
-                    }
-                }
-            }
-            false
         }
     }
 

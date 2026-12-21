@@ -1,8 +1,5 @@
 package app.airhand.android.ui.phone
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
@@ -11,7 +8,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -46,6 +42,7 @@ import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
 import dev.spixed.motion.ChoiceRail
+import dev.spixed.motion.CollapsiblePane
 import dev.spixed.motion.ComponentTheme
 import dev.spixed.motion.EntryField
 import dev.spixed.motion.FormSheet
@@ -133,8 +130,11 @@ internal class SettingsTabView(
     private lateinit var customBadge: TextView
     private lateinit var bitrateValueTv: TextView
     private lateinit var bitrateSlider: Level
-    private lateinit var customSection: CollapsibleSection
-    private lateinit var advancedSection: CollapsibleSection
+    private lateinit var customPane: CollapsiblePane
+    private lateinit var customChevron: View
+    private lateinit var customSummaryTv: TextView
+    private lateinit var advancedPane: CollapsiblePane
+    private lateinit var advancedChevron: View
     private val resChips = linkedMapOf<Int, LensButton>()
     private lateinit var fpsRail: ChoiceRail
     private lateinit var adaptiveSwitch: SwitchRowRef
@@ -256,19 +256,9 @@ internal class SettingsTabView(
             clipToPadding = false
         }
 
-        val presetTitleRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(NativeUi.OPTION_START_DP), dp(2f), dp(NativeUi.OPTION_START_DP), dp(8f))
-        }
-        val presetLabel = NativeUi.makeText(ctx, ctx.getString(R.string.default_quality), 13f, scheme.textSecondary, bold = true)
-        secondaryNotes += presetLabel
-        presetTitleRow.addView(presetLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         customBadge = NativeUi.makeBadge(ctx, ctx.getString(R.string.preset_custom), QingwanPalette.withAlpha(scheme.accent, 0.16f), scheme.accent).apply {
             visibility = View.GONE
         }
-        presetTitleRow.addView(customBadge)
-        qualityCol.addView(presetTitleRow)
 
         // 3 列 × 2 行等宽预设网格
         val presets = Preset.entries
@@ -276,7 +266,7 @@ internal class SettingsTabView(
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(dp(NativeUi.OPTION_START_DP), 0, dp(NativeUi.OPTION_START_DP), dp(10f))
+            setPadding(dp(NativeUi.OPTION_START_DP), dp(2f), dp(NativeUi.OPTION_START_DP), dp(10f))
         }
         for (rowIdx in 0..1) {
             val row = LinearLayout(ctx).apply {
@@ -343,13 +333,20 @@ internal class SettingsTabView(
         qualityCol.addView(createDivider())
 
         // 折叠开关行：「自定义画质参数」
-        customSection = createCollapsibleSection(
-            hostCard = qualityCard,
+        val customInitialExpanded = Preset.match(currentDefaultQuality()) == null
+        val (customToggleRow, customArrow, customSummary) = createCollapsibleHeader(
             title = ctx.getString(R.string.quality_custom_params),
-            initialExpanded = Preset.match(currentDefaultQuality()) == null,
+            initialExpanded = customInitialExpanded,
+            trailingBadge = customBadge,
         )
-        qualityCol.addView(customSection.toggleRow)
-        val customContent = customSection.content
+        customChevron = customArrow
+        customSummaryTv = customSummary
+        qualityCol.addView(customToggleRow)
+        val customContent = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
 
         // 分辨率（3 + 2 等宽双行网格，绝无截断与孤儿）
         customContent.addView(makeSubLabel(ctx.getString(R.string.quality_resolution), topDp = 6f))
@@ -431,7 +428,14 @@ internal class SettingsTabView(
             })
         }
         customContent.addView(codecRow)
-        qualityCol.addView(customSection.clipHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        customPane = CollapsiblePane(ctx).apply {
+            applyTheme(theme)
+            setMotionTheme(MotionPresets.briskMotionTheme)
+            addView(customContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            bind(customToggleRow, customChevron)
+            setExpanded(customInitialExpanded, false)
+        }
+        qualityCol.addView(customPane, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         qualityCard.addView(qualityCol)
 
         // 3. 画面与显示
@@ -531,14 +535,18 @@ internal class SettingsTabView(
             clipChildren = false
             clipToPadding = false
         }
-        advancedSection = createCollapsibleSection(
-            hostCard = advancedCard,
+        val (advToggleRow, advArrow, _) = createCollapsibleHeader(
             title = ctx.getString(R.string.settings_advanced_external),
             initialExpanded = false,
             initialSummary = ctx.getString(R.string.settings_advanced_external_desc),
         )
-        advCardCol.addView(advancedSection.toggleRow)
-        val advContent = advancedSection.content
+        advancedChevron = advArrow
+        advCardCol.addView(advToggleRow)
+        val advContent = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
         advContent.addView(createDivider())
 
         localCursorSwitch = createSwitchRow(ctx.getString(R.string.local_cursor), ctx.getString(R.string.local_cursor_desc)) { v ->
@@ -584,7 +592,14 @@ internal class SettingsTabView(
         }
         advContent.addView(reverseWheelSwitch.root)
 
-        advCardCol.addView(advancedSection.clipHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        advancedPane = CollapsiblePane(ctx).apply {
+            applyTheme(theme)
+            setMotionTheme(MotionPresets.briskMotionTheme)
+            addView(advContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            bind(advToggleRow, advancedChevron)
+            setExpanded(false, false)
+        }
+        advCardCol.addView(advancedPane, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         advancedCard.addView(advCardCol)
 
         // 6. 键盘与屏幕按键
@@ -802,12 +817,12 @@ internal class SettingsTabView(
         }
     }
 
-    private fun createCollapsibleSection(
-        hostCard: Pane,
+    private fun createCollapsibleHeader(
         title: String,
         initialExpanded: Boolean,
         initialSummary: String = "",
-    ): CollapsibleSection {
+        trailingBadge: View? = null,
+    ): Triple<LinearLayout, View, TextView> {
         val ctx = context
         val dp = { v: Float -> NativeUi.dp(ctx, v) }
         val toggleRow = LinearLayout(ctx).apply {
@@ -826,113 +841,17 @@ internal class SettingsTabView(
         textCol.addView(titleTv)
         textCol.addView(summaryTv)
         toggleRow.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
+        if (trailingBadge != null) {
+            toggleRow.addView(trailingBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(8f)
+            })
+        }
         val chevron = View(ctx).apply {
             background = NativeUi.Icons.chevronDown(ctx, scheme.textSecondary)
             rotation = if (initialExpanded) 180f else 0f
         }
         toggleRow.addView(chevron, LinearLayout.LayoutParams(dp(18f), dp(18f)).apply { marginStart = dp(8f) })
-
-        val clipHost = FrameLayout(ctx).apply {
-            clipChildren = true
-            clipToPadding = true
-            visibility = if (initialExpanded) View.VISIBLE else View.GONE
-        }
-        val content = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
-        }
-        clipHost.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        val section = CollapsibleSection(hostCard, toggleRow, summaryTv, chevron, clipHost, content, initialExpanded)
-        toggleRow.setOnClickListener { toggleCollapsible(section) }
-        return section
-    }
-
-    private fun toggleCollapsible(section: CollapsibleSection) {
-        val expanding = !section.expanded
-        section.expanded = expanding
-        val lp = section.clipHost.layoutParams
-        val shiftPx = NativeUi.dpf(context, 8f)
-        val interp = DecelerateInterpolator()
-
-        section.animator?.cancel()
-        section.chevron.animate()
-            .rotation(if (expanding) 180f else 0f)
-            .setDuration(260L)
-            .setInterpolator(interp)
-            .start()
-
-        val measureWidth = (section.clipHost.width.takeIf { it > 0 }
-            ?: (section.hostCard.width - section.hostCard.paddingLeft - section.hostCard.paddingRight))
-            .coerceAtLeast(1)
-        section.content.measure(
-            MeasureSpec.makeMeasureSpec(measureWidth, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
-        )
-        val fullHeight = section.content.measuredHeight
-
-        if (expanding) {
-            val startH = if (section.clipHost.visibility == View.VISIBLE) section.clipHost.height else 0
-            val startTy = if (section.clipHost.visibility == View.VISIBLE) section.content.translationY else -shiftPx
-            if (section.clipHost.visibility != View.VISIBLE) {
-                lp.height = 0
-                section.clipHost.layoutParams = lp
-                section.content.translationY = -shiftPx
-                section.clipHost.visibility = View.VISIBLE
-            }
-            var cancelled = false
-            section.animator = ValueAnimator.ofInt(startH, fullHeight).apply {
-                duration = 260L
-                interpolator = interp
-                addUpdateListener { anim ->
-                    val frac = anim.animatedFraction
-                    lp.height = anim.animatedValue as Int
-                    section.clipHost.layoutParams = lp
-                    section.content.translationY = startTy + (0f - startTy) * frac
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationCancel(animation: Animator) { cancelled = true }
-                    override fun onAnimationEnd(animation: Animator) {
-                        if (!cancelled) {
-                            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                            section.clipHost.layoutParams = lp
-                            section.content.translationY = 0f
-                        }
-                        section.animator = null
-                    }
-                })
-                start()
-            }
-        } else {
-            val startH = section.clipHost.height.takeIf { it > 0 } ?: fullHeight
-            val startTy = section.content.translationY
-            var cancelled = false
-            section.animator = ValueAnimator.ofInt(startH, 0).apply {
-                duration = 260L
-                interpolator = interp
-                addUpdateListener { anim ->
-                    val frac = anim.animatedFraction
-                    lp.height = anim.animatedValue as Int
-                    section.clipHost.layoutParams = lp
-                    section.content.translationY = startTy + (-shiftPx - startTy) * frac
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationCancel(animation: Animator) { cancelled = true }
-                    override fun onAnimationEnd(animation: Animator) {
-                        if (!cancelled) {
-                            section.clipHost.visibility = View.GONE
-                            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                            section.clipHost.layoutParams = lp
-                            section.content.translationY = 0f
-                        }
-                        section.animator = null
-                    }
-                })
-                start()
-            }
-        }
+        return Triple(toggleRow, chevron, summaryTv)
     }
 
     fun applyTheme(isDark: Boolean) {
@@ -948,8 +867,12 @@ internal class SettingsTabView(
         valueTexts.forEach { it.setTextColor(scheme.accent) }
         secondaryNotes.forEach { it.setTextColor(scheme.textSecondary) }
         rails.forEach { NativeUi.styleSegmentedRail(it, scheme, theme) }
-        customSection.chevron.background = NativeUi.Icons.chevronDown(context, scheme.textSecondary)
-        advancedSection.chevron.background = NativeUi.Icons.chevronDown(context, scheme.textSecondary)
+        customChevron.background = NativeUi.Icons.chevronDown(context, scheme.textSecondary)
+        advancedChevron.background = NativeUi.Icons.chevronDown(context, scheme.textSecondary)
+        customPane.applyTheme(theme)
+        customPane.setMotionTheme(MotionPresets.briskMotionTheme)
+        advancedPane.applyTheme(theme)
+        advancedPane.setMotionTheme(MotionPresets.briskMotionTheme)
         customBadge.background = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.RECTANGLE
             cornerRadius = NativeUi.dpf(context, 99f)
@@ -1022,7 +945,7 @@ internal class SettingsTabView(
 
         val resLabel = if (defQ.maxShort == 0) ctx.getString(R.string.quality_native) else if (defQ.maxShort == 2160) "4K" else "${defQ.maxShort}p"
         val codecLabel = Codec.fromWire(s.codec)?.label ?: ctx.getString(R.string.codec_auto)
-        customSection.summaryTv.text = "$resLabel · ${defQ.fps}fps · $codecLabel"
+        customSummaryTv.text = "$resLabel · ${defQ.fps}fps · $codecLabel"
 
         bindOrientationChips()
         setSwitchChecked(showStatsSwitch.row, s.showStats)
@@ -1440,17 +1363,6 @@ internal class SettingsTabView(
         val root: LinearLayout,
         val row: OptionRow,
         val descTv: TextView?,
-    )
-
-    private class CollapsibleSection(
-        val hostCard: Pane,
-        val toggleRow: LinearLayout,
-        val summaryTv: TextView,
-        val chevron: View,
-        val clipHost: FrameLayout,
-        val content: LinearLayout,
-        var expanded: Boolean,
-        var animator: ValueAnimator? = null,
     )
 
     private class SliderBlockRef(

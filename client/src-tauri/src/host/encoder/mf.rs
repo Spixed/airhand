@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use airhand_proto::session::{Codec, EncoderInfo};
 use anyhow::{Context, Result, anyhow, bail};
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{RECT, SIZE};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
@@ -101,6 +101,24 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
     }
 }
 
+/// 硬件编码器能力实测探测超时（拦截仅支持解码不支持编码、或初始化/试编码卡死的核显驱动，如部分 Intel UHD AV1）。
+const HARDWARE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 在独立线程执行探测并在超时后立即返回 `None`，避免主流程或启动探测被异常驱动永久阻塞。
+fn run_with_timeout<T: Send + 'static>(
+    timeout: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("airhand-enc-probe".into())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .ok()?;
+    rx.recv_timeout(timeout).ok()
+}
+
 pub fn has_hardware(codec: Codec) -> bool {
     let list = enum_hardware(codec);
     if list.is_empty() {
@@ -108,10 +126,31 @@ pub fn has_hardware(codec: Codec) -> bool {
     }
     match codec {
         Codec::H264 => true,
-        // 对 HEVC / AV1 启动前做一次最小冒烟验证，拦截驱动假列举（如 Intel 12 代核显 AV1 黑屏/异常输出），
-        // 并保证在双显卡下使用 with_high_performance_gpu 正确激活独显 MFT。
+        // 对 HEVC / AV1 启动前做带 3s 超时的实际建编码器/试编码探测：
+        // 拦截驱动假列举（如仅支持 AV1 解码的 Intel UHD 核显或异常阻塞的 MFT），
+        // 探测失败或超时时返回 false，由 available_codecs() 自动回退 H.265 / H.264。
         Codec::H265 | Codec::AV1 | Codec::Unknown(_) => {
-            MfEncoder::open_any(codec, 640, 360, 30, 2000, None).is_ok()
+            match run_with_timeout(HARDWARE_PROBE_TIMEOUT, move || {
+                MfEncoder::open_probe(codec, 640, 360, 30, 2000).is_ok()
+            }) {
+                Some(ok) => {
+                    if !ok {
+                        tracing::warn!(
+                            ?codec,
+                            "hardware encoder trial encode failed; falling back"
+                        );
+                    }
+                    ok
+                }
+                None => {
+                    tracing::warn!(
+                        ?codec,
+                        timeout_ms = HARDWARE_PROBE_TIMEOUT.as_millis() as u64,
+                        "hardware encoder trial encode timed out; falling back"
+                    );
+                    false
+                }
+            }
         }
     }
 }
@@ -495,35 +534,7 @@ impl GpuInput {
             );
             // 不要驱动自作主张的"画质增强"（降噪、锐化、肤色……）
             video_ctx.VideoProcessorSetStreamAutoProcessingMode(vp, 0, false);
-            // 奇数尺寸多出来的 1 像素裁掉（和内存那条路一样），不为它缩放
-            let (fw, fh) = if degrees % 180 == 90 {
-                (in_h, in_w)
-            } else {
-                (in_w, in_h)
-            };
-            let (cw, ch) = if super::crop_only((fw, fh), (w, h)) {
-                (w, h)
-            } else {
-                (fw, fh)
-            };
-            // 源矩形是旋转之前的纹理坐标
-            let (cw, ch) = if degrees % 180 == 90 {
-                (ch, cw)
-            } else {
-                (cw, ch)
-            };
-            let src = RECT {
-                left: 0,
-                top: 0,
-                right: cw as i32,
-                bottom: ch as i32,
-            };
-            let dst = RECT {
-                left: 0,
-                top: 0,
-                right: w as i32,
-                bottom: h as i32,
-            };
+            let (src, dst) = scaled_source_and_dest_rects(in_w, in_h, w, h, degrees);
             video_ctx.VideoProcessorSetStreamSourceRect(vp, 0, true, Some(&src));
             video_ctx.VideoProcessorSetStreamDestRect(vp, 0, true, Some(&dst));
             video_ctx.VideoProcessorSetOutputTargetRect(vp, true, Some(&dst));
@@ -641,6 +652,60 @@ impl GpuInput {
         }
         Ok(tex.clone())
     }
+}
+
+fn scaled_source_and_dest_rects(
+    in_w: u32,
+    in_h: u32,
+    w: u32,
+    h: u32,
+    degrees: u32,
+) -> (RECT, RECT) {
+    // 奇数尺寸多出来的 1 像素裁掉（和内存那条路一样），并严格钳制源/目标矩形避免 AV1 缩放边缘采样越界出现绿条
+    let (fw, fh) = if degrees % 180 == 90 {
+        (in_h, in_w)
+    } else {
+        (in_w, in_h)
+    };
+    let (cw, ch) = if super::crop_only((fw, fh), (w, h)) {
+        (w, h)
+    } else {
+        (fw, fh)
+    };
+    // 源矩形是旋转之前的纹理坐标，且必须严格落在原始纹理 [0..in_w, 0..in_h] 内
+    let (cw, ch) = if degrees % 180 == 90 {
+        (ch.min(in_w), cw.min(in_h))
+    } else {
+        (cw.min(in_w), ch.min(in_h))
+    };
+    let src = RECT {
+        left: 0,
+        top: 0,
+        right: cw.max(1) as i32,
+        bottom: ch.max(1) as i32,
+    };
+    let dst = RECT {
+        left: 0,
+        top: 0,
+        right: (w & !1).max(2) as i32,
+        bottom: (h & !1).max(2) as i32,
+    };
+    (src, dst)
+}
+
+/// 构造 `MF_MT_MINIMUM_DISPLAY_APERTURE` / `MF_MT_GEOMETRIC_APERTURE` 区域，
+/// 告知 AV1/HEVC 等硬件编解码器可见画面边界，避免编码器内部按 8/16/64 对齐填充引发右侧/底部绿边。
+fn visible_video_area(w: u32, h: u32) -> [u8; size_of::<MFVideoArea>()] {
+    let area = MFVideoArea {
+        OffsetX: MFOffset { value: 0, fract: 0 },
+        OffsetY: MFOffset { value: 0, fract: 0 },
+        Area: SIZE {
+            cx: w as i32,
+            cy: h as i32,
+        },
+    };
+    // SAFETY: MFVideoArea is a plain POD C struct with no padding invariants to uphold.
+    unsafe { std::mem::transmute::<MFVideoArea, [u8; size_of::<MFVideoArea>()]>(area) }
 }
 
 /// 视频处理器的输出、编码器的输入
@@ -1158,6 +1223,10 @@ impl MfEncoder {
         Self::open_any(codec, w, h, fps, kbps, None)
     }
 
+    fn open_probe(codec: Codec, w: u32, h: u32, fps: u8, kbps: u32) -> Result<Self> {
+        Self::open_any_opts(codec, w, h, fps, kbps, None, false)
+    }
+
     fn open_any(
         codec: Codec,
         w: u32,
@@ -1165,6 +1234,18 @@ impl MfEncoder {
         fps: u8,
         kbps: u32,
         gpu: Option<&GpuFrame>,
+    ) -> Result<Self> {
+        Self::open_any_opts(codec, w, h, fps, kbps, gpu, true)
+    }
+
+    fn open_any_opts(
+        codec: Codec,
+        w: u32,
+        h: u32,
+        fps: u8,
+        kbps: u32,
+        gpu: Option<&GpuFrame>,
+        probe_ltr: bool,
     ) -> Result<Self> {
         let prefer = encoder_prefer();
         let gpu_pref = crate::config::encoder_gpu();
@@ -1247,7 +1328,7 @@ impl MfEncoder {
             };
 
             match unsafe {
-                Self::open(
+                Self::open_opts(
                     c.activate.clone(),
                     &c.name,
                     codec,
@@ -1257,6 +1338,7 @@ impl MfEncoder {
                     kbps,
                     input,
                     gpu,
+                    probe_ltr,
                 )
             } {
                 Ok(e) => return Ok(e),
@@ -1282,6 +1364,22 @@ impl MfEncoder {
         kbps: u32,
         gpu: Option<GpuEncoderInput>,
         first: Option<&GpuFrame>,
+    ) -> Result<Self> {
+        unsafe { Self::open_opts(activate, name, codec, w, h, fps, kbps, gpu, first, true) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn open_opts(
+        activate: IMFActivate,
+        name: &str,
+        codec: Codec,
+        w: u32,
+        h: u32,
+        fps: u8,
+        kbps: u32,
+        gpu: Option<GpuEncoderInput>,
+        first: Option<&GpuFrame>,
+        probe_ltr: bool,
     ) -> Result<Self> {
         unsafe {
             let luid = activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID).ok();
@@ -1372,6 +1470,9 @@ impl MfEncoder {
                 }
                 Codec::AV1 | Codec::Unknown(_) => {}
             }
+            let area_blob = visible_video_area(w, h);
+            let _ = out.SetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area_blob);
+            let _ = out.SetBlob(&MF_MT_GEOMETRIC_APERTURE, &area_blob);
             transform
                 .SetOutputType(0, &out, 0)
                 .context("SetOutputType")?;
@@ -1384,6 +1485,8 @@ impl MfEncoder {
             inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
             inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
+            let _ = inp.SetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area_blob);
+            let _ = inp.SetBlob(&MF_MT_GEOMETRIC_APERTURE, &area_blob);
             transform
                 .SetInputType(0, &inp, 0)
                 .context("SetInputType(NV12)")?;
@@ -1469,7 +1572,7 @@ impl MfEncoder {
             enc.details.smoke_ms = smoke_ms;
             // 长期参考帧：标一帧、再只参考它编一帧，编码器报告的要和要求的一样才用（有的编码器认了属性却不照做，
             // 例如 Intel 的 AV1 编码器每一帧都说自己标进了 0 号槽位）。之后的第一帧总是关键帧，这几帧不会发出去
-            if enc.ltr_slots > 0 {
+            if probe_ltr && enc.ltr_slots > 0 {
                 let slot = enc.ltr_slots - 1;
                 let probe = |enc: &mut Self, ctl| {
                     enc.set_ltr(ctl);
@@ -2393,5 +2496,38 @@ mod tests {
         // 再次遇到 sync_current=true 时丢弃旧缓存、同步读回 curr，并置 has_pending=false
         assert_eq!(ring.step(true), (0, 0));
         assert!(!ring.has_pending);
+    }
+
+    #[test]
+    fn run_with_timeout_returns_none_on_hung_probe() {
+        assert_eq!(
+            run_with_timeout(Duration::from_millis(500), || 42),
+            Some(42)
+        );
+        assert_eq!(
+            run_with_timeout(Duration::from_millis(50), || {
+                std::thread::sleep(Duration::from_millis(300));
+                true
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn scaled_rects_clamp_av1_bounds_and_aperture() {
+        let (src, dst) = scaled_source_and_dest_rects(1921, 1081, 1920, 1080, 0);
+        assert_eq!((src.right, src.bottom), (1920, 1080));
+        assert_eq!((dst.right, dst.bottom), (1920, 1080));
+
+        let (src_rot, dst_rot) = scaled_source_and_dest_rects(1081, 1921, 1920, 1080, 90);
+        assert_eq!((src_rot.right, src_rot.bottom), (1080, 1920));
+        assert_eq!((dst_rot.right, dst_rot.bottom), (1920, 1080));
+
+        let (src_ns, dst_ns) = scaled_source_and_dest_rects(1366, 768, 1280, 720, 0);
+        assert_eq!((src_ns.right, src_ns.bottom), (1366, 768));
+        assert_eq!((dst_ns.right, dst_ns.bottom), (1280, 720));
+
+        let blob = visible_video_area(1366, 768);
+        assert_eq!(blob.len(), size_of::<MFVideoArea>());
     }
 }

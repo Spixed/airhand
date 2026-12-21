@@ -314,6 +314,91 @@ impl ToolbarDock {
     }
 }
 
+/// 宿主机安全控制浮窗（`HostPopup`）停靠位置。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostPopupDock {
+    #[default]
+    BottomRight,
+    BottomCenter,
+}
+
+impl HostPopupDock {
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bottom_right" | "bottomright" | "bottom-right" => Some(Self::BottomRight),
+            "bottom_center" | "bottomcenter" | "bottom-center" => Some(Self::BottomCenter),
+            _ => None,
+        }
+    }
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::BottomRight => "bottom_right",
+            Self::BottomCenter => "bottom_center",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::BottomCenter,
+            _ => Self::BottomRight,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::BottomRight => 0,
+            Self::BottomCenter => 1,
+        }
+    }
+}
+
+/// 原始大小（1:1）模式下的滚屏方式偏好（与前端 `ScrollStyle` 对齐，桌面版写入 `config.toml` 以免无痕 WebView 重启丢失）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScrollStylePref {
+    #[default]
+    Auto,
+    Bar,
+    Edge,
+}
+
+impl ScrollStylePref {
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "bar" => Some(Self::Bar),
+            "edge" => Some(Self::Edge),
+            _ => None,
+        }
+    }
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Bar => "bar",
+            Self::Edge => "edge",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Bar,
+            2 => Self::Edge,
+            _ => Self::Auto,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Bar => 1,
+            Self::Edge => 2,
+        }
+    }
+}
+
 /// 控制台界面主题偏好（与前端 `ThemeMode` 对齐）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -411,6 +496,13 @@ pub struct Settings {
     pub default_mouse_mode: DefaultMouseMode,
     /// 控制台会话工具栏停靠位置
     pub toolbar_dock: ToolbarDock,
+    /// 宿主机控制浮窗停靠位置（默认 bottom_right，可选 bottom_center）
+    pub host_popup_dock: HostPopupDock,
+    /// 1:1 模式滚屏方式偏好（auto / bar / edge）
+    pub scroll_style: ScrollStylePref,
+    /// 主窗口记忆宽高（逻辑像素）
+    pub window_width: Option<u32>,
+    pub window_height: Option<u32>,
     /// 控制台界面主题偏好
     pub theme: ThemePref,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
@@ -441,6 +533,10 @@ impl Default for Settings {
             default_quality: DefaultQuality::default(),
             default_mouse_mode: DefaultMouseMode::Auto,
             toolbar_dock: ToolbarDock::Auto,
+            host_popup_dock: HostPopupDock::BottomRight,
+            scroll_style: ScrollStylePref::Auto,
+            window_width: None,
+            window_height: None,
             theme: ThemePref::System,
             saved_code: None,
         }
@@ -605,6 +701,34 @@ fn parse(text: &str) -> Result<Settings> {
             Some(d) => s.toolbar_dock = d,
             None => warn!("config.toml: unknown toolbar_dock {v:?}, using auto"),
         }
+    }
+    if let Some(v) = doc.get("host_popup_dock").and_then(|v| v.as_str()) {
+        match HostPopupDock::from_code(v) {
+            Some(d) => s.host_popup_dock = d,
+            None => warn!("config.toml: unknown host_popup_dock {v:?}, using bottom_right"),
+        }
+    }
+    if let Some(v) = doc.get("scroll_style").and_then(|v| v.as_str()) {
+        match ScrollStylePref::from_code(v) {
+            Some(st) => s.scroll_style = st,
+            None => warn!("config.toml: unknown scroll_style {v:?}, using auto"),
+        }
+    }
+    if let Some(w) = doc
+        .get("window_width")
+        .and_then(|v| v.as_integer())
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)
+    {
+        s.window_width = Some(w);
+    }
+    if let Some(h) = doc
+        .get("window_height")
+        .and_then(|v| v.as_integer())
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)
+    {
+        s.window_height = Some(h);
     }
     if let Some(v) = doc.get("theme").and_then(|v| v.as_str()) {
         match ThemePref::from_code(v) {
@@ -1142,6 +1266,32 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
         .and_then(ToolbarDock::from_code)
     {
         put_toolbar_dock(&mut doc, d);
+    }
+    if let Some(d) = old
+        .get("host_popup_dock")
+        .and_then(Item::as_str)
+        .and_then(HostPopupDock::from_code)
+    {
+        put_host_popup_dock(&mut doc, d);
+    }
+    if let Some(st) = old
+        .get("scroll_style")
+        .and_then(Item::as_str)
+        .and_then(ScrollStylePref::from_code)
+    {
+        put_scroll_style(&mut doc, st);
+    }
+    if let (Some(w), Some(h)) = (
+        old.get("window_width")
+            .and_then(Item::as_integer)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0),
+        old.get("window_height")
+            .and_then(Item::as_integer)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0),
+    ) {
+        put_window_size(&mut doc, w, h);
     }
     if let Some(t) = old
         .get("theme")
@@ -2256,6 +2406,143 @@ fn toolbar_dock_note() -> String {
     tr!(
         "# 会话悬浮工具栏停靠位置：auto（自动，默认）/ top（顶部）/ bottom（底部）/ left（左侧）/ right（右侧）\n",
         "# Session floating toolbar dock position: auto (default) / top / bottom / left / right\n"
+    )
+}
+
+static HOST_POPUP_DOCK_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicU8> =
+    std::sync::OnceLock::new();
+
+fn host_popup_dock_cell() -> &'static std::sync::atomic::AtomicU8 {
+    HOST_POPUP_DOCK_RUNTIME
+        .get_or_init(|| std::sync::atomic::AtomicU8::new(settings().host_popup_dock.to_u8()))
+}
+
+pub fn host_popup_dock() -> HostPopupDock {
+    HostPopupDock::from_u8(host_popup_dock_cell().load(AtomicOrdering::Acquire))
+}
+
+pub fn set_runtime_host_popup_dock(dock: HostPopupDock) {
+    host_popup_dock_cell().store(dock.to_u8(), AtomicOrdering::Release);
+}
+
+pub fn save_host_popup_dock(dock: HostPopupDock) -> Result<()> {
+    set_runtime_host_popup_dock(dock);
+    edit(|doc| {
+        put_host_popup_dock(doc, dock);
+        Ok(())
+    })
+}
+
+fn put_host_popup_dock(doc: &mut DocumentMut, dock: HostPopupDock) {
+    put_setting(
+        doc,
+        "host_popup_dock",
+        toml_edit::value(dock.as_code()),
+        host_popup_dock_note,
+    );
+}
+
+fn host_popup_dock_note() -> String {
+    tr!(
+        "# 被控端状态浮窗停靠位置：bottom_right（右下角，默认）/ bottom_center（底部居中）\n",
+        "# Host control popup dock position: bottom_right (default) / bottom_center\n"
+    )
+}
+
+static SCROLL_STYLE_RUNTIME: std::sync::OnceLock<std::sync::atomic::AtomicU8> =
+    std::sync::OnceLock::new();
+
+fn scroll_style_cell() -> &'static std::sync::atomic::AtomicU8 {
+    SCROLL_STYLE_RUNTIME
+        .get_or_init(|| std::sync::atomic::AtomicU8::new(settings().scroll_style.to_u8()))
+}
+
+pub fn scroll_style() -> ScrollStylePref {
+    ScrollStylePref::from_u8(scroll_style_cell().load(AtomicOrdering::Acquire))
+}
+
+pub fn set_runtime_scroll_style(style: ScrollStylePref) {
+    scroll_style_cell().store(style.to_u8(), AtomicOrdering::Release);
+}
+
+pub fn save_scroll_style(style: ScrollStylePref) -> Result<()> {
+    set_runtime_scroll_style(style);
+    edit(|doc| {
+        put_scroll_style(doc, style);
+        Ok(())
+    })
+}
+
+fn put_scroll_style(doc: &mut DocumentMut, style: ScrollStylePref) {
+    put_setting(
+        doc,
+        "scroll_style",
+        toml_edit::value(style.as_code()),
+        scroll_style_note,
+    );
+}
+
+fn scroll_style_note() -> String {
+    tr!(
+        "# 原始大小（1:1）模式滚屏方式：auto（自动，默认）/ bar（滚动条）/ edge（边缘滚动）\n",
+        "# Scroll style in native (1:1) scale mode: auto (default) / bar / edge\n"
+    )
+}
+
+static WINDOW_SIZE_RUNTIME: std::sync::OnceLock<std::sync::Mutex<Option<(u32, u32)>>> =
+    std::sync::OnceLock::new();
+
+fn window_size_cell() -> &'static std::sync::Mutex<Option<(u32, u32)>> {
+    WINDOW_SIZE_RUNTIME.get_or_init(|| {
+        let s = settings();
+        let initial = match (s.window_width, s.window_height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+            _ => None,
+        };
+        std::sync::Mutex::new(initial)
+    })
+}
+
+pub fn window_size() -> Option<(u32, u32)> {
+    *window_size_cell().lock().unwrap()
+}
+
+pub fn save_window_size(width: u32, height: u32) -> Result<()> {
+    if width == 0 || height == 0 {
+        return Ok(());
+    }
+    {
+        let mut g = window_size_cell().lock().unwrap();
+        if *g == Some((width, height)) {
+            return Ok(());
+        }
+        *g = Some((width, height));
+    }
+    edit(|doc| {
+        put_window_size(doc, width, height);
+        Ok(())
+    })
+}
+
+fn put_window_size(doc: &mut DocumentMut, width: u32, height: u32) {
+    put_setting(
+        doc,
+        "window_width",
+        toml_edit::value(i64::from(width)),
+        window_size_note,
+    );
+    put_setting(
+        doc,
+        "window_height",
+        toml_edit::value(i64::from(height)),
+        || String::new(),
+    );
+}
+
+fn window_size_note() -> String {
+    tr!(
+        "# 控制台主窗口上次记忆的宽高（逻辑像素）\n",
+        "# Last saved main console window size (logical pixels)\n"
     )
 }
 

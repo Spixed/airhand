@@ -7,15 +7,10 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextWatcher
-import android.transition.ChangeBounds
-import android.transition.Fade
-import android.transition.TransitionManager
-import android.transition.TransitionSet
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
-import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -85,7 +80,6 @@ internal class ConnectTabView(
     private lateinit var connectTitle: TextView
     private lateinit var connectHint: TextView
     private lateinit var codeField: CodeField
-    private lateinit var errorView: TextView
     private lateinit var viewOnlyChip: LensButton
     private lateinit var pasteBtn: LensButton
     private lateinit var connectBtn: LensButton
@@ -97,7 +91,6 @@ internal class ConnectTabView(
 
     private var ignoringCodeWatch = false
     private var isWideLayout = false
-    private var isCodeFieldError = false
     private var lastDevicesRenderKey: Any? = null
     private var lastActiveKey: Any? = null
     private var lastProblemKey: Any? = null
@@ -201,6 +194,7 @@ internal class ConnectTabView(
             scheme,
             theme,
             selected = viewOnly,
+            icon = NativeUi.Icons.eye(ctx, if (viewOnly) scheme.onAccent else scheme.textPrimary),
         ) {
             viewOnly = !viewOnly
             NativeUi.styleChipButton(viewOnlyChip, viewOnly, scheme, theme, enabled = true)
@@ -238,8 +232,6 @@ internal class ConnectTabView(
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
-                    // 彻底禁用系统原生 EditText.setError 气泡
-                    if (error != null) setError(null)
                     if (ignoringCodeWatch) return
                     val digits = code().filter { it.isDigit() }.take(6)
                     if (digits != codeText) {
@@ -275,11 +267,6 @@ internal class ConnectTabView(
         }
         cardCol.addView(codeWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        errorView = NativeUi.makeText(ctx, "", 13f, scheme.danger)
-        errorView.setPadding(dp(2f), dp(10f), dp(2f), 0)
-        errorView.visibility = View.GONE
-        cardCol.addView(errorView)
-
         val btnRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -295,6 +282,9 @@ internal class ConnectTabView(
             NativeUi.Icons.paste(ctx, scheme.textPrimary),
         ) {
             onPasteInvite()
+        }.apply {
+            val hp = dp(12f)
+            setPadding(hp, dp(10f), hp, dp(10f))
         }
         connectBtn = NativeUi.makeButton(
             ctx,
@@ -302,6 +292,7 @@ internal class ConnectTabView(
             scheme,
             theme,
             NativeUi.ButtonStyle.PRIMARY,
+            NativeUi.Icons.connect(ctx, scheme.onAccent),
         ) {
             connect(codeText)
         }
@@ -414,8 +405,22 @@ internal class ConnectTabView(
         connectTitle.setTextColor(scheme.textPrimary)
         connectHint.setTextColor(scheme.textSecondary)
         codeField.applyTheme(theme)
-        applyCodeFieldPalette(isCodeFieldError)
-        errorView.setTextColor(scheme.danger)
+        codeField.palette(
+            CodeField.Palette(
+                QingwanPalette.Light.surfaceTrack,
+                QingwanPalette.Light.border,
+                QingwanPalette.Light.accent,
+                QingwanPalette.Light.danger,
+                QingwanPalette.Light.textPrimary,
+            ),
+            CodeField.Palette(
+                QingwanPalette.Dark.surfaceTrack,
+                QingwanPalette.Dark.border,
+                QingwanPalette.Dark.accent,
+                QingwanPalette.Dark.danger,
+                QingwanPalette.Dark.textPrimary,
+            ),
+        )
         NativeUi.styleChipButton(viewOnlyChip, viewOnly, scheme, theme, enabled = true)
         devicesHeader.setTextColor(scheme.textSecondary)
 
@@ -473,49 +478,15 @@ internal class ConnectTabView(
         updateConnectControls()
     }
 
-    private fun applyCodeFieldPalette(isError: Boolean) {
-        val src = if (dark) QingwanPalette.Dark else QingwanPalette.Light
-        val outline = if (isError) src.danger else src.border
-        val accent = if (isError) src.danger else src.accent
-        val pal = CodeField.Palette(src.surfaceTrack, outline, accent, src.danger, src.textPrimary)
-        codeField.palette(pal, pal)
-        if (codeField.error != null) codeField.setError(null)
-    }
-
     private fun updateConnectControls() {
         val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
         val connectingThis = busyCode != null && busyCode == Code.parse(codeText)
         val showErr = errorText != null && (errorCode == null || errorCode == codeText || codeText.isEmpty())
 
-        if (isCodeFieldError != showErr) {
-            isCodeFieldError = showErr
-            applyCodeFieldPalette(showErr)
-        } else if (codeField.error != null) {
-            codeField.setError(null)
-        }
-
-        val wasVisible = errorView.visibility == View.VISIBLE
-        if (showErr != wasVisible) {
-            val transition = TransitionSet()
-                .addTransition(ChangeBounds())
-                .addTransition(Fade())
-                .setDuration(220L)
-                .setInterpolator(DecelerateInterpolator())
-            TransitionManager.beginDelayedTransition(connectCard, transition)
-            if (showErr) {
-                errorView.text = errorText.orEmpty()
-                errorView.visibility = View.VISIBLE
-                errorView.alpha = 0f
-                errorView.translationY = -NativeUi.dpf(context, 6f)
-                errorView.animate().alpha(1f).translationY(0f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start()
-            } else {
-                errorView.animate().cancel()
-                errorView.alpha = 0f
-                errorView.translationY = 0f
-                errorView.visibility = View.GONE
-            }
-        } else if (showErr) {
-            errorView.text = errorText.orEmpty()
+        if (showErr) {
+            codeField.error = errorText
+        } else {
+            codeField.clearError()
         }
 
         NativeUi.setButtonLabel(
@@ -535,7 +506,6 @@ internal class ConnectTabView(
             scheme,
             theme,
             enabled = codeText.length == 6 && busyCode == null,
-            disabledAlpha = 0.62f,
         )
         codeField.isEnabled = busyCode == null
     }
@@ -795,7 +765,7 @@ internal class ConnectTabView(
             val kind = OsKind.of(os)
             val (bgColor, iconColor) = when (kind) {
                 OsKind.WINDOWS, OsKind.MAC, OsKind.LINUX -> if (dark) {
-                    QingwanPalette.withAlpha(QingwanPalette.BRIGHT, 0.16f) to QingwanPalette.BRIGHT
+                    QingwanPalette.withAlpha(scheme.accent, 0.16f) to scheme.accent
                 } else {
                     QingwanPalette.withAlpha(QingwanPalette.MID, 0.14f) to QingwanPalette.MID
                 }

@@ -29,6 +29,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
     MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CAPITAL,
+    VK_NUMLOCK,
 };
 use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -61,6 +62,8 @@ pub struct WinInjector {
     batch: Vec<INPUT>,
     admin_uac: bool,
     expected_caps: Option<bool>,
+    expected_num_lock: Option<bool>,
+    saved_num_lock: Option<bool>,
     sas_requested: bool,
 }
 
@@ -84,11 +87,46 @@ impl WinInjector {
             self.batch.push(keybd(VK_CAPITAL.0, 0, KEYEVENTF_KEYUP));
         }
     }
+
+    fn sync_num_lock_if_needed(&mut self, want: bool) {
+        let host_on = unsafe { (GetKeyState(VK_NUMLOCK.0 as i32) & 1) != 0 };
+        if num_lock_mismatch_needs_toggle(host_on, want) {
+            if self.saved_num_lock.is_none() {
+                self.saved_num_lock = Some(host_on);
+            }
+            self.batch.push(keybd(VK_NUMLOCK.0, 0, KEYEVENTF_EXTENDEDKEY));
+            self.batch
+                .push(keybd(VK_NUMLOCK.0, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+        }
+    }
 }
 
 /// 纯函数判定宿主机 `GetKeyState(VK_CAPITAL)` 与控制端 Caps Lock 状态是否反转，需补发一次切换脉冲。
 pub(crate) fn caps_mismatch_needs_toggle(host_caps_on: bool, controller_caps_on: bool) -> bool {
     host_caps_on != controller_caps_on
+}
+
+/// 纯函数判定宿主机 `GetKeyState(VK_NUMLOCK)` 与期望 NumLock 状态是否不一致，需补发一次切换脉冲。
+pub(crate) fn num_lock_mismatch_needs_toggle(host_num_on: bool, want_num_on: bool) -> bool {
+    host_num_on != want_num_on
+}
+
+/// 是否为小键盘数字键（用于首次连接时确保 NumLock 处于正确可用状态，避免数字变方向键）。
+fn is_numpad_digit_key(code: &str) -> bool {
+    matches!(
+        code,
+        "Numpad0"
+            | "Numpad1"
+            | "Numpad2"
+            | "Numpad3"
+            | "Numpad4"
+            | "Numpad5"
+            | "Numpad6"
+            | "Numpad7"
+            | "Numpad8"
+            | "Numpad9"
+            | "NumpadDecimal"
+    )
 }
 
 /// 动态完整性级别判定：目标窗口 RID 是否严格高于当前宿主机桌面（`explorer.exe`）。
@@ -270,9 +308,25 @@ impl WinInjector {
                             let host_on = unsafe { (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 };
                             self.expected_caps = Some(!host_on);
                         }
+                        if code == "NumLock" {
+                            let host_on = unsafe { (GetKeyState(VK_NUMLOCK.0 as i32) & 1) != 0 };
+                            self.expected_num_lock = Some(!host_on);
+                            self.keys.insert(k);
+                            self.batch.push(keybd(VK_NUMLOCK.0, 0, KEYEVENTF_EXTENDEDKEY));
+                            continue;
+                        }
+                        if is_numpad_digit_key(code) && self.expected_num_lock.is_none() {
+                            // 首次使用小键盘数字键时确保 NumLock 为开启状态（断连释放时还原原始状态）
+                            self.expected_num_lock = Some(true);
+                            self.sync_num_lock_if_needed(true);
+                        }
                         self.keys.insert(k);
                     } else if !self.keys.remove(&k) {
                         // 没按下过的键不发送抬起，避免干扰本地用户
+                        continue;
+                    } else if code == "NumLock" {
+                        self.batch
+                            .push(keybd(VK_NUMLOCK.0, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
                         continue;
                     }
                     self.batch.push(key_input(k, *down));
@@ -290,6 +344,10 @@ impl WinInjector {
                 }
                 InputEvent::ReleaseAll => {
                     self.expected_caps = None;
+                    if let Some(orig) = self.saved_num_lock.take() {
+                        self.sync_num_lock_if_needed(orig);
+                    }
+                    self.expected_num_lock = None;
                     self.push_release_all();
                 }
                 // 桌面被控端不声明触摸和系统操作（HostHello），控制端不会发
@@ -1201,6 +1259,16 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
                     );
                     continue;
                 }
+                // 本地实体键鼠操作后 1.5s 抢占窗口：期间暂停注入非释放类远端输入，避免抢夺操作权
+                if crate::host::input_guard::local_input_preempting(batch.release_only) {
+                    poll_popup_passthrough(
+                        &mut passthrough,
+                        &popup_ops,
+                        now,
+                        current_cursor_point(),
+                    );
+                    continue;
+                }
                 process_batch_with(
                     &batch,
                     now,
@@ -1270,6 +1338,18 @@ mod tests {
         assert!(caps_mismatch_needs_toggle(false, true));
         assert!(!caps_mismatch_needs_toggle(true, true));
         assert!(!caps_mismatch_needs_toggle(false, false));
+    }
+
+    #[test]
+    fn issue_187_num_lock_mismatch_and_numpad_detection() {
+        assert!(num_lock_mismatch_needs_toggle(false, true));
+        assert!(num_lock_mismatch_needs_toggle(true, false));
+        assert!(!num_lock_mismatch_needs_toggle(true, true));
+        assert!(!num_lock_mismatch_needs_toggle(false, false));
+        assert!(is_numpad_digit_key("Numpad0"));
+        assert!(is_numpad_digit_key("NumpadDecimal"));
+        assert!(!is_numpad_digit_key("KeyA"));
+        assert!(!is_numpad_digit_key("NumLock"));
     }
 
     #[test]

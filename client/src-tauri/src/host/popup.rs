@@ -15,6 +15,7 @@ use tauri::{
 };
 use tracing::warn;
 
+use crate::config::HostPopupDock;
 use crate::status::StatusHub;
 
 pub const HOST_POPUP_LABEL: &str = "host-popup";
@@ -109,6 +110,41 @@ pub fn bottom_right_position(width: i32, height: i32, area: WorkArea) -> (i32, i
     clamp_to_work_area(x, y, width, height, area)
 }
 
+/// 计算底部居中停靠坐标（含边距，已做工作区钳制）。
+pub fn bottom_center_position(width: i32, height: i32, area: WorkArea) -> (i32, i32) {
+    let x = area.left + (area.width() - width) / 2;
+    let y = area.bottom - height - POPUP_MARGIN;
+    clamp_to_work_area(x, y, width, height, area)
+}
+
+/// 按停靠模式与 DPI 缩放计算物理像素坐标。
+pub fn dock_position_scaled(
+    dock: HostPopupDock,
+    logical_width: i32,
+    logical_height: i32,
+    scale_factor: f64,
+    area: WorkArea,
+) -> (i32, i32) {
+    match dock {
+        HostPopupDock::BottomRight => {
+            bottom_right_position_scaled(logical_width, logical_height, scale_factor, area)
+        }
+        HostPopupDock::BottomCenter => {
+            let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+                scale_factor
+            } else {
+                1.0
+            };
+            let phys_w = (logical_width as f64 * scale).round() as i32;
+            let phys_h = (logical_height as f64 * scale).round() as i32;
+            let phys_margin = (POPUP_MARGIN as f64 * scale).round() as i32;
+            let x = area.left + (area.width() - phys_w) / 2;
+            let y = area.bottom - phys_h - phys_margin;
+            clamp_to_work_area(x, y, phys_w, phys_h, area)
+        }
+    }
+}
+
 /// 计算右下角停靠坐标（逻辑尺寸按显示器 `scale_factor` 换算为物理坐标，含边距并钳制在工作区内）。
 pub fn bottom_right_position_scaled(
     logical_width: i32,
@@ -149,6 +185,57 @@ pub fn anchor_bottom_right_on_resize(
     clamp_to_work_area(target_x, target_y, new_w, new_h, area)
 }
 
+/// 缩放浮窗时按停靠模式锚定基准边（右下角模式保持右下角不动；底部居中模式保持水平中心与底边不动）。
+pub fn anchor_for_dock_on_resize(
+    dock: HostPopupDock,
+    old_x: i32,
+    old_y: i32,
+    old_w: i32,
+    old_h: i32,
+    new_w: i32,
+    new_h: i32,
+    area: WorkArea,
+) -> (i32, i32) {
+    match dock {
+        HostPopupDock::BottomRight => {
+            anchor_bottom_right_on_resize(old_x, old_y, old_w, old_h, new_w, new_h, area)
+        }
+        HostPopupDock::BottomCenter => {
+            let target_x = old_x + (old_w - new_w) / 2;
+            let target_y = old_y + old_h - new_h;
+            clamp_to_work_area(target_x, target_y, new_w, new_h, area)
+        }
+    }
+}
+
+/// 切换停靠位置并立即把已显示的浮窗移动到新锚点。
+pub fn set_dock(app: &AppHandle, dock: HostPopupDock) {
+    let _ = crate::config::save_host_popup_dock(dock);
+    let app_h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_h.get_webview_window(HOST_POPUP_LABEL) {
+            let area = primary_work_area(&app_h);
+            let scale = window
+                .scale_factor()
+                .ok()
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(1.0);
+            POPUP_SCALE_MILLI.store((scale * 1000.0).round() as u32, Ordering::Release);
+            let (lw, lh) = if let Ok(sz) = window.inner_size() {
+                (
+                    (sz.width as f64 / scale).round() as i32,
+                    (sz.height as f64 / scale).round() as i32,
+                )
+            } else {
+                (POPUP_OUTER_WIDTH, POPUP_OUTER_HEIGHT)
+            };
+            let (px, py) = dock_position_scaled(dock, lw, lh, scale, area);
+            let _ = window.set_position(PhysicalPosition::new(px, py));
+            let _ = window.emit("host-popup-dock-changed", dock);
+        }
+    });
+}
+
 pub fn resize_popup(app: &AppHandle, width: f64, height: f64) {
     if !width.is_finite() || !height.is_finite() {
         return;
@@ -167,9 +254,11 @@ pub fn resize_popup(app: &AppHandle, width: f64, height: f64) {
             POPUP_SCALE_MILLI.store((scale * 1000.0).round() as u32, Ordering::Release);
             let new_phys_w = (w_logical * scale).round() as i32;
             let new_phys_h = (h_logical * scale).round() as i32;
+            let dock = crate::config::host_popup_dock();
 
             if let (Ok(pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) {
-                let (cx, cy) = anchor_bottom_right_on_resize(
+                let (cx, cy) = anchor_for_dock_on_resize(
+                    dock,
                     pos.x,
                     pos.y,
                     old_size.width as i32,
@@ -277,7 +366,8 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     }
 
     let scale = primary_scale_factor(app);
-    let (dx, dy) = bottom_right_position_scaled(w, h, scale, area);
+    let dock = crate::config::host_popup_dock();
+    let (dx, dy) = dock_position_scaled(dock, w, h, scale, area);
     let lx = dx as f64 / scale;
     let ly = dy as f64 / scale;
 
@@ -298,6 +388,7 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     .resizable(false)
     .closable(false)
     .skip_taskbar(true)
+    .focused(false)
     .visible(false);
 
     let window = match builder.build() {
@@ -314,10 +405,16 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(scale);
     POPUP_SCALE_MILLI.store((actual_scale * 1000.0).round() as u32, Ordering::Release);
-    let (px, py) = bottom_right_position_scaled(w, h, actual_scale, area);
+    let (px, py) = dock_position_scaled(dock, w, h, actual_scale, area);
     let _ = window.set_size(LogicalSize::new(w as f64, h as f64));
     let _ = window.set_position(PhysicalPosition::new(px, py));
     apply_protection(&window, area, true);
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        win_impl::init_passthrough_and_no_activate(hwnd.0 as isize);
+        win_impl::show_no_activate(hwnd.0 as isize);
+    }
+    #[cfg(not(windows))]
     let _ = window.show();
 
     // 不在 WindowEvent::Moved 中调用 SetWindowPos / set_position，允许用户在主工作区内自由拖动；
@@ -436,11 +533,34 @@ mod win_impl {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetCursorPos, GetWindowLongW, GetWindowRect, HWND_TOPMOST, IsWindow,
-        SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity,
-        SetWindowLongW, SetWindowPos, SystemParametersInfoW,
+        SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED,
-        WS_EX_TRANSPARENT,
+        WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
     };
+
+    /// 创建浮窗首帧即开启 WS_EX_NOACTIVATE + WS_EX_LAYERED | WS_EX_TRANSPARENT，
+    /// 确保透明外框在 JS 上报 hit rect 前就完全点击穿透且永不抢夺焦点。
+    pub fn init_passthrough_and_no_activate(raw_hwnd: isize) {
+        let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+        unsafe {
+            let cur_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let next_style = cur_style
+                | (WS_EX_NOACTIVATE.0 as i32)
+                | (WS_EX_LAYERED.0 as i32)
+                | (WS_EX_TRANSPARENT.0 as i32);
+            if next_style != cur_style {
+                let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_style);
+            }
+        }
+    }
+
+    pub fn show_no_activate(raw_hwnd: isize) {
+        let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
 
     pub fn sync_hit_passthrough(raw_hwnd: isize, scale: f64) {
         if REMOTE_PASSTHROUGH_ACTIVE.load(Ordering::Acquire) {
@@ -497,6 +617,10 @@ mod win_impl {
     pub fn protect(raw_hwnd: isize, _area: WorkArea) {
         let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
         unsafe {
+            let cur_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            if (cur_style & (WS_EX_NOACTIVATE.0 as i32)) == 0 {
+                let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, cur_style | (WS_EX_NOACTIVATE.0 as i32));
+            }
             // 禁止远程屏幕采集捕获宿主机安全浮窗
             if !crate::dev_ui_test_enabled() {
                 let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
@@ -589,5 +713,22 @@ mod tests {
         assert!(!point_in_hit_rect(1000, 500, 1.5, card, 1010, 510));
         assert!(point_in_hit_rect(1000, 500, 1.5, card, 1040, 1080));
         assert!(!point_in_hit_rect(1000, 500, 1.5, card, 1040, 1060));
+
+        // 底部居中停靠与缩放锚定
+        let (cx, cy) = bottom_center_position(344, 182, area);
+        assert_eq!((cx, cy), ((1920 - 344) / 2, 1040 - 182 - POPUP_MARGIN));
+        let (acx, acy) = anchor_for_dock_on_resize(
+            HostPopupDock::BottomCenter,
+            788,
+            850,
+            344,
+            182,
+            260,
+            42,
+            area,
+        );
+        assert_eq!((acx + 130, acy + 42), (788 + 172, 850 + 182));
+        let (dcx, dcy) = dock_position_scaled(HostPopupDock::BottomCenter, 360, 180, 1.0, area);
+        assert_eq!((dcx, dcy), ((1920 - 360) / 2, 1040 - 180 - POPUP_MARGIN));
     }
 }

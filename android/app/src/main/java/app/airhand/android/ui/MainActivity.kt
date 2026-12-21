@@ -250,6 +250,7 @@ class MainActivity : ComponentActivity() {
         if (isWideLayout) {
             shellContainer.orientation = LinearLayout.HORIZONTAL
             navRail.setVertical(true)
+            navRail.capsule(false)
             navRail.setHeightDp(72f)
             navRail.layoutParams = FrameLayout.LayoutParams(dp(72f), dp(248f), Gravity.CENTER_VERTICAL)
             shellContainer.addView(navWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -257,11 +258,15 @@ class MainActivity : ComponentActivity() {
         } else {
             shellContainer.orientation = LinearLayout.VERTICAL
             navRail.setVertical(false)
+            navRail.capsule(true)
             navRail.setHeightDp(58f)
             navRail.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
             shellContainer.addView(contentHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             shellContainer.addView(navWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        val scheme = QingwanPalette.resolve(currentDark)
+        NativeUi.styleNavRail(navRail, scheme, MotionPresets.componentThemeFor(currentDark))
+        navRail.stroke(scheme.border, 1f)
     }
 
     private fun applyInsets() {
@@ -310,6 +315,8 @@ class MainActivity : ComponentActivity() {
 
         refreshNavIcons()
         NativeUi.styleNavRail(navRail, scheme, theme)
+        navRail.capsule(!isWideLayout)
+        navRail.stroke(scheme.border, 1f)
 
         connectTab.applyTheme(dark)
         shareTab.applyTheme(dark)
