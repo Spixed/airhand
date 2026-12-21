@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -75,6 +76,8 @@ internal class ShareTabView(
     private var lastPermsKey: Any? = null
     private var isWideLayout = false
 
+    private lateinit var headerBar: LinearLayout
+    private lateinit var headerDivider: View
     private lateinit var bodySlot: LinearLayout
 
     // 长期复用引用
@@ -123,19 +126,43 @@ internal class ShareTabView(
     private lateinit var permsSlot: LinearLayout
 
     init {
-        clipChildren = false
-        clipToPadding = false
+        clipChildren = true
+        clipToPadding = true
+        val rootCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = true
+            clipToPadding = true
+        }
+        headerBar = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            translationZ = NativeUi.dpf(context, 2f)
+            outlineProvider = null
+            setBackgroundColor(scheme.background)
+        }
+        headerDivider = View(context).apply {
+            setBackgroundColor(scheme.border)
+            alpha = 0f
+        }
         scroll.clipChildren = true
         scroll.clipToPadding = true
+        scroll.outlineProvider = ViewOutlineProvider.BOUNDS
+        scroll.clipToOutline = true
         scroll.isFillViewport = true
         scroll.overScrollMode = View.OVER_SCROLL_ALWAYS
+        scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            headerDivider.alpha = if (scrollY > 0) 1f else 0f
+        }
 
         container.orientation = LinearLayout.VERTICAL
-        container.clipChildren = false
-        container.clipToPadding = false
+        container.clipChildren = true
+        container.clipToPadding = true
         container.setPadding(0, 0, 0, NativeUi.dp(context, 32f))
         scroll.addView(container, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(scroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        rootCol.addView(headerBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        rootCol.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(rootCol, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         buildStaticLayout()
         refreshPermissions(bind = false)
@@ -149,7 +176,8 @@ internal class ShareTabView(
 
         pageTitle = NativeUi.makeText(ctx, ctx.getString(R.string.share_title), 20f, scheme.textPrimary, bold = true)
         pageTitle.setPadding(dp(20f), dp(18f), dp(20f), dp(10f))
-        container.addView(pageTitle)
+        headerBar.addView(pageTitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        headerBar.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
 
         // 允许远程协助总开关（与 desc 严格左对齐在 4dp 基线）
         assistCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 12f, paddingV = 6f)
@@ -537,6 +565,8 @@ internal class ShareTabView(
         scheme = QingwanPalette.resolve(isDark)
         theme = MotionPresets.componentThemeFor(isDark)
 
+        headerBar.setBackgroundColor(scheme.background)
+        headerDivider.setBackgroundColor(scheme.border)
         pageTitle.setTextColor(scheme.textPrimary)
         NativeUi.applyCardStyle(assistCard, scheme, theme)
         assistRow.applyTheme(theme)
@@ -576,7 +606,7 @@ internal class ShareTabView(
     }
 
     fun setTopPadding(topPx: Int) {
-        container.setPadding(0, topPx, 0, NativeUi.dp(context, 32f))
+        headerBar.setPadding(0, topPx, 0, 0)
     }
 
     fun updateState(h: HostStatus, p: SavedPairing?, s: AppSettings) {

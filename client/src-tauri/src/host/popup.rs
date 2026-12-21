@@ -78,6 +78,19 @@ pub fn point_in_hit_rect(
     px >= l && px < r && py >= t && py < b
 }
 
+pub fn should_popup_be_transparent(
+    remote_passthrough_active: bool,
+    local_mouse_active: bool,
+    inside_hit_rect: bool,
+    lbutton_down: bool,
+    currently_transparent: bool,
+) -> bool {
+    if remote_passthrough_active || !local_mouse_active {
+        return true;
+    }
+    !(inside_hit_rect || (lbutton_down && !currently_transparent))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkArea {
     pub left: i32,
@@ -341,8 +354,11 @@ fn apply_protection(window: &WebviewWindow, area: WorkArea, clamp_position: bool
 
     #[cfg(windows)]
     if let Ok(hwnd) = window.hwnd() {
-        POPUP_HWND.store(hwnd.0 as isize, Ordering::Release);
-        win_impl::protect(hwnd.0 as isize, area);
+        let raw = hwnd.0 as isize;
+        POPUP_HWND.store(raw, Ordering::Release);
+        win_impl::protect(raw, area);
+        let scale = (POPUP_SCALE_MILLI.load(Ordering::Acquire) as f64 / 1000.0).max(0.5);
+        win_impl::sync_hit_passthrough(raw, scale);
     }
 
     #[cfg(target_os = "macos")]
@@ -527,16 +543,19 @@ async fn maybe_hit_tick(enabled: bool, tick: &mut tokio::time::Interval) {
 
 #[cfg(windows)]
 mod win_impl {
-    use super::{HIT_RECT, REMOTE_PASSTHROUGH_ACTIVE, WorkArea, point_in_hit_rect};
+    use super::{
+        HIT_RECT, REMOTE_PASSTHROUGH_ACTIVE, WorkArea, point_in_hit_rect,
+        should_popup_be_transparent,
+    };
     use std::sync::atomic::Ordering;
     use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetCursorPos, GetWindowLongW, GetWindowRect, HWND_TOPMOST, IsWindow,
-        SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+        SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowDisplayAffinity,
+        SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
     };
 
     /// 创建浮窗首帧即开启 WS_EX_NOACTIVATE + WS_EX_LAYERED | WS_EX_TRANSPARENT，
@@ -563,34 +582,55 @@ mod win_impl {
     }
 
     pub fn sync_hit_passthrough(raw_hwnd: isize, scale: f64) {
-        if REMOTE_PASSTHROUGH_ACTIVE.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(hit) = *HIT_RECT.lock().unwrap() else {
-            return;
-        };
         let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
         if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
             return;
         }
-        let mut wr = RECT::default();
-        let mut pt = POINT::default();
-        if unsafe { GetWindowRect(hwnd, &mut wr).is_err() || GetCursorPos(&mut pt).is_err() } {
-            return;
-        }
-        let inside = point_in_hit_rect(wr.left, wr.top, scale, hit, pt.x, pt.y);
-        let lbutton_down = (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16 & 0x8000) != 0;
+        let remote_active = REMOTE_PASSTHROUGH_ACTIVE.load(Ordering::Acquire);
+        let local_active = crate::host::input_guard::is_local_mouse_active();
         let cur_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+        let cur_layered = (cur_style & (WS_EX_LAYERED.0 as i32)) != 0;
         let cur_transparent = (cur_style & (WS_EX_TRANSPARENT.0 as i32)) != 0;
-        let want_transparent = !inside && !(lbutton_down && !cur_transparent);
-        if want_transparent != cur_transparent {
-            let next_style = if want_transparent {
-                cur_style | (WS_EX_LAYERED.0 as i32) | (WS_EX_TRANSPARENT.0 as i32)
-            } else {
-                cur_style & !(WS_EX_TRANSPARENT.0 as i32)
-            };
+
+        let (inside, lbutton_down) = if !remote_active && local_active {
+            let hit_opt = *HIT_RECT.lock().unwrap();
+            let mut wr = RECT::default();
+            let mut pt = POINT::default();
+            let inside = hit_opt.is_some_and(|hit| {
+                (unsafe { GetWindowRect(hwnd, &mut wr).is_ok() && GetCursorPos(&mut pt).is_ok() })
+                    && point_in_hit_rect(wr.left, wr.top, scale, hit, pt.x, pt.y)
+            });
+            let lbutton_down =
+                (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16 & 0x8000) != 0;
+            (inside, lbutton_down)
+        } else {
+            (false, false)
+        };
+
+        let want_transparent = should_popup_be_transparent(
+            remote_active,
+            local_active,
+            inside,
+            lbutton_down,
+            cur_transparent,
+        );
+        let next_style = if want_transparent {
+            cur_style | (WS_EX_LAYERED.0 as i32) | (WS_EX_TRANSPARENT.0 as i32)
+        } else {
+            (cur_style | (WS_EX_LAYERED.0 as i32)) & !(WS_EX_TRANSPARENT.0 as i32)
+        };
+        if next_style != cur_style || (want_transparent && (!cur_layered || !cur_transparent)) {
             unsafe {
                 let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_style);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
             }
         }
     }
@@ -730,5 +770,17 @@ mod tests {
         assert_eq!((acx + 130, acy + 42), (788 + 172, 850 + 182));
         let (dcx, dcy) = dock_position_scaled(HostPopupDock::BottomCenter, 360, 180, 1.0, area);
         assert_eq!((dcx, dcy), ((1920 - 360) / 2, 1040 - 180 - POPUP_MARGIN));
+    }
+
+    #[test]
+    fn popup_defaults_to_transparent_and_only_activates_for_local_mouse() {
+        assert!(should_popup_be_transparent(false, false, true, false, true));
+        assert!(should_popup_be_transparent(true, true, true, true, false));
+        assert!(should_popup_be_transparent(false, true, false, false, true));
+        assert!(!should_popup_be_transparent(false, true, true, false, true));
+        assert!(!should_popup_be_transparent(false, true, false, true, false));
+        assert!(should_popup_be_transparent(false, true, false, true, true));
+        assert!(should_popup_be_transparent(false, false, false, true, false));
+        assert!(should_popup_be_transparent(true, true, false, true, false));
     }
 }

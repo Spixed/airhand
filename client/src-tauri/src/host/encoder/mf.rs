@@ -101,8 +101,36 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
     }
 }
 
-/// 硬件编码器能力实测探测超时（拦截仅支持解码不支持编码、或初始化/试编码卡死的核显驱动，如部分 Intel UHD AV1）。
-const HARDWARE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// 硬件编码器能力实测探测超时：放宽至 8s，避免笔记本混合显卡模式下独显休眠冷唤醒
+/// （首次 D3D11CreateDevice / 激活 NVENC AV1 MFT / 试编关键帧）误触发超时导致永久漏判 AV1。
+const HARDWARE_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// 枚举指定编码格式的硬件 MFT；若默认偏好下未列举出任何 NVIDIA 候选（常见于混合显卡核显默认），
+/// 在当前线程临时切换高性能显卡偏好后补枚举并按 `(name, luid)` 去重。
+fn enum_hardware_for_probe(codec: Codec) -> Vec<IMFActivate> {
+    let mut list = enum_hardware(codec);
+    let has_nvidia = list.iter().any(|a| {
+        let name = friendly_name(a);
+        let luid = unsafe { a.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }.ok();
+        let vid = luid.and_then(find_adapter_by_luid).map(|(_, v)| v);
+        classify_vendor(&name, vid) == GpuVendor::Nvidia
+    });
+    if !has_nvidia {
+        let hp_list = with_high_performance_gpu(|| enum_hardware(codec));
+        for act in hp_list {
+            let name = friendly_name(&act);
+            let luid = unsafe { act.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }.ok();
+            let dup = list.iter().any(|existing| {
+                friendly_name(existing) == name
+                    && unsafe { existing.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }.ok() == luid
+            });
+            if !dup {
+                list.push(act);
+            }
+        }
+    }
+    list
+}
 
 /// 在独立线程执行探测并在超时后立即返回 `None`，避免主流程或启动探测被异常驱动永久阻塞。
 fn run_with_timeout<T: Send + 'static>(
@@ -120,33 +148,51 @@ fn run_with_timeout<T: Send + 'static>(
 }
 
 pub fn has_hardware(codec: Codec) -> bool {
-    let list = enum_hardware(codec);
+    let list = enum_hardware_for_probe(codec);
     if list.is_empty() {
+        tracing::warn!(
+            ?codec,
+            "no hardware encoder MFT enumerated (including high-performance GPU preference)"
+        );
         return false;
     }
+    let candidate_names: Vec<String> = list.iter().map(friendly_name).collect();
     match codec {
         Codec::H264 => true,
-        // 对 HEVC / AV1 启动前做带 3s 超时的实际建编码器/试编码探测：
-        // 拦截驱动假列举（如仅支持 AV1 解码的 Intel UHD 核显或异常阻塞的 MFT），
-        // 探测失败或超时时返回 false，由 available_codecs() 自动回退 H.265 / H.264。
+        // 对 HEVC / AV1 启动前做带 8s 超时的实际建编码器/试编码探测：
+        // 拦截驱动假列举（如仅支持 AV1 解码的核显或异常阻塞的 MFT），
+        // 探测失败或超时时输出详细日志并返回 false，由 available_codecs() 自动回退 H.265 / H.264。
         Codec::H265 | Codec::AV1 | Codec::Unknown(_) => {
+            let started = Instant::now();
             match run_with_timeout(HARDWARE_PROBE_TIMEOUT, move || {
-                MfEncoder::open_probe(codec, 640, 360, 30, 2000).is_ok()
+                MfEncoder::open_probe(codec, 640, 360, 30, 2000).map(|e| e.info.name.clone())
             }) {
-                Some(ok) => {
-                    if !ok {
-                        tracing::warn!(
-                            ?codec,
-                            "hardware encoder trial encode failed; falling back"
-                        );
-                    }
-                    ok
+                Some(Ok(name)) => {
+                    tracing::info!(
+                        ?codec,
+                        encoder = %name,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        candidates = ?candidate_names,
+                        "hardware encoder probe succeeded"
+                    );
+                    true
+                }
+                Some(Err(e)) => {
+                    tracing::warn!(
+                        ?codec,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        candidates = ?candidate_names,
+                        error = %format!("{e:#}"),
+                        "hardware encoder probe failed across all candidates; falling back"
+                    );
+                    false
                 }
                 None => {
                     tracing::warn!(
                         ?codec,
                         timeout_ms = HARDWARE_PROBE_TIMEOUT.as_millis() as u64,
-                        "hardware encoder trial encode timed out; falling back"
+                        candidates = ?candidate_names,
+                        "hardware encoder probe timed out; falling back"
                     );
                     false
                 }
@@ -1263,7 +1309,7 @@ impl MfEncoder {
             idx: usize,
         }
 
-        let mut candidates: Vec<Candidate> = enum_hardware(codec)
+        let mut candidates: Vec<Candidate> = enum_hardware_for_probe(codec)
             .into_iter()
             .enumerate()
             .map(|(idx, activate)| {
@@ -1343,6 +1389,16 @@ impl MfEncoder {
             } {
                 Ok(e) => return Ok(e),
                 Err(e) => {
+                    tracing::warn!(
+                        ?codec,
+                        encoder = %c.name,
+                        vendor = c.vendor.label(),
+                        luid = ?c.luid,
+                        same_gpu = c.same_gpu,
+                        probe = !probe_ltr,
+                        error = %format!("{e:#}"),
+                        "hardware encoder candidate failed; trying next adapter"
+                    );
                     unsafe {
                         let _ = maybe_high_perf(c.vendor, || c.activate.ShutdownObject());
                     }
@@ -1351,21 +1407,6 @@ impl MfEncoder {
             }
         }
         Err(last_err)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn open(
-        activate: IMFActivate,
-        name: &str,
-        codec: Codec,
-        w: u32,
-        h: u32,
-        fps: u8,
-        kbps: u32,
-        gpu: Option<GpuEncoderInput>,
-        first: Option<&GpuFrame>,
-    ) -> Result<Self> {
-        unsafe { Self::open_opts(activate, name, codec, w, h, fps, kbps, gpu, first, true) }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1389,118 +1430,129 @@ impl MfEncoder {
                 .as_ref()
                 .map_or(EncoderPath::CpuMem, GpuEncoderInput::path);
 
-            let transform: IMFTransform =
-                maybe_high_perf(vendor, || activate.ActivateObject()).context("ActivateObject")?;
-            let attrs = transform.GetAttributes().context("GetAttributes")?;
-            let is_async = attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0;
-            if is_async {
-                attrs
-                    .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
-                    .context("ASYNC_UNLOCK")?;
-            }
-            let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
-            // GPU 输入：编码器绑定同一块设备（同卡零拷贝或跨卡独立 D3D11 设备）
-            if let Some(input) = &gpu {
-                if attrs.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
-                    bail!("the encoder can't take Direct3D 11 textures");
-                }
-                transform
-                    .ProcessMessage(
-                        MFT_MESSAGE_SET_D3D_MANAGER,
-                        input.manager().as_raw() as usize,
-                    )
-                    .context("MFT_MESSAGE_SET_D3D_MANAGER")?;
-            }
+            let (transform, attrs, is_async, codec_api, ltr_slots, qvs, rate_control, seq_header, osi, provides_samples) =
+                maybe_high_perf(vendor, || -> Result<_> {
+                    let transform: IMFTransform =
+                        activate.ActivateObject().context("ActivateObject")?;
+                    let attrs = transform.GetAttributes().context("GetAttributes")?;
+                    let is_async = attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0;
+                    if is_async {
+                        attrs
+                            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
+                            .context("ASYNC_UNLOCK")?;
+                    }
+                    let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+                    // GPU 输入：编码器绑定同一块设备（同卡零拷贝或跨卡独立 D3D11 设备）
+                    if let Some(input) = &gpu {
+                        if attrs.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
+                            bail!("the encoder can't take Direct3D 11 textures");
+                        }
+                        transform
+                            .ProcessMessage(
+                                MFT_MESSAGE_SET_D3D_MANAGER,
+                                input.manager().as_raw() as usize,
+                            )
+                            .context("MFT_MESSAGE_SET_D3D_MANAGER")?;
+                    }
 
-            let codec_api: Option<ICodecAPI> = transform.cast().ok();
-            let bps = kbps.saturating_mul(1000);
-            let mut ltr_slots = 0;
-            let qvs = quality_vs_speed(vendor);
-            let mut rate_control = "default";
-            if let Some(api) = &codec_api {
-                let set = |k: &GUID, v: VARIANT| api.SetValue(k, &v).is_ok();
-                set(&CODECAPI_AVLowLatencyMode, VARIANT::from(true));
-                rate_control = set_rate_control(api, vendor);
-                set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bps));
-                set(
-                    &CODECAPI_AVEncCommonMaxBitRate,
-                    VARIANT::from(max_bitrate(bps, vendor)),
-                );
-                set(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(bps / 4));
-                set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
-                // 超长 GOP：画面静止时不编码，关键帧只在控制端请求或分辨率变化时产生
-                set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps as u32 * 600));
-                // 0=最快速度 100=最高画质，按厂商设定低延迟实时档位
-                set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(qvs));
-                // 长期参考帧（丢了帧时从控制端确认收到的那一帧接着编，不用编关键帧，见 airhand_link::refs）：
-                // 静态属性，要在设置媒体类型之前。低 16 位是槽位数，高 16 位是信任模式（1：一直可用，直到用
-                // CODECAPI_AVEncVideoUseLTRFrame 说明只用哪些）。编码器真的支持与否看输出（见下面的冒烟测试）。
-                // 只用在信得过的地方（见 ltr_trusted）
-                ltr_slots = if ltr_trusted(codec, name)
-                    && set(
-                        &CODECAPI_AVEncVideoLTRBufferControl,
-                        VARIANT::from(LTR_SLOTS as u32 | 1 << 16),
-                    ) {
-                    LTR_SLOTS
-                } else {
-                    0
-                };
-                // H.264 High 档次用 CABAC（比 CAVLC 省约一成码率）：大多数硬件编码器默认就开，但不保证，显式打开。
-                // 不支持这个属性的编码器忽略即可
-                if codec == Codec::H264 {
-                    set(&CODECAPI_AVEncH264CABACEnable, VARIANT::from(true));
-                }
-            }
+                    let codec_api: Option<ICodecAPI> = transform.cast().ok();
+                    let bps = kbps.saturating_mul(1000);
+                    let mut ltr_slots = 0;
+                    let qvs = quality_vs_speed(vendor);
+                    let mut rate_control = "default";
+                    if let Some(api) = &codec_api {
+                        let set = |k: &GUID, v: VARIANT| api.SetValue(k, &v).is_ok();
+                        set(&CODECAPI_AVLowLatencyMode, VARIANT::from(true));
+                        rate_control = set_rate_control(api, vendor);
+                        set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bps));
+                        set(
+                            &CODECAPI_AVEncCommonMaxBitRate,
+                            VARIANT::from(max_bitrate(bps, vendor)),
+                        );
+                        set(&CODECAPI_AVEncCommonBufferSize, VARIANT::from(bps / 4));
+                        set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
+                        set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps as u32 * 600));
+                        set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(qvs));
+                        ltr_slots = if ltr_trusted(codec, name)
+                            && set(
+                                &CODECAPI_AVEncVideoLTRBufferControl,
+                                VARIANT::from(LTR_SLOTS as u32 | 1 << 16),
+                            ) {
+                            LTR_SLOTS
+                        } else {
+                            0
+                        };
+                        if codec == Codec::H264 {
+                            set(&CODECAPI_AVEncH264CABACEnable, VARIANT::from(true));
+                        }
+                    }
 
-            // 编码器必须先设置输出类型
-            let out = MFCreateMediaType()?;
-            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            out.SetGUID(&MF_MT_SUBTYPE, &subtype(codec))?;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, bps)?;
-            out.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
-            out.SetUINT64(&MF_MT_FRAME_RATE, pack(fps as u32, 1))?;
-            out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
-            out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            match codec {
-                Codec::H264 => {
-                    out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?
-                }
-                Codec::H265 => {
-                    out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?
-                }
-                Codec::AV1 | Codec::Unknown(_) => {}
-            }
-            let area_blob = visible_video_area(w, h);
-            let _ = out.SetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area_blob);
-            let _ = out.SetBlob(&MF_MT_GEOMETRIC_APERTURE, &area_blob);
-            transform
-                .SetOutputType(0, &out, 0)
-                .context("SetOutputType")?;
+                    // 编码器必须先设置输出类型
+                    let out = MFCreateMediaType()?;
+                    out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                    out.SetGUID(&MF_MT_SUBTYPE, &subtype(codec))?;
+                    out.SetUINT32(&MF_MT_AVG_BITRATE, bps)?;
+                    out.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
+                    out.SetUINT64(&MF_MT_FRAME_RATE, pack(fps as u32, 1))?;
+                    out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+                    out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                    match codec {
+                        Codec::H264 => {
+                            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?
+                        }
+                        Codec::H265 => {
+                            out.SetUINT32(
+                                &MF_MT_MPEG2_PROFILE,
+                                eAVEncH265VProfile_Main_420_8.0 as u32,
+                            )?
+                        }
+                        Codec::AV1 | Codec::Unknown(_) => {}
+                    }
+                    let area_blob = visible_video_area(w, h);
+                    let _ = out.SetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area_blob);
+                    let _ = out.SetBlob(&MF_MT_GEOMETRIC_APERTURE, &area_blob);
+                    transform
+                        .SetOutputType(0, &out, 0)
+                        .context("SetOutputType")?;
 
-            let inp = MFCreateMediaType()?;
-            inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-            inp.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
-            inp.SetUINT64(&MF_MT_FRAME_RATE, pack(fps as u32, 1))?;
-            inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
-            inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-            inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
-            let _ = inp.SetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area_blob);
-            let _ = inp.SetBlob(&MF_MT_GEOMETRIC_APERTURE, &area_blob);
-            transform
-                .SetInputType(0, &inp, 0)
-                .context("SetInputType(NV12)")?;
+                    let inp = MFCreateMediaType()?;
+                    inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                    inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+                    inp.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
+                    inp.SetUINT64(&MF_MT_FRAME_RATE, pack(fps as u32, 1))?;
+                    inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+                    inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                    inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
+                    let _ = inp.SetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area_blob);
+                    let _ = inp.SetBlob(&MF_MT_GEOMETRIC_APERTURE, &area_blob);
+                    transform
+                        .SetInputType(0, &inp, 0)
+                        .context("SetInputType(NV12)")?;
 
-            let seq_header = Self::sequence_header(&transform);
-            let osi = transform.GetOutputStreamInfo(0)?;
-            let provides_samples = osi.dwFlags
-                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
-                    as u32
-                != 0;
+                    let seq_header = Self::sequence_header(&transform);
+                    let osi = transform.GetOutputStreamInfo(0)?;
+                    let provides_samples = osi.dwFlags
+                        & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0
+                            | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32
+                        != 0;
 
-            transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+                    transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)?;
+                    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+                    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+                    Ok((
+                        transform,
+                        attrs,
+                        is_async,
+                        codec_api,
+                        ltr_slots,
+                        qvs,
+                        rate_control,
+                        seq_header,
+                        osi,
+                        provides_samples,
+                    ))
+                })?;
+            let _ = attrs;
 
             let events = if is_async {
                 Some(transform.cast::<IMFMediaEventGenerator>()?)
@@ -1558,7 +1610,7 @@ impl MfEncoder {
                 None => enc.encode(&black, key),
             };
             let smoke_start = Instant::now();
-            let smoke = test(&mut enc, true).context("test encode failed")?;
+            let smoke = maybe_high_perf(vendor, || test(&mut enc, true)).context("test encode failed")?;
             match smoke {
                 Some(f) if !f.data.is_empty() && f.key => {}
                 Some(f) => bail!(
@@ -2171,7 +2223,18 @@ mod tests {
             for activate in enum_hardware(codec) {
                 let name = friendly_name(&activate);
                 let mut e = match unsafe {
-                    MfEncoder::open(activate.clone(), &name, codec, w, h, 30, 2000, None, None)
+                    MfEncoder::open_opts(
+                        activate.clone(),
+                        &name,
+                        codec,
+                        w,
+                        h,
+                        30,
+                        2000,
+                        None,
+                        None,
+                        true,
+                    )
                 } {
                     Ok(e) => e,
                     Err(err) => {
@@ -2284,7 +2347,18 @@ mod tests {
         for (codec, activate) in encoders {
             let name = format!("{} ({codec:?})", friendly_name(&activate));
             let Ok(mut e) = (unsafe {
-                MfEncoder::open(activate.clone(), &name, codec, w, h, 30, 3000, None, None)
+                MfEncoder::open_opts(
+                    activate.clone(),
+                    &name,
+                    codec,
+                    w,
+                    h,
+                    30,
+                    3000,
+                    None,
+                    None,
+                    true,
+                )
             }) else {
                 continue;
             };

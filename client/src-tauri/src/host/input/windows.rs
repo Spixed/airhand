@@ -33,8 +33,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindow,
+    EnumWindows, FindWindowExW, FindWindowW, GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE, GetAncestor,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindow,
     GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_MESSAGE,
     IsIconic, IsWindow, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -354,7 +354,9 @@ impl WinInjector {
                 InputEvent::Touch { .. } | InputEvent::System { .. } => {}
             }
         }
-        self.flush(false);
+        self.flush(
+            !events.is_empty() && events.iter().all(|e| matches!(e, InputEvent::ReleaseAll)),
+        );
     }
 
     fn push_release_all(&mut self) {
@@ -410,14 +412,24 @@ fn process_image(pid: u32) -> Option<PathBuf> {
     }
 }
 
+fn is_airhand_exe_path(path: &std::path::Path, self_exe: Option<&std::path::Path>) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case("airhand.exe") {
+        return true;
+    }
+    self_exe
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|self_name| name.eq_ignore_ascii_case(self_name))
+}
+
 fn is_self_process(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }
-    let Some(self_exe) = SELF_EXE.as_ref() else {
-        return false;
-    };
-    process_image(pid).is_some_and(|p| p == *self_exe)
+    process_image(pid).is_some_and(|p| is_airhand_exe_path(&p, SELF_EXE.as_deref()))
 }
 
 fn window_title(hwnd: HWND) -> String {
@@ -711,6 +723,12 @@ struct WinPopupOps;
 
 impl PopupPassthroughOps for WinPopupOps {
     fn popup_at(&self, x: i32, y: i32) -> Option<isize> {
+        if let Some(popup) = find_host_popup_hwnd()
+            && unsafe { IsWindowVisible(popup).as_bool() && !IsIconic(popup).as_bool() }
+            && window_rect(popup).is_some_and(|(l, t, r, b)| x >= l && x < r && y >= t && y < b)
+        {
+            return Some(popup.0 as isize);
+        }
         let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
         host_popup_root(hwnd).map(|h| h.0 as isize)
     }
@@ -787,15 +805,21 @@ impl PopupPassthroughOps for WinPopupOps {
             .store(false, std::sync::atomic::Ordering::Release);
         let h = HWND(hwnd as *mut core::ffi::c_void);
         let valid = unsafe { IsWindow(Some(h)).as_bool() };
+        let target_style = if !crate::host::input_guard::is_local_mouse_active() {
+            original_ex_style | POPUP_PASSTHROUGH_FLAGS
+        } else {
+            original_ex_style
+        };
         if valid {
             unsafe {
-                let _ = SetWindowLongW(h, GWL_EXSTYLE, original_ex_style);
+                let _ = SetWindowLongW(h, GWL_EXSTYLE, target_style);
                 refresh_window_frame(h);
             }
         }
         tracing::debug!(
             hwnd = format_args!("{:#x}", hwnd),
             original_ex_style = format_args!("{:#010x}", original_ex_style),
+            target_style = format_args!("{:#010x}", target_style),
             reason,
             window_valid = valid,
             "host-popup passthrough restore"
@@ -803,11 +827,19 @@ impl PopupPassthroughOps for WinPopupOps {
     }
 }
 
-fn poll_popup_passthrough(
+const POPUP_CURSOR_JITTER_TOLERANCE_PX: i32 = 2;
+
+fn cursor_moved_beyond_tolerance(a: (i32, i32), b: (i32, i32)) -> bool {
+    (a.0 - b.0).abs() > POPUP_CURSOR_JITTER_TOLERANCE_PX
+        || (a.1 - b.1).abs() > POPUP_CURSOR_JITTER_TOLERANCE_PX
+}
+
+fn poll_popup_passthrough_with(
     passthrough: &mut Option<PopupPassthroughState>,
     ops: &impl PopupPassthroughOps,
     now: Instant,
     cursor_pos: Option<(i32, i32)>,
+    local_mouse_active: bool,
 ) {
     let Some(mut s) = *passthrough else {
         return;
@@ -817,7 +849,9 @@ fn poll_popup_passthrough(
     }
     match cursor_pos {
         Some((cx, cy)) if ops.contains_point(s.hwnd, cx, cy) => {
-            if (cx, cy) != s.last_remote_pos {
+            if cursor_moved_beyond_tolerance((cx, cy), s.last_remote_pos)
+                || (local_mouse_active && (cx, cy) != s.last_remote_pos)
+            {
                 ops.restore(s.hwnd, s.original_ex_style, "local_cursor_moved");
                 *passthrough = None;
             } else {
@@ -830,6 +864,16 @@ fn poll_popup_passthrough(
             *passthrough = None;
         }
     }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn poll_popup_passthrough(
+    passthrough: &mut Option<PopupPassthroughState>,
+    ops: &impl PopupPassthroughOps,
+    now: Instant,
+    cursor_pos: Option<(i32, i32)>,
+) {
+    poll_popup_passthrough_with(passthrough, ops, now, cursor_pos, false);
 }
 
 fn force_restore_popup_passthrough(
@@ -872,6 +916,23 @@ fn classify_mouse_events(events: &[INPUT]) -> MouseBatchFlags {
         }
     }
     out
+}
+
+fn find_host_popup_hwnd() -> Option<HWND> {
+    if let Some(raw) = crate::host::popup::current_hwnd() {
+        let h = HWND(raw as *mut core::ffi::c_void);
+        if unsafe { IsWindow(Some(h)).as_bool() } {
+            return Some(h);
+        }
+    }
+    let title = windows::core::HSTRING::from(crate::host::popup::POPUP_TITLE);
+    let hwnd = unsafe { FindWindowW(PCWSTR::null(), &title) }.ok()?;
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    is_self_process(pid).then_some(hwnd)
 }
 
 fn host_popup_root(hwnd: HWND) -> Option<HWND> {
@@ -1049,6 +1110,55 @@ fn should_block_batch_with(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn process_batch_guarded(
+    batch: &InputBatch,
+    now: Instant,
+    local_priority_active: bool,
+    local_priority_blocked: &mut bool,
+    on_enter_local_priority: impl FnOnce(),
+    passthrough: &mut Option<PopupPassthroughState>,
+    popup_ops: &impl PopupPassthroughOps,
+    cursor_pos: impl FnOnce() -> Option<(i32, i32)>,
+    post_send_cursor_pos: impl FnOnce() -> Option<(i32, i32)>,
+    poll_cursor_pos: impl FnOnce() -> Option<(i32, i32)>,
+    tray_rects: impl FnOnce() -> Vec<(i32, i32, i32, i32)>,
+    desktop_rid: impl FnOnce() -> u32,
+    probe_point: impl FnOnce(i32, i32, bool) -> TargetProbe,
+    describe_point: impl FnOnce(i32, i32, bool) -> (String, String),
+    probe_foreground: impl FnOnce() -> TargetProbe,
+    on_allow_before_send: impl FnOnce(MouseBatchFlags, bool),
+    send_input: impl FnOnce(&[INPUT]),
+) -> bool {
+    if !batch.release_only && local_priority_active {
+        force_restore_popup_passthrough(passthrough, popup_ops, "local_priority");
+        if !*local_priority_blocked {
+            *local_priority_blocked = true;
+            on_enter_local_priority();
+        }
+        return false;
+    }
+    if !local_priority_active {
+        *local_priority_blocked = false;
+    }
+    process_batch_with(
+        batch,
+        now,
+        passthrough,
+        popup_ops,
+        cursor_pos,
+        post_send_cursor_pos,
+        poll_cursor_pos,
+        tray_rects,
+        desktop_rid,
+        probe_point,
+        describe_point,
+        probe_foreground,
+        on_allow_before_send,
+        send_input,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_batch_with(
     batch: &InputBatch,
     now: Instant,
@@ -1198,28 +1308,31 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
         .spawn(move || {
             let popup_ops = WinPopupOps;
             let mut passthrough: Option<PopupPassthroughState> = None;
+            let mut local_priority_blocked = false;
             loop {
                 let batch = match passthrough {
                     Some(s) => {
                         let now = Instant::now();
                         let wait = s.next_check_at.saturating_duration_since(now);
                         if wait.is_zero() {
-                            poll_popup_passthrough(
+                            poll_popup_passthrough_with(
                                 &mut passthrough,
                                 &popup_ops,
                                 now,
                                 current_cursor_point(),
+                                crate::host::input_guard::is_local_mouse_active(),
                             );
                             continue;
                         }
                         match rx.recv_timeout(wait) {
                             Ok(b) => b,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
-                                poll_popup_passthrough(
+                                poll_popup_passthrough_with(
                                     &mut passthrough,
                                     &popup_ops,
                                     Instant::now(),
                                     current_cursor_point(),
+                                    crate::host::input_guard::is_local_mouse_active(),
                                 );
                                 continue;
                             }
@@ -1232,46 +1345,44 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
                     },
                 };
                 let now = Instant::now();
+                let local_priority = crate::host::input_guard::local_priority_active();
                 if batch.sas_requested {
-                    if batch.admin_uac {
+                    if batch.admin_uac && !local_priority {
                         send_sas();
                     } else {
                         tracing::debug!(
-                            "blocked remote Ctrl+Alt+Del (SendSAS) because admin_uac=false"
+                            admin_uac = batch.admin_uac,
+                            local_priority,
+                            "blocked remote Ctrl+Alt+Del (SendSAS)"
                         );
                     }
                     if batch.events.is_empty() {
-                        poll_popup_passthrough(
+                        poll_popup_passthrough_with(
                             &mut passthrough,
                             &popup_ops,
                             now,
                             current_cursor_point(),
+                            crate::host::input_guard::is_local_mouse_active(),
                         );
                         continue;
                     }
                 }
                 if !batch.release_only && !crate::host::desktop::follow_for_uac(batch.admin_uac) {
-                    poll_popup_passthrough(
+                    poll_popup_passthrough_with(
                         &mut passthrough,
                         &popup_ops,
                         now,
                         current_cursor_point(),
+                        crate::host::input_guard::is_local_mouse_active(),
                     );
                     continue;
                 }
-                // 本地实体键鼠操作后 1.5s 抢占窗口：期间暂停注入非释放类远端输入，避免抢夺操作权
-                if crate::host::input_guard::local_input_preempting(batch.release_only) {
-                    poll_popup_passthrough(
-                        &mut passthrough,
-                        &popup_ops,
-                        now,
-                        current_cursor_point(),
-                    );
-                    continue;
-                }
-                process_batch_with(
+                process_batch_guarded(
                     &batch,
                     now,
+                    local_priority,
+                    &mut local_priority_blocked,
+                    || {},
                     &mut passthrough,
                     &popup_ops,
                     || absolute_move_point(&batch.events).or_else(current_cursor_point),
@@ -1283,8 +1394,14 @@ static INJECTOR: LazyLock<mpsc::Sender<InputBatch>> = LazyLock::new(|| {
                     describe_point_on_screen,
                     || probe_window(unsafe { GetForegroundWindow() }, None),
                     |mouse_flags, has_keyboard| {
-                        if mouse_flags.has_button_down || mouse_flags.has_wheel || has_keyboard {
-                            crate::host::input_guard::note_injected_input();
+                        if !batch.release_only {
+                            if mouse_flags.has_any_mouse {
+                                crate::host::input_guard::note_injected_mouse();
+                            }
+                            if mouse_flags.has_button_down || mouse_flags.has_wheel || has_keyboard
+                            {
+                                crate::host::input_guard::note_injected_input();
+                            }
                         }
                     },
                     |events| {
@@ -1799,5 +1916,212 @@ mod tests {
         assert!(passthrough.is_none());
         assert_eq!(ops.current_style.get(), ops.original_style);
         assert!(ops.refresh_calls.get() >= 2);
+    }
+
+    #[test]
+    fn popup_passthrough_tolerates_small_rounding_jitter_and_cross_process_exe_match() {
+        use std::cell::Cell;
+        use std::path::Path;
+
+        assert!(is_airhand_exe_path(
+            Path::new(r"C:\Program Files\Airhand\airhand.exe"),
+            Some(Path::new(r"D:\Other\airhand.exe"))
+        ));
+        assert!(is_airhand_exe_path(
+            Path::new(r"C:\Program Files\Airhand\Airhand.exe"),
+            None
+        ));
+        assert!(is_airhand_exe_path(
+            Path::new(r"C:\temp\airhand_test.exe"),
+            Some(Path::new(r"D:\build\Airhand_Test.exe"))
+        ));
+        assert!(!is_airhand_exe_path(
+            Path::new(r"C:\Windows\System32\notepad.exe"),
+            Some(Path::new(r"C:\Program Files\Airhand\airhand.exe"))
+        ));
+
+        struct SimplePopupOps {
+            popup_hwnd: isize,
+            restored: Cell<bool>,
+        }
+        impl PopupPassthroughOps for SimplePopupOps {
+            fn popup_at(&self, _: i32, _: i32) -> Option<isize> {
+                Some(self.popup_hwnd)
+            }
+            fn contains_point(&self, hwnd: isize, x: i32, y: i32) -> bool {
+                hwnd == self.popup_hwnd && (1500..1850).contains(&x) && (800..1020).contains(&y)
+            }
+            fn enable(&self, _: isize) -> Option<i32> {
+                Some(0x0008_0008)
+            }
+            fn restore(&self, _: isize, _: i32, _: &'static str) {
+                self.restored.set(true);
+            }
+        }
+
+        let ops = SimplePopupOps {
+            popup_hwnd: 0x5678,
+            restored: Cell::new(false),
+        };
+        let t0 = Instant::now();
+        let mut passthrough = Some(PopupPassthroughState {
+            hwnd: 0x5678,
+            original_ex_style: 0x0008_0008,
+            last_remote_pos: (1600, 900),
+            next_check_at: t0 + POPUP_PASSTHROUGH_POLL,
+        });
+
+        // 未确认本地物理鼠标激活时，2px 以内四舍五入抖动不解除远端穿透
+        poll_popup_passthrough_with(
+            &mut passthrough,
+            &ops,
+            t0 + Duration::from_millis(120),
+            Some((1602, 901)),
+            false,
+        );
+        assert!(passthrough.is_some());
+        assert!(!ops.restored.get());
+
+        // 若已确认本机物理鼠标激活，哪怕仅 1px 位移也立刻解除远端穿透
+        poll_popup_passthrough_with(
+            &mut passthrough,
+            &ops,
+            t0 + Duration::from_millis(240),
+            Some((1601, 900)),
+            true,
+        );
+        assert!(passthrough.is_none());
+        assert!(ops.restored.get());
+    }
+
+    #[test]
+    fn local_priority_blocks_remote_batches_releases_once_and_allows_release_only() {
+        use std::cell::Cell;
+
+        struct NoopPopupOps;
+        impl PopupPassthroughOps for NoopPopupOps {
+            fn popup_at(&self, _: i32, _: i32) -> Option<isize> {
+                None
+            }
+            fn contains_point(&self, _: isize, _: i32, _: i32) -> bool {
+                false
+            }
+            fn enable(&self, _: isize) -> Option<i32> {
+                None
+            }
+            fn restore(&self, _: isize, _: i32, _: &'static str) {}
+        }
+
+        let ops = NoopPopupOps;
+        let t0 = Instant::now();
+        let mut passthrough = None;
+        let mut local_priority_blocked = false;
+        let release_calls = Cell::new(0usize);
+        let send_calls = Cell::new(0usize);
+
+        let click_batch = InputBatch {
+            events: vec![mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)],
+            admin_uac: false,
+            release_only: false,
+            sas_requested: false,
+        };
+        let release_batch = InputBatch {
+            events: vec![keybd(0x11, 0, KEYEVENTF_KEYUP)],
+            admin_uac: false,
+            release_only: true,
+            sas_requested: false,
+        };
+
+        let allowed_1 = process_batch_guarded(
+            &click_batch,
+            t0,
+            true,
+            &mut local_priority_blocked,
+            || release_calls.set(release_calls.get() + 1),
+            &mut passthrough,
+            &ops,
+            || Some((100, 100)),
+            || Some((100, 100)),
+            || Some((100, 100)),
+            || vec![],
+            || 0x2000,
+            |_, _, _| TargetProbe::default(),
+            |_, _, _| (String::new(), String::new()),
+            || TargetProbe::default(),
+            |_, _| {},
+            |_| send_calls.set(send_calls.get() + 1),
+        );
+        assert!(!allowed_1);
+        assert!(local_priority_blocked);
+        assert_eq!(release_calls.get(), 1);
+        assert_eq!(send_calls.get(), 0);
+
+        let allowed_2 = process_batch_guarded(
+            &click_batch,
+            t0 + Duration::from_millis(50),
+            true,
+            &mut local_priority_blocked,
+            || release_calls.set(release_calls.get() + 1),
+            &mut passthrough,
+            &ops,
+            || Some((100, 100)),
+            || Some((100, 100)),
+            || Some((100, 100)),
+            || vec![],
+            || 0x2000,
+            |_, _, _| TargetProbe::default(),
+            |_, _, _| (String::new(), String::new()),
+            || TargetProbe::default(),
+            |_, _| {},
+            |_| send_calls.set(send_calls.get() + 1),
+        );
+        assert!(!allowed_2);
+        assert_eq!(release_calls.get(), 1);
+        assert_eq!(send_calls.get(), 0);
+
+        let allowed_release = process_batch_guarded(
+            &release_batch,
+            t0 + Duration::from_millis(80),
+            true,
+            &mut local_priority_blocked,
+            || release_calls.set(release_calls.get() + 1),
+            &mut passthrough,
+            &ops,
+            || None,
+            || None,
+            || None,
+            || vec![],
+            || 0x2000,
+            |_, _, _| TargetProbe::default(),
+            |_, _, _| (String::new(), String::new()),
+            || TargetProbe::default(),
+            |_, _| {},
+            |_| send_calls.set(send_calls.get() + 1),
+        );
+        assert!(allowed_release);
+        assert_eq!(send_calls.get(), 1);
+
+        let allowed_resumed = process_batch_guarded(
+            &click_batch,
+            t0 + Duration::from_millis(1600),
+            false,
+            &mut local_priority_blocked,
+            || release_calls.set(release_calls.get() + 1),
+            &mut passthrough,
+            &ops,
+            || Some((100, 100)),
+            || Some((100, 100)),
+            || Some((100, 100)),
+            || vec![],
+            || 0x2000,
+            |_, _, _| TargetProbe::default(),
+            |_, _, _| (String::new(), String::new()),
+            || TargetProbe::default(),
+            |_, _| {},
+            |_| send_calls.set(send_calls.get() + 1),
+        );
+        assert!(allowed_resumed);
+        assert!(!local_priority_blocked);
+        assert_eq!(send_calls.get(), 2);
     }
 }

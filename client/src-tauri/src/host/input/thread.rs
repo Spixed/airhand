@@ -87,6 +87,13 @@ impl InjectorThread {
 
     /// `make` 在注入线程上调用：注入器不用能在线程之间传
     fn spawn<I: Inject>(make: impl FnOnce() -> I + Send + 'static) -> Self {
+        Self::spawn_with(make, crate::host::input_guard::local_priority_active)
+    }
+
+    fn spawn_with<I: Inject>(
+        make: impl FnOnce() -> I + Send + 'static,
+        local_priority: impl Fn() -> bool + Send + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
             queued: AtomicUsize::new(0),
@@ -95,7 +102,7 @@ impl InjectorThread {
         let sh = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("airhand-inject".into())
-            .spawn(move || run(make(), rx, &sh));
+            .spawn(move || run_with(make(), rx, &sh, local_priority));
         if let Err(e) = &spawned {
             warn!("can't start the input thread, this controller's input will be ignored: {e}");
         }
@@ -186,7 +193,13 @@ fn cost(events: &[InputEvent]) -> usize {
 }
 
 /// 注入线程：按顺序注入，直到会话结束
-fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Shared) {
+fn run_with<I: Inject>(
+    mut injector: I,
+    jobs: mpsc::Receiver<Job>,
+    shared: &Shared,
+    local_priority: impl Fn() -> bool,
+) {
+    let mut in_local_priority = false;
     while let Ok(job) = jobs.recv() {
         if shared.closed.load(Ordering::Acquire) {
             break;
@@ -197,10 +210,20 @@ fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Shared) {
                 displays,
                 cost,
             } => {
-                inject(&mut injector, &events, &displays, shared);
+                inject_with(
+                    &mut injector,
+                    &events,
+                    &displays,
+                    shared,
+                    &mut in_local_priority,
+                    &local_priority,
+                );
                 shared.queued.fetch_sub(cost, Ordering::AcqRel);
             }
-            Job::ReleaseAll => injector.release_all(),
+            Job::ReleaseAll => {
+                in_local_priority = local_priority();
+                injector.release_all();
+            }
             Job::SetAdminUac(allow) => injector.set_admin_uac(allow),
         }
     }
@@ -218,16 +241,29 @@ fn display_for<'a>(event: &InputEvent, displays: &'a [DisplayInfo]) -> &'a Displ
 }
 
 /// 注入一批输入。太长的文字（见 [`TEXT_PIECE`]）分成小段，会话结束了就不再往下输
-fn inject<I: Inject>(
+fn inject_with<I: Inject>(
     injector: &mut I,
     events: &[InputEvent],
     displays: &[DisplayInfo],
     shared: &Shared,
+    in_local_priority: &mut bool,
+    local_priority: &impl Fn() -> bool,
 ) {
     for event in events {
         if shared.closed.load(Ordering::Acquire) {
             return;
         }
+        if local_priority() {
+            if !*in_local_priority {
+                *in_local_priority = true;
+                injector.release_all();
+            }
+            if matches!(event, InputEvent::ReleaseAll) {
+                injector.release_all();
+            }
+            continue;
+        }
+        *in_local_priority = false;
         let display = display_for(event, displays);
         let InputEvent::Text { text } = event else {
             injector.handle(std::slice::from_ref(event), display);
@@ -236,6 +272,13 @@ fn inject<I: Inject>(
         let mut rest = text.as_str();
         while !rest.is_empty() {
             if shared.closed.load(Ordering::Acquire) {
+                return;
+            }
+            if local_priority() {
+                if !*in_local_priority {
+                    *in_local_priority = true;
+                    injector.release_all();
+                }
                 return;
             }
             let end = rest
@@ -476,6 +519,52 @@ mod tests {
         assert!(matches!(probe.next(), Call::Input(_)));
         drop(thread);
         probe.permit(1);
+        assert_eq!(probe.next(), Call::ReleaseAll);
+        assert!(probe.ended());
+    }
+
+    #[test]
+    fn local_priority_releases_held_inputs_once_and_allows_release_only() {
+        let local_active = Arc::new(AtomicBool::new(false));
+        let local_flag = local_active.clone();
+        let (calls_tx, calls) = mpsc::channel();
+        let (permits, permits_rx) = mpsc::channel();
+        let mut thread = InjectorThread::spawn_with(
+            move || Slow {
+                calls: calls_tx,
+                permits: permits_rx,
+            },
+            move || local_flag.load(Ordering::Acquire),
+        );
+        let probe = Probe { calls, permits };
+        let d = display();
+
+        probe.permit(4);
+        thread.handle(vec![key("ControlLeft", true)], std::slice::from_ref(&d));
+        assert_eq!(probe.next(), Call::Input(vec![key("ControlLeft", true)]));
+
+        local_active.store(true, Ordering::Release);
+        thread.handle(
+            vec![
+                key("KeyA", true),
+                text("blocked"),
+                InputEvent::ReleaseAll,
+                key("KeyB", true),
+            ],
+            std::slice::from_ref(&d),
+        );
+        assert_eq!(probe.next(), Call::ReleaseAll);
+        assert_eq!(probe.next(), Call::ReleaseAll);
+
+        thread.handle(vec![key("KeyC", true)], std::slice::from_ref(&d));
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(probe.idle());
+
+        local_active.store(false, Ordering::Release);
+        thread.handle(vec![key("KeyD", true)], std::slice::from_ref(&d));
+        assert_eq!(probe.next(), Call::Input(vec![key("KeyD", true)]));
+
+        drop(thread);
         assert_eq!(probe.next(), Call::ReleaseAll);
         assert!(probe.ended());
     }

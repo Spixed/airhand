@@ -96,22 +96,48 @@ internal class ConnectTabView(
     private var lastProblemKey: Any? = null
 
     private lateinit var headerView: LinearLayout
+    private lateinit var headerBar: LinearLayout
+    private lateinit var headerDivider: View
     private lateinit var bodySlot: LinearLayout
 
     init {
-        clipChildren = false
-        clipToPadding = false
+        clipChildren = true
+        clipToPadding = true
+        val rootCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = true
+            clipToPadding = true
+        }
+        headerBar = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            translationZ = NativeUi.dpf(context, 2f)
+            outlineProvider = null
+            setBackgroundColor(scheme.background)
+        }
+        headerDivider = View(context).apply {
+            setBackgroundColor(scheme.border)
+            alpha = 0f
+        }
         scroll.clipChildren = true
         scroll.clipToPadding = true
+        scroll.outlineProvider = ViewOutlineProvider.BOUNDS
+        scroll.clipToOutline = true
         scroll.isFillViewport = true
         scroll.overScrollMode = View.OVER_SCROLL_ALWAYS
+        scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            headerDivider.alpha = if (scrollY > 0) 1f else 0f
+        }
 
         container.orientation = LinearLayout.VERTICAL
-        container.clipChildren = false
-        container.clipToPadding = false
+        container.clipChildren = true
+        container.clipToPadding = true
         container.setPadding(0, 0, 0, NativeUi.dp(context, 32f))
         scroll.addView(container, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(scroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        rootCol.addView(headerBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        rootCol.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(rootCol, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         buildStaticLayout()
         applyTheme(dark)
@@ -171,7 +197,8 @@ internal class ConnectTabView(
         pillRow.addView(serverPillLabel)
         serverPill.addView(pillRow)
         header.addView(serverPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        container.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        headerBar.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        headerBar.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
 
         // 快速连接卡片（Pane + CodeField + 紧凑仅观看开关 + LensButton）
         connectCard = NativeUi.makeCard(ctx, scheme, theme, paddingH = 18f, paddingV = 18f)
@@ -212,22 +239,8 @@ internal class ConnectTabView(
             setNumeric(true)
             imeOptions = EditorInfo.IME_ACTION_GO
             applyTheme(theme)
-            palette(
-                CodeField.Palette(
-                    QingwanPalette.Light.surfaceTrack,
-                    QingwanPalette.Light.border,
-                    QingwanPalette.Light.accent,
-                    QingwanPalette.Light.danger,
-                    QingwanPalette.Light.textPrimary,
-                ),
-                CodeField.Palette(
-                    QingwanPalette.Dark.surfaceTrack,
-                    QingwanPalette.Dark.border,
-                    QingwanPalette.Dark.accent,
-                    QingwanPalette.Dark.danger,
-                    QingwanPalette.Dark.textPrimary,
-                ),
-            )
+            val currentPalette = currentCodeFieldPalette()
+            palette(currentPalette, currentPalette)
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -395,6 +408,8 @@ internal class ConnectTabView(
         scheme = QingwanPalette.resolve(isDark)
         theme = MotionPresets.componentThemeFor(isDark)
 
+        headerBar.setBackgroundColor(scheme.background)
+        headerDivider.setBackgroundColor(scheme.border)
         appTitleView.setTextColor(scheme.textPrimary)
         serverPill.applyTheme(theme)
         serverPill.colors(scheme.surfaceTrack, QingwanPalette.mix(scheme.surfaceTrack, scheme.accent, 0.14f), scheme.border)
@@ -405,22 +420,8 @@ internal class ConnectTabView(
         connectTitle.setTextColor(scheme.textPrimary)
         connectHint.setTextColor(scheme.textSecondary)
         codeField.applyTheme(theme)
-        codeField.palette(
-            CodeField.Palette(
-                QingwanPalette.Light.surfaceTrack,
-                QingwanPalette.Light.border,
-                QingwanPalette.Light.accent,
-                QingwanPalette.Light.danger,
-                QingwanPalette.Light.textPrimary,
-            ),
-            CodeField.Palette(
-                QingwanPalette.Dark.surfaceTrack,
-                QingwanPalette.Dark.border,
-                QingwanPalette.Dark.accent,
-                QingwanPalette.Dark.danger,
-                QingwanPalette.Dark.textPrimary,
-            ),
-        )
+        val currentPalette = currentCodeFieldPalette()
+        codeField.palette(currentPalette, currentPalette)
         NativeUi.styleChipButton(viewOnlyChip, viewOnly, scheme, theme, enabled = true)
         devicesHeader.setTextColor(scheme.textSecondary)
 
@@ -428,8 +429,16 @@ internal class ConnectTabView(
         renderDynamicSlots(force = true)
     }
 
+    private fun currentCodeFieldPalette(): CodeField.Palette = CodeField.Palette(
+        scheme.surfaceTrack,
+        scheme.border,
+        scheme.accent,
+        scheme.danger,
+        scheme.textPrimary,
+    )
+
     fun setTopPadding(topPx: Int) {
-        container.setPadding(0, topPx, 0, NativeUi.dp(context, 32f))
+        headerBar.setPadding(0, topPx, 0, 0)
     }
 
     fun updateServer(state: ServerState) {

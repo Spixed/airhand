@@ -253,7 +253,7 @@ pub fn validate_remote_segment(seg: &str) -> Result<(), &'static str> {
 }
 
 /// 校验整条远端相对路径（非空，且每一段均通过 [`validate_remote_segment`]）。
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(test)]
 pub fn validate_remote_path(parts: &[String]) -> Result<(), &'static str> {
     if parts.is_empty() {
         return Err("empty path");
@@ -265,7 +265,7 @@ pub fn validate_remote_path(parts: &[String]) -> Result<(), &'static str> {
 }
 
 /// 将相对路径安全解析到 `base_dir` 之下，并做规范化前缀校验，确保最终目标严格落在临时目录内。
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(test)]
 pub fn resolve_safe_dest_path(
     base_dir: &std::path::Path,
     parts: &[String],
@@ -290,7 +290,7 @@ pub fn resolve_safe_dest_path(
     Ok(candidate)
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(test)]
 fn normalize_lexical(path: &std::path::Path) -> Result<std::path::PathBuf, &'static str> {
     use std::path::Component;
     let mut out = std::path::PathBuf::new();

@@ -8,6 +8,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -99,6 +100,8 @@ internal class SettingsTabView(
     private val rails = mutableListOf<ChoiceRail>()
     private val secondaryNotes = mutableListOf<TextView>()
 
+    private lateinit var headerBar: LinearLayout
+    private lateinit var headerDivider: View
     private lateinit var pageTitle: TextView
     private lateinit var bodySlot: LinearLayout
 
@@ -182,19 +185,43 @@ internal class SettingsTabView(
     private var updateAutoSwitch: SwitchRowRef? = null
 
     init {
-        clipChildren = false
-        clipToPadding = false
+        clipChildren = true
+        clipToPadding = true
+        val rootCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = true
+            clipToPadding = true
+        }
+        headerBar = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            translationZ = NativeUi.dpf(context, 2f)
+            outlineProvider = null
+            setBackgroundColor(scheme.background)
+        }
+        headerDivider = View(context).apply {
+            setBackgroundColor(scheme.border)
+            alpha = 0f
+        }
         scroll.clipChildren = true
         scroll.clipToPadding = true
+        scroll.outlineProvider = ViewOutlineProvider.BOUNDS
+        scroll.clipToOutline = true
         scroll.isFillViewport = true
         scroll.overScrollMode = View.OVER_SCROLL_ALWAYS
+        scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            headerDivider.alpha = if (scrollY > 0) 1f else 0f
+        }
 
         container.orientation = LinearLayout.VERTICAL
-        container.clipChildren = false
-        container.clipToPadding = false
+        container.clipChildren = true
+        container.clipToPadding = true
         container.setPadding(0, 0, 0, NativeUi.dp(context, 32f))
         scroll.addView(container, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(scroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        rootCol.addView(headerBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        rootCol.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(rootCol, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         buildAllCards()
         rebuildBodyLayout()
@@ -214,7 +241,8 @@ internal class SettingsTabView(
 
         pageTitle = NativeUi.makeText(ctx, ctx.getString(R.string.tab_settings), 20f, scheme.textPrimary, bold = true)
         pageTitle.setPadding(dp(20f), dp(18f), dp(20f), dp(10f))
-        container.addView(pageTitle)
+        headerBar.addView(pageTitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        headerBar.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
 
         bodySlot = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -234,7 +262,7 @@ internal class SettingsTabView(
         themeCol.addView(themeTitle)
         val themeModes = ThemeMode.entries
         themeRail = ChoiceRail(ctx, *themeModes.map { themeName(ctx, it) }.toTypedArray()).apply {
-            setHeightDp(44f)
+            setHeightDp(40f)
             select(themeModes.indexOf(s.themeMode).coerceAtLeast(0), false)
             onChange { idx ->
                 val target = themeModes[idx]
@@ -404,10 +432,10 @@ internal class SettingsTabView(
         }
         customContent.addView(adaptiveSwitch.root)
 
-        // 编码格式（单行等宽，不可用置灰）
+        // 编码格式（2×2 等宽网格，不可用置灰）
         customContent.addView(makeSubLabel(ctx.getString(R.string.codec), topDp = 4f))
-        val codecRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val codecGrid = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
             setPadding(dp(NativeUi.OPTION_START_DP), 0, dp(NativeUi.OPTION_START_DP), dp(4f))
@@ -415,19 +443,35 @@ internal class SettingsTabView(
         autoCodecChip = NativeUi.makeChipButton(ctx, ctx.getString(R.string.codec_auto), scheme, theme) {
             app.updateSettings { it.withCodecPref(null) }
         }
-        codecRow.addView(autoCodecChip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8f) })
         val decodable = VideoDecoder.decodable
         val codecs = Codec.PRIORITY.reversed()
-        codecs.forEachIndexed { idx, codec ->
-            val chip = NativeUi.makeChipButton(ctx, codec.label, scheme, theme, enabled = codec in decodable) {
-                app.updateSettings { it.withCodecPref(codec) }
+        val codecChipList = buildList<LensButton> {
+            add(autoCodecChip)
+            codecs.forEach { codec ->
+                val chip = NativeUi.makeChipButton(ctx, codec.label, scheme, theme, enabled = codec in decodable) {
+                    app.updateSettings { it.withCodecPref(codec) }
+                }
+                codecChips[codec] = chip
+                add(chip)
             }
-            codecChips[codec] = chip
-            codecRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx < codecs.lastIndex) marginEnd = dp(8f)
+        }
+        val codecRows = codecChipList.chunked(2)
+        codecRows.forEachIndexed { rIdx, rowItems ->
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            rowItems.forEachIndexed { cIdx, chip ->
+                row.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (cIdx < rowItems.lastIndex) marginEnd = dp(8f)
+                })
+            }
+            codecGrid.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (rIdx < codecRows.lastIndex) bottomMargin = dp(8f)
             })
         }
-        customContent.addView(codecRow)
+        customContent.addView(codecGrid)
         customPane = CollapsiblePane(ctx).apply {
             applyTheme(theme)
             setMotionTheme(MotionPresets.briskMotionTheme)
@@ -502,7 +546,7 @@ internal class SettingsTabView(
         mouseCol.addView(makeSubLabel(ctx.getString(R.string.touch_mode), topDp = 2f))
         val touchModes = TouchMode.entries
         touchRail = ChoiceRail(ctx, *touchModes.map { touchModeName(ctx, it) }.toTypedArray()).apply {
-            setHeightDp(42f)
+            setHeightDp(40f)
             select(touchModes.indexOf(s.touchMode).coerceAtLeast(0), false)
             onChange { idx ->
                 val target = touchModes[idx]
@@ -571,7 +615,7 @@ internal class SettingsTabView(
         advContent.addView(makeSubLabel(ctx.getString(R.string.wheel_mode), topDp = 4f))
         val wheelModes = WheelMode.entries
         wheelRail = ChoiceRail(ctx, *wheelModes.map { wheelModeName(ctx, it) }.toTypedArray()).apply {
-            setHeightDp(42f)
+            setHeightDp(40f)
             select(wheelModes.indexOf(s.wheelMode).coerceAtLeast(0), false)
             onChange { idx ->
                 val target = wheelModes[idx]
@@ -859,6 +903,8 @@ internal class SettingsTabView(
         scheme = QingwanPalette.resolve(isDark)
         theme = MotionPresets.componentThemeFor(isDark)
 
+        headerBar.setBackgroundColor(scheme.background)
+        headerDivider.setBackgroundColor(scheme.border)
         pageTitle.setTextColor(scheme.textPrimary)
         cards.forEach { NativeUi.applyCardStyle(it, scheme, theme) }
         headers.forEach { it.setTextColor(scheme.textSecondary) }
@@ -866,7 +912,10 @@ internal class SettingsTabView(
         labelTexts.forEach { it.setTextColor(scheme.textPrimary) }
         valueTexts.forEach { it.setTextColor(scheme.accent) }
         secondaryNotes.forEach { it.setTextColor(scheme.textSecondary) }
-        rails.forEach { NativeUi.styleSegmentedRail(it, scheme, theme) }
+        val compactRailTheme = theme.toBuilder()
+            .set(ComponentTheme.Key.RAIL_HEIGHT, 40f)
+            .build()
+        rails.forEach { NativeUi.styleSegmentedRail(it, scheme, compactRailTheme) }
         customChevron.background = NativeUi.Icons.chevronDown(context, scheme.textSecondary)
         advancedChevron.background = NativeUi.Icons.chevronDown(context, scheme.textSecondary)
         customPane.applyTheme(theme)
@@ -899,7 +948,7 @@ internal class SettingsTabView(
     }
 
     fun setTopPadding(topPx: Int) {
-        container.setPadding(0, topPx, 0, NativeUi.dp(context, 32f))
+        headerBar.setPadding(0, topPx, 0, 0)
     }
 
     fun updateState(
