@@ -167,7 +167,7 @@ data class Settings(
 
     /** 解析有效默认画质：优先使用已保存完整参数；若编码偏好为 auto（空字符串）则按本机+对方最优协商 */
     fun resolvedQuality(fallbackCodec: Codec): Quality {
-        val effectiveCodec = Codec.fromWire(codec) ?: fallbackCodec
+        val effectiveCodec = Codec.fromWire(codec)?.takeIf { it.standard } ?: fallbackCodec
         return customQuality?.copy(codec = effectiveCodec) ?: Preset.of(preset).quality(effectiveCodec)
     }
 

@@ -197,7 +197,7 @@ class MessagesTest {
         assertEquals(
             "Codec 和 Rust 不一致（core/Model.kt）",
             rustOpenEnumNames(proto, "Codec"),
-            Codec.entries.map { it.wire },
+            Codec.entries.filter { it.standard }.map { it.wire },
         )
         for (a in SystemAction.entries) {
             val name = "action_" + a.name.lowercase()

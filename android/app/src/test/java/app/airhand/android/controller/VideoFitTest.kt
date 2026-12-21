@@ -99,4 +99,37 @@ class VideoFitTest {
         assertEquals(2160, VideoFit.looser(2160, VideoFit.zoomMaxShort(3840, 2160, 2304f, 1296f)))
         assertEquals(1440, VideoFit.looser(1080, VideoFit.zoomMaxShort(3840, 2160, 2304f, 1296f)))
     }
+
+    @Test
+    fun screenMaxShortCapsByPhysicalPixels() {
+        // 1080×2400 手机看 4K 16:9 桌面：物理短边上限为 1080
+        assertEquals(1080, VideoFit.screenMaxShort(1080, 2400, 3840, 2160))
+        // 旋转方向不影响物理像素上限
+        assertEquals(1080, VideoFit.screenMaxShort(2400, 1080, 3840, 2160))
+        // 720×1600 手机看 4K 桌面：物理短边上限为 720
+        assertEquals(720, VideoFit.screenMaxShort(720, 1600, 3840, 2160))
+        // 1600×2560 平板看 4K 16:9 桌面：受长边 2560 限制，短边上限为 1440
+        assertEquals(1440, VideoFit.screenMaxShort(1600, 2560, 3840, 2160))
+        // 1080×2400 手机看 1080p 桌面：不超出本机能力，返回 0（不额外限制）
+        assertEquals(0, VideoFit.screenMaxShort(1080, 2400, 1920, 1080))
+        // 握手阶段还不知道对方屏幕尺寸：按本机物理短边封顶，避免对方先按 4K 建编码器
+        assertEquals(1080, VideoFit.screenMaxShort(1080, 2400, 0, 0))
+        assertEquals(720, VideoFit.screenMaxShort(720, 1600, 0, 0))
+        // 无法获取屏幕尺寸时不封顶
+        assertEquals(0, VideoFit.screenMaxShort(0, 0, 3840, 2160))
+    }
+
+    @Test
+    fun applyScreenCapRespectsAutoAndExplicitOversample() {
+        // 默认/自动画质：4K 请求或原始（0）在 1080×2400 手机上封顶到 1080
+        assertEquals(1080, VideoFit.applyScreenCap(2160, 3840, 2160, 1080, 2400, explicitOversample = false))
+        assertEquals(1080, VideoFit.applyScreenCap(0, 3840, 2160, 1080, 2400, explicitOversample = false))
+        // 默认画质 1080p 在 720p 手机上封顶到 720
+        assertEquals(720, VideoFit.applyScreenCap(1080, 3840, 2160, 720, 1600, explicitOversample = false))
+        // 低画质（720p）在 1080p 手机上保持 720p
+        assertEquals(720, VideoFit.applyScreenCap(720, 3840, 2160, 1080, 2400, explicitOversample = false))
+        // 用户显式选择「原始」（0）或 4K 超采时保留请求（后续仍由解码器能力兜底）
+        assertEquals(0, VideoFit.applyScreenCap(0, 3840, 2160, 1080, 2400, explicitOversample = true))
+        assertEquals(2160, VideoFit.applyScreenCap(2160, 3840, 2160, 1080, 2400, explicitOversample = true))
+    }
 }

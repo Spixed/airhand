@@ -202,4 +202,46 @@ class ProtocolTest {
         assertEquals("watch", watchCmd.getString("mode"))
         assertTrue(watchCmd.getJSONObject("settings").getBoolean("drawCursor"))
     }
+
+    @Test
+    fun displayOrientationCommandSerializes() {
+        assertSame(
+            JSONObject().put("cmd", "displayOrientation").put("sid", 7).put("landscape", false),
+            Commands.displayOrientation(7, landscape = false),
+        )
+        assertSame(
+            JSONObject().put("cmd", "displayOrientation").put("sid", 7).put("landscape", true),
+            Commands.displayOrientation(7, landscape = true),
+        )
+    }
+
+    @Test
+    fun rivAndAv1HighRecognizedButNotClaimedAsStandard() {
+        assertEquals(Codec.RIV, Codec.fromId(3))
+        assertEquals(Codec.RIV, Codec.fromWire("riv"))
+        assertEquals(Codec.RIV, Codec.fromWireOrId(3))
+        assertEquals(Codec.RIV, Codec.fromWireOrId("RIV"))
+        assertEquals(Codec.AV1_HIGH, Codec.fromId(4))
+        assertEquals(Codec.AV1_HIGH, Codec.fromWire("av1High"))
+        assertEquals(Codec.AV1_HIGH, Codec.fromWire("av1_high"))
+        assertEquals(Codec.AV1_HIGH, Codec.fromWireOrId(4))
+        assertEquals(Codec.AV1_HIGH, Codec.fromWireOrId("4"))
+        assertNull(Codec.fromWireOrId(99))
+        assertNull(Codec.fromWireOrId("somethingFuture"))
+
+        // 绝不将 RIV / AV1_HIGH 放进默认优先级列表或标为标准可硬解格式
+        assertEquals(listOf(Codec.AV1, Codec.H265, Codec.H264), Codec.PRIORITY)
+        assertTrue(Codec.H264.standard && Codec.H265.standard && Codec.AV1.standard)
+        assertTrue(!Codec.RIV.standard && !Codec.AV1_HIGH.standard)
+
+        // 媒体包头携带 RIV 编号时可识别而不崩溃，同时非标准格式会被上层 ACK 丢弃
+        val media = fixture.getJSONArray("media")
+        val pkt = bytes(media.getJSONObject(0).getString("hex"))
+        pkt[2] = Codec.RIV.id.toByte()
+        assertEquals(Codec.RIV, Media.video(pkt)?.codec)
+
+        // 持久化配置里如果出现非标准格式，解析时自动回退到 H.264
+        val q = Quality.parse(JSONObject().put("fps", 60).put("bitrateKbps", 4000).put("maxShort", 1080).put("codec", "riv"))!!
+        assertEquals(Codec.H264, q.codec)
+    }
 }

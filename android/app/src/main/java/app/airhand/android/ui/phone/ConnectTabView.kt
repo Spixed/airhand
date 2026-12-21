@@ -65,6 +65,7 @@ internal class ConnectTabView(
 
     private var codeText: String = ""
     private var viewOnly: Boolean = false
+    private var lastConnectWatchOnly: Boolean = false
     private var errorText: String? = null
     private var errorCode: String? = null
     private var lastHandledFailedPhase: RemoteSession.Phase.Failed? = null
@@ -528,6 +529,7 @@ internal class ConnectTabView(
             if (invite?.pairing != null) {
                 errorText = null
                 errorCode = null
+                lastConnectWatchOnly = viewOnly
                 hideKeyboard()
                 app.startSession(found, viewOnly = viewOnly, pairing = invite.pairing)
             } else {
@@ -552,6 +554,7 @@ internal class ConnectTabView(
         }
         errorText = null
         errorCode = null
+        lastConnectWatchOnly = watchOnly
         updateConnectControls()
         hideKeyboard()
         app.startSession(parsed, viewOnly = watchOnly)
@@ -689,7 +692,8 @@ internal class ConnectTabView(
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
-                    if (!isConnecting && !isWaiting) connect(d.code)
+                    // 直接点击已保存设备卡片始终以远控模式连接，不被首页连接卡临时勾选的「仅观看」开关串扰
+                    if (!isConnecting && !isWaiting) connect(d.code, watchOnly = false)
                 }
                 setOnLongClickListener {
                     showDeviceFlyout(this, d, isConnecting || isWaiting)
@@ -865,7 +869,7 @@ internal class ConnectTabView(
         ) { raw ->
             errorText = null
             errorCode = null
-            app.startSession(code, viewOnly = viewOnly, pairing = Pairing.normalize(raw))
+            app.startSession(code, viewOnly = lastConnectWatchOnly, pairing = Pairing.normalize(raw))
         }
     }
 

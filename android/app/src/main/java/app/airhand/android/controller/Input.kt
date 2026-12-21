@@ -2,6 +2,7 @@ package app.airhand.android.controller
 
 import android.os.Handler
 import android.os.HandlerThread
+import android.view.InputDevice
 import android.view.KeyEvent
 import app.airhand.android.core.SystemAction
 import org.json.JSONArray
@@ -217,4 +218,39 @@ object KeyMap {
         '$' to ("Digit4" to true), '%' to ("Digit5" to true), '^' to ("Digit6" to true),
         '&' to ("Digit7" to true), '*' to ("Digit8" to true), '(' to ("Digit9" to true), ')' to ("Digit0" to true),
     )
+}
+
+/**
+ * 物理外接键盘按键转发判断（避免部分蓝牙/USB 键盘或厂商键位桥接上报 `isVirtual = true` / `device = null`
+ * 时方向键被 Android 视图焦点系统吞掉）。
+ */
+object HardwareKeyFilter {
+    val DPAD_ARROWS = setOf(
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+    )
+
+    fun isDpadArrow(keyCode: Int): Boolean = keyCode in DPAD_ARROWS
+
+    fun shouldForwardHardwareKey(
+        keyCode: Int,
+        isLocalKey: Boolean,
+        deviceIsVirtual: Boolean?,
+        source: Int,
+        composing: Boolean = false,
+    ): Boolean {
+        if (isLocalKey) return false
+        if (deviceIsVirtual == false) return true
+        // 部分蓝牙/USB 外接键盘的方向键可能挂载在 virtual/null InputDevice 下；
+        // 非输入法组字期间直接转发给远端，防止 Android FocusFinder 吞掉方向键。
+        if (isDpadArrow(keyCode) && !composing) {
+            val fromKeyboardOrDpad = source == 0 ||
+                (source and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD ||
+                (source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
+            if (fromKeyboardOrDpad) return true
+        }
+        return false
+    }
 }

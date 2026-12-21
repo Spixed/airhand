@@ -155,6 +155,8 @@ pub enum Request {
     Privacy(bool),
     /// 观摩端请求升级控制权（由宿主机浮窗确认）
     RequestControlUpgrade,
+    /// 请求调整虚拟显示器方向（true = 横屏，false = 竖屏）；不支持或未启用虚拟显示器时忽略
+    DisplayOrientation(bool),
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：

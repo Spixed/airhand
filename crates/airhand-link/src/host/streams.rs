@@ -264,6 +264,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::RequestControlUpgrade => Request::RequestControlUpgrade,
+        ControllerMsg::DisplayOrientation { landscape } => Request::DisplayOrientation(landscape),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；Phase 2/3 预留消息暂忽略
         ControllerMsg::Direct(_)
         | ControllerMsg::Files(_)

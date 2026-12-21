@@ -1000,6 +1000,13 @@ pub enum ControllerMsg {
     /// 持久远程终端消息（Phase 3 预留，走终端通道）。
     #[n(17)]
     Term(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermMsg>),
+    /// 请求被控端同步虚拟显示器的方向（true = 横屏，false = 竖屏）。
+    /// 仅在虚拟显示器激活且拥有控制权时生效，不影响物理显示器；会话结束时自动恢复。
+    #[n(18)]
+    DisplayOrientation {
+        #[n(0)]
+        landscape: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -1020,7 +1027,8 @@ impl ControllerMsg {
             | Self::Mic { .. }
             | Self::Privacy { .. }
             | Self::RequestControlUpgrade
-            | Self::Annotation(_) => SessionLane::Control,
+            | Self::Annotation(_)
+            | Self::DisplayOrientation { .. } => SessionLane::Control,
         }
     }
 }

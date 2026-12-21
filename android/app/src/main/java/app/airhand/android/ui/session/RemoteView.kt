@@ -32,6 +32,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import app.airhand.android.controller.CursorState
+import app.airhand.android.controller.HardwareKeyFilter
 import app.airhand.android.controller.Input
 import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
@@ -911,19 +912,27 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
      * 返回、音量键等留给本机；电视上、编辑游戏按键时不发。返回是否发了
      */
     fun hardwareKey(e: KeyEvent): Boolean {
-        if (!interactive || !canControl || editor != null || !hasWindowFocus() || e.keyCode in LOCAL_KEYS) return false
-        if (e.device?.isVirtual != false) return false
+        if (!interactive || !canControl || editor != null || !hasWindowFocus()) return false
+        val forward = HardwareKeyFilter.shouldForwardHardwareKey(
+            keyCode = e.keyCode,
+            isLocalKey = e.keyCode in LOCAL_KEYS,
+            deviceIsVirtual = e.device?.isVirtual,
+            source = e.source,
+            composing = host.keyboard.composing.isNotEmpty(),
+        )
+        if (!forward) return false
         return host.keyboard.key(e)
     }
 
     /** 外接键盘在输入法之前发的按键 */
     private val imeBypass = ImeBypass()
 
-    /** 输入法之前：Ctrl / ⌘ 的组合键先发，抬起跟着按下走（见 [ImeBypass]） */
+    /** 输入法之前：Ctrl / ⌘ 的组合键以及非组字状态下的方向键先发，抬起跟着按下走（见 [ImeBypass]） */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         if (!down && event.action != KeyEvent.ACTION_UP) return super.onKeyPreIme(keyCode, event)
-        val shortcut = event.isCtrlPressed || event.isMetaPressed || keyCode in SHORTCUT_MODIFIERS
+        val arrowBypass = HardwareKeyFilter.isDpadArrow(keyCode) && host.keyboard.composing.isEmpty()
+        val shortcut = event.isCtrlPressed || event.isMetaPressed || keyCode in SHORTCUT_MODIFIERS || arrowBypass
         if (imeBypass.early(keyCode, down, shortcut) && hardwareKey(event)) {
             if (down) imeBypass.sent(keyCode, event.repeatCount)
             return true
@@ -940,7 +949,13 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private fun passKey(e: KeyEvent): Boolean {
         if (e.keyCode in LOCAL_KEYS) return false
-        return e.device?.isVirtual == false || keyboardWanted
+        return keyboardWanted || HardwareKeyFilter.shouldForwardHardwareKey(
+            keyCode = e.keyCode,
+            isLocalKey = false,
+            deviceIsVirtual = e.device?.isVirtual,
+            source = e.source,
+            composing = host.keyboard.composing.isNotEmpty(),
+        )
     }
 
     companion object {

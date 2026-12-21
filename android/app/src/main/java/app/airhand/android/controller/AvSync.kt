@@ -16,6 +16,7 @@ class AvSync {
     private var audioAtNs = Long.MIN_VALUE
     private val video = ArrayDeque<VideoSample>()
     private var lastUpdateNs = Long.MIN_VALUE
+    private var lastEvalNs = Long.MIN_VALUE
     private var generation = 0L
 
     /** 每次启停声音换一代，已经退出的播放器不能污染新会话的时钟。 */
@@ -28,6 +29,7 @@ class AvSync {
         video.clear()
         extraMs = 0
         lastUpdateNs = Long.MIN_VALUE
+        lastEvalNs = Long.MIN_VALUE
         return generation
     }
 
@@ -38,6 +40,7 @@ class AvSync {
         extraMs = 0
         video.clear()
         lastUpdateNs = Long.MIN_VALUE
+        lastEvalNs = Long.MIN_VALUE
     }
 
     @Synchronized
@@ -50,25 +53,36 @@ class AvSync {
         audioAtNs = nowNs
     }
 
-    @Synchronized
     fun onVideo(hostUs: Long, arrivalNs: Long, decodeNs: Long): Long {
-        video.addLast(VideoSample(arrivalNs, arrivalNs + decodeNs + DISPLAY_NS - hostUs * 1000))
-        while (video.isNotEmpty() && (video.first().atNs < arrivalNs - 3_000 * MS || video.size > 600)) video.removeFirst()
-        update(arrivalNs)
-        return decodeTimeNs(hostUs, arrivalNs, decodeNs)
+        if (!enabled) return arrivalNs
+        synchronized(this) {
+            if (!enabled) return arrivalNs
+            video.addLast(VideoSample(arrivalNs, arrivalNs + decodeNs + DISPLAY_NS - hostUs * 1000))
+            while (video.isNotEmpty() && (video.first().atNs < arrivalNs - 3_000 * MS || video.size > 600)) video.removeFirst()
+            update(arrivalNs)
+            return decodeTimeNsLocked(hostUs, arrivalNs, decodeNs)
+        }
     }
 
-    @Synchronized
     fun decodeTimeNs(hostUs: Long, nowNs: Long, decodeNs: Long): Long {
+        if (!enabled) return nowNs
+        synchronized(this) {
+            return decodeTimeNsLocked(hostUs, nowNs, decodeNs)
+        }
+    }
+
+    private fun decodeTimeNsLocked(hostUs: Long, nowNs: Long, decodeNs: Long): Long {
         val audio = currentAudio(nowNs) ?: return nowNs
         return (hostUs * 1000 + audio - decodeNs - DISPLAY_NS).coerceIn(nowNs, nowNs + MAX_VIDEO_DELAY_NS)
     }
 
     /** 解码前承担大部分等待；Surface 只承担剩余的少量延迟，避免耗尽解码器输出缓冲。 */
-    @Synchronized
     fun renderTimeNs(hostUs: Long, nowNs: Long): Long {
-        val audio = currentAudio(nowNs) ?: return nowNs
-        return (hostUs * 1000 + audio).coerceIn(nowNs, nowNs + 50 * MS)
+        if (!enabled) return nowNs
+        synchronized(this) {
+            val audio = currentAudio(nowNs) ?: return nowNs
+            return (hostUs * 1000 + audio).coerceIn(nowNs, nowNs + 50 * MS)
+        }
     }
 
     private fun currentAudio(nowNs: Long): Long? =
@@ -81,6 +95,9 @@ class AvSync {
             return
         }
         if (video.size < 10 || (lastUpdateNs != Long.MIN_VALUE && nowNs - lastUpdateNs < 2_000 * MS)) return
+        // 稳态下也限制分位数排序频率，避免每帧分配并排序 600 个样本
+        if (lastEvalNs != Long.MIN_VALUE && nowNs - lastEvalNs < 500 * MS) return
+        lastEvalNs = nowNs
         val offsets = video.map { it.offsetNs }.sorted()
         val want = ((offsets[(offsets.size * 0.9).toInt()] - base).toDouble() / MS).coerceIn(0.0, 300.0)
         val next = when {

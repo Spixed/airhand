@@ -53,6 +53,7 @@ class VideoPacket(
 class VideoDecoder(
     private val sync: AvSync,
     private val requestKeyframe: () -> Unit,
+    private val canRequestKeyframe: () -> Boolean = { true },
     private val onError: (String) -> Unit = {},
     private val onTooLarge: (Codec, Int, Int) -> Unit = { _, _, _ -> },
     private val onStats: (DecoderStats?) -> Unit = {},
@@ -125,6 +126,15 @@ class VideoDecoder(
             pending.clear()
             releaseCodec()
             needKey = true
+            lastKeyRequest = 0L
+        }
+    }
+
+    /** 连接已建立：解除连接前 setSurface 留下的关键帧请求节流，首帧未到时可立即请求 */
+    fun resetKeyframeThrottle() {
+        handler.post {
+            lastKeyRequest = 0L
+            if (surface != null && needKey && !released) askKeyframe(force = true)
         }
     }
 
@@ -139,6 +149,7 @@ class VideoDecoder(
     }
 
     private fun askKeyframe(force: Boolean = false) {
+        if (!canRequestKeyframe()) return
         val now = SystemClock.elapsedRealtime()
         if (force || now - lastKeyRequest > 500) {
             lastKeyRequest = now
@@ -147,7 +158,7 @@ class VideoDecoder(
     }
 
     private fun onPacket(p: VideoPacket) {
-        if (released || surface == null) {
+        if (released || surface == null || !p.codec.standard) {
             p.ack()
             return
         }
@@ -178,11 +189,12 @@ class VideoDecoder(
             needKey = false
         }
         val arrivalNs = System.nanoTime()
-        sync.onVideo(p.ptsUs, arrivalNs, decodeAvgNs)
+        val syncEnabled = sync.enabled
+        if (syncEnabled) sync.onVideo(p.ptsUs, arrivalNs, decodeAvgNs)
         p.decodeDeadlineNs = arrivalNs + 500_000_000L
         pending.addLast(p)
         pendingBytes += p.length
-        if (pending.size > (if (sync.enabled) MAX_SYNC_PENDING else MAX_PENDING) || pendingBytes > MAX_PENDING_BYTES) {
+        if (pending.size > (if (syncEnabled) MAX_SYNC_PENDING else MAX_PENDING) || pendingBytes > MAX_PENDING_BYTES) {
             // 解码器卡住了：丢掉排队的帧，等下一个关键帧
             Log.w(TAG, "decoder is not keeping up (${pending.size} frames queued), waiting for a keyframe")
             pending.forEach { it.ack() }
@@ -192,22 +204,25 @@ class VideoDecoder(
             askKeyframe(force = true)
             return
         }
-        if (sync.enabled) p.ack()
+        if (syncEnabled) p.ack()
         feed()
     }
 
     private fun feed() {
         handler.removeCallbacks(feedTask)
         val mc = codec ?: return
+        val syncEnabled = sync.enabled
         while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < MAX_PENDING) {
-            val first = pending.first()
-            val now = System.nanoTime()
-            // 等待期间音频可能停了或重新缓冲，以最新播放时钟为准。
-            val dueNs = minOf(first.decodeDeadlineNs, sync.decodeTimeNs(first.ptsUs, now, decodeAvgNs))
-            val waitNs = dueNs - now
-            if (waitNs > 1_000_000) {
-                handler.postDelayed(feedTask, (waitNs / 1_000_000).coerceAtMost(20))
-                return
+            if (syncEnabled) {
+                val first = pending.first()
+                val now = System.nanoTime()
+                // 等待期间音频可能停了或重新缓冲，以最新播放时钟为准。
+                val dueNs = minOf(first.decodeDeadlineNs, sync.decodeTimeNs(first.ptsUs, now, decodeAvgNs))
+                val waitNs = dueNs - now
+                if (waitNs > 1_000_000) {
+                    handler.postDelayed(feedTask, (waitNs / 1_000_000).coerceAtMost(20))
+                    return
+                }
             }
             val p = pending.removeFirst()
             pendingBytes -= p.length
@@ -241,20 +256,21 @@ class VideoDecoder(
     }
 
     private fun configure(p: VideoPacket): Boolean {
+        if (!p.codec.standard) return false
         pending.forEach { it.ack() }
         pending.clear()
         releaseCodec()
         val s = surface ?: return false
-        // MediaFormat(MediaFormat) is API 29+. Build both variants from the
-        // same recipe so Android 7–9 never calls that constructor.
+        // MediaFormat(MediaFormat) is API 29+. Build each variant lazily from the
+        // same recipe so Android 7–9 never calls that constructor and the fallback
+        // format is not allocated on the fast path.
         val parameterSets = csd(p)
         fun basic() = MediaFormat.createVideoFormat(p.codec.mime, p.width, p.height).apply {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (p.width * p.height * 3 / 2).coerceAtLeast(p.length * 2))
             parameterSets.forEachIndexed { i, b -> setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
         }
-        val format = basic()
         val fps = targetFps.coerceIn(1, 120)
-        val lowLatency = basic().apply {
+        fun lowLatencyFormat() = basic().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -271,7 +287,8 @@ class VideoDecoder(
             setInteger("vendor.low-latency.enable", 1)
         }
         val name = decoderInfo(p.codec)?.name
-        for (f in listOf(lowLatency, format)) {
+        for (isLowLatency in booleanArrayOf(true, false)) {
+            val f = if (isLowLatency) lowLatencyFormat() else basic()
             val mc = try {
                 // 与判断尺寸用的是同一个解码器
                 name?.let { runCatching { MediaCodec.createByCodecName(it) }.getOrNull() }
@@ -291,7 +308,7 @@ class VideoDecoder(
                 active = DecoderStats(p.codec, mc.name, runCatching { isHardware(mc.codecInfo) }.getOrDefault(false), null)
                 statsAt = 0L
                 onStats(active)
-                Log.i(TAG, "decoder ${mc.name} started: ${p.codec.label} ${p.width}x${p.height}${if (f === lowLatency) " (low latency)" else ""}")
+                Log.i(TAG, "decoder ${mc.name} started: ${p.codec.label} ${p.width}x${p.height}${if (isLowLatency) " (low latency)" else ""}")
                 return true
             } catch (e: Exception) {
                 Log.w(TAG, "can't start ${mc.name}: $e")
@@ -370,9 +387,15 @@ class VideoDecoder(
 
         /** 从关键帧里取出参数集，作为 csd-0 / csd-1（有的解码器只认这种方式） */
         fun csd(p: VideoPacket): List<ByteArray> {
+            if (!p.codec.standard) return emptyList()
             val nals = AnnexB.split(p.data, p.offset, p.length)
-            val start = byteArrayOf(0, 0, 0, 1)
-            fun nal(r: IntRange) = start + p.data.copyOfRange(r.first, r.last + 1)
+            fun nal(r: IntRange): ByteArray {
+                val len = r.last - r.first + 1
+                val out = ByteArray(4 + len)
+                out[3] = 1
+                System.arraycopy(p.data, r.first, out, 4, len)
+                return out
+            }
             return when (p.codec) {
                 Codec.H264 -> {
                     val sps = nals.firstOrNull { (p.data[it.first].toInt() and 0x1f) == 7 }
@@ -381,9 +404,21 @@ class VideoDecoder(
                 }
                 Codec.H265 -> {
                     val ps = nals.filter { ((p.data[it.first].toInt() shr 1) and 0x3f) in 32..34 }
-                    if (ps.size >= 3) listOf(ps.fold(ByteArray(0)) { acc, r -> acc + nal(r) }) else emptyList()
+                    if (ps.size >= 3) {
+                        var total = 0
+                        for (r in ps) total += 4 + r.last - r.first + 1
+                        val out = ByteArray(total)
+                        var pos = 0
+                        for (r in ps) {
+                            val len = r.last - r.first + 1
+                            out[pos + 3] = 1
+                            System.arraycopy(p.data, r.first, out, pos + 4, len)
+                            pos += 4 + len
+                        }
+                        listOf(out)
+                    } else emptyList()
                 }
-                Codec.AV1 -> emptyList()
+                Codec.AV1, Codec.RIV, Codec.AV1_HIGH -> emptyList()
             }
         }
 
@@ -391,9 +426,10 @@ class VideoDecoder(
             runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.toList() }.getOrDefault(emptyList())
         }
 
-        /** 解码各种格式用的解码器：硬件优先，跳过只能用于加密 / 隧道播放的 */
+        /** 解码各种格式用的解码器：硬件优先，跳过只能用于加密 / 隧道播放的以及非标准扩展格式（如 RIV / AV1 4:4:4） */
         private val decoders: Map<Codec, Pair<MediaCodecInfo, String>?> by lazy {
             Codec.entries.associateWith { c ->
+                if (!c.standard) return@associateWith null
                 val all = infos.mapNotNull { i ->
                     if (i.isEncoder) return@mapNotNull null
                     val type = i.supportedTypes.firstOrNull { it.equals(c.mime, ignoreCase = true) } ?: return@mapNotNull null
@@ -421,10 +457,10 @@ class VideoDecoder(
         /** 对方屏幕 `w`×`h`：本机解码器放得下的短边上限（放得下 `maxShort` 时原样返回，0 = 不限） */
         fun fitMaxShort(c: Codec, w: Int, h: Int, maxShort: Int): Int = VideoFit.maxShort(w, h, maxShort) { a, b -> fits(c, a, b) }
 
-        /** 本机能硬件解码的格式（H.264 只要有解码器就算） */
+        /** 本机能硬件解码的格式（H.264 只要有解码器就算；严格排除 RIV / AV1 4:4:4 等非标准扩展格式） */
         val decodable: List<Codec> by lazy {
             Codec.entries.filter { c ->
-                infos.any { i ->
+                c.standard && infos.any { i ->
                     !i.isEncoder && i.supportedTypes.any { it.equals(c.mime, ignoreCase = true) } &&
                         (c == Codec.H264 || isHardware(i))
                 }

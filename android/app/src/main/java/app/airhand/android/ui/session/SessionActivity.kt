@@ -195,13 +195,24 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT -> false
             else -> resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         }
+        syncVirtualDisplayOrientation()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (!AirhandApp.isTv(this)) {
             landscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+            syncVirtualDisplayOrientation()
         }
+    }
+
+    private fun syncVirtualDisplayOrientation() {
+        val syncTarget = if (orientationMode == OrientationMode.FOLLOW_REMOTE && manualLandscape == null) {
+            null
+        } else {
+            landscape.value
+        }
+        session?.setClientOrientation(syncTarget)
     }
 
     /** 菜单里的“切到竖屏 / 切到横屏”：手动切到另一个方向 */

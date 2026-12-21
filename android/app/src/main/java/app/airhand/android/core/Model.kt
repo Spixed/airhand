@@ -3,19 +3,48 @@ package app.airhand.android.core
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 视频编码格式，与 Rust 的 `airhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`） */
-enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
+/**
+ * 视频编码格式，与 Rust 的 `airhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`）。
+ *
+ * `standard` 为 `false` 的扩展格式（如上游新增的 `RIV` / `AV1 4:4:4`）仅用于兼容识别 ID 与协议协商，
+ * 本机不会将其上报到 `decodable` / `encodable` 能力列表，也不会放入 [PRIORITY]，通信时会自动回退到标准格式。
+ */
+enum class Codec(
+    val id: Int,
+    val wire: String,
+    val mime: String,
+    val label: String,
+    val standard: Boolean = true,
+) {
     H264(0, "h264", "video/avc", "H.264"),
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
-    AV1(2, "av1", "video/av01", "AV1");
+    AV1(2, "av1", "video/av01", "AV1"),
+    RIV(3, "riv", "video/riv", "RIV", standard = false),
+    AV1_HIGH(4, "av1High", "video/av01", "AV1 4:4:4", standard = false);
 
     companion object {
-        /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */
-        fun fromWire(s: String?): Codec? = entries.firstOrNull { it.wire.equals(s, ignoreCase = true) }
+        /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的；同时兼容 av1_high / av1-high 别名 */
+        fun fromWire(s: String?): Codec? {
+            if (s.isNullOrBlank()) return null
+            val norm = s.trim()
+            entries.firstOrNull { it.wire.equals(norm, ignoreCase = true) }?.let { return it }
+            return when (norm.lowercase(java.util.Locale.US)) {
+                "av1_high", "av1-high", "av1444", "av1_444" -> AV1_HIGH
+                else -> null
+            }
+        }
+
+        /** 兼容字符串名称与数字编号（Rust `open_enum!` 遇到未知编号时会以 JSON 整数序列化） */
+        fun fromWireOrId(raw: Any?): Codec? = when (raw) {
+            is Number -> fromId(raw.toInt())
+            is String -> raw.toIntOrNull()?.let(::fromId) ?: fromWire(raw)
+            else -> null
+        }
+
         /** 媒体包头里的编号；不认识的格式（对方版本更新）为 null，不猜成 H.264 */
         fun fromId(id: Int): Codec? = entries.firstOrNull { it.id == id }
 
-        /** 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264） */
+        /** 压缩率从高到低（仅包含本机支持的标准格式：AV1 > HEVC > H.264） */
         val PRIORITY = listOf(AV1, H265, H264)
     }
 }
@@ -69,7 +98,7 @@ data class Quality(
                 kbps = o.optInt("bitrateKbps", base.kbps).coerceIn(MIN_KBPS, MAX_KBPS),
                 maxShort = o.optInt("maxShort", base.maxShort).coerceAtLeast(0),
                 adaptive = o.optBoolean("adaptive", base.adaptive),
-                codec = Codec.fromWire(o.optStringOrNull("codec")) ?: Codec.H264,
+                codec = Codec.fromWireOrId(o.opt("codec"))?.takeIf { it.standard } ?: Codec.H264,
             )
         }
     }

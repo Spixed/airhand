@@ -51,7 +51,7 @@ mod plan;
 #[cfg(windows)]
 mod topology;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -76,6 +76,22 @@ pub struct Mode {
     pub width: u32,
     pub height: u32,
     pub hz: u32,
+}
+
+impl Mode {
+    /// 按目标方向（横屏 / 竖屏）对调宽高；已经符合方向时原样返回。
+    pub fn oriented(self, landscape: bool) -> Self {
+        let is_landscape = self.width >= self.height;
+        if is_landscape == landscape {
+            self
+        } else {
+            Self {
+                width: self.height,
+                height: self.width,
+                hz: self.hz,
+            }
+        }
+    }
 }
 
 impl Default for Mode {
@@ -132,9 +148,18 @@ struct Wanted {
     running: bool,
     /// 进程要退出了：管理线程恢复原样之后结束
     stopping: bool,
+    /// 各会话请求的虚拟显示器方向（true = 横屏，false = 竖屏）
+    orientations: HashMap<u64, bool>,
+    /// 最近一次发起方向请求的会话
+    orientation_owner: Option<u64>,
 }
 
 impl Wanted {
+    fn desired_orientation(&self) -> Option<bool> {
+        self.orientation_owner
+            .and_then(|id| self.orientations.get(&id).copied())
+            .or_else(|| self.orientations.values().copied().next())
+    }
     fn privacy(&self, now: Instant) -> bool {
         !self.holders.is_empty() || self.linger.is_some_and(|t| now < t)
     }
@@ -310,6 +335,25 @@ impl Lease {
         tracing::debug!(session_id = self.session_id, "virtual_display::wake");
         HUB.wants.lock().unwrap().poke();
     }
+
+    /// 控制端请求调整虚拟显示器方向（仅在虚拟显示器激活时生效；断开会话时自动清除并恢复）
+    pub fn set_orientation(&self, landscape: bool) {
+        let mut w = HUB.wants.lock().unwrap();
+        if !w.sessions.contains(&self.session_id) {
+            return;
+        }
+        let prev = w.desired_orientation();
+        w.orientations.insert(self.session_id, landscape);
+        w.orientation_owner = Some(self.session_id);
+        if w.desired_orientation() != prev {
+            tracing::info!(
+                session_id = self.session_id,
+                landscape,
+                "controller requested virtual display orientation"
+            );
+            w.poke();
+        }
+    }
 }
 
 impl Drop for Lease {
@@ -317,6 +361,10 @@ impl Drop for Lease {
         let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
         w.sessions.remove(&self.session_id);
+        w.orientations.remove(&self.session_id);
+        if w.orientation_owner == Some(self.session_id) {
+            w.orientation_owner = w.orientations.keys().copied().next();
+        }
         if w.holders.remove(&self.session_id) && w.holders.is_empty() {
             // 打开防窥的都走了：接着开着，远程控制结束了才关（先锁屏，或者给断线的重连的时间，见 host::ending）
             w.linger = Some(now + PRIVACY_HOLD_MAX);
@@ -478,5 +526,32 @@ mod tests {
         assert!(!sessions().contains_key(&9001));
         assert!(sessions().contains_key(&9002));
         drop(b);
+    }
+
+    #[test]
+    fn mode_oriented_swaps_dimensions_and_lease_drop_clears() {
+        let landscape = Mode {
+            width: 1920,
+            height: 1080,
+            hz: 60,
+        };
+        assert_eq!(landscape.oriented(true), landscape);
+        assert_eq!(
+            landscape.oriented(false),
+            Mode {
+                width: 1080,
+                height: 1920,
+                hz: 60
+            }
+        );
+        assert_eq!(landscape.oriented(false).oriented(true), landscape);
+
+        let l = join(9101);
+        l.set_orientation(false);
+        assert_eq!(HUB.wants.lock().unwrap().desired_orientation(), Some(false));
+        l.set_orientation(true);
+        assert_eq!(HUB.wants.lock().unwrap().desired_orientation(), Some(true));
+        drop(l);
+        assert_eq!(HUB.wants.lock().unwrap().desired_orientation(), None);
     }
 }

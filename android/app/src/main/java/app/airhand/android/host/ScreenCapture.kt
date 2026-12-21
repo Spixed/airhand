@@ -460,9 +460,9 @@ class ScreenCapture(
             return all.firstOrNull { isHardware(it) } ?: all.firstOrNull().takeIf { codec == Codec.H264 }
         }
 
-        /** 手机能编码的格式（HEVC / AV1 只算硬件编码器） */
+        /** 手机能编码的格式（仅上报标准格式，HEVC / AV1 只算硬件编码器；绝不上报 RIV 等扩展格式） */
         val encodable: List<Codec> by lazy {
-            Codec.entries.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
+            Codec.entries.filter { it.standard && pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
         }
 
         /**

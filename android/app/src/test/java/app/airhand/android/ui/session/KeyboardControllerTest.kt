@@ -1,8 +1,13 @@
 package app.airhand.android.ui.session
 
+import android.view.InputDevice
 import android.view.KeyEvent
+import app.airhand.android.controller.HardwareKeyFilter
+import app.airhand.android.controller.KeyMap
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 软键盘的文字、粘滞修饰键、外接键盘的按键变成什么输入事件 */
@@ -152,5 +157,44 @@ class KeyboardControllerTest {
         kb.keyUp("KeyW")
         kb.keyUp("ControlLeft")
         assertEquals(listOf("MetaLeft↓", "KeyW↓", "KeyW↑", "MetaLeft↑"), sent)
+    }
+
+    @Test
+    fun dpadArrowsMapToRemoteArrowKeys() {
+        assertEquals("ArrowUp", KeyMap.code(KeyEvent.KEYCODE_DPAD_UP))
+        assertEquals("ArrowDown", KeyMap.code(KeyEvent.KEYCODE_DPAD_DOWN))
+        assertEquals("ArrowLeft", KeyMap.code(KeyEvent.KEYCODE_DPAD_LEFT))
+        assertEquals("ArrowRight", KeyMap.code(KeyEvent.KEYCODE_DPAD_RIGHT))
+        for (code in listOf("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")) {
+            kb.keyDown(code)
+            kb.keyUp(code)
+        }
+        assertEquals(
+            listOf("ArrowUp↓", "ArrowUp↑", "ArrowDown↓", "ArrowDown↑", "ArrowLeft↓", "ArrowLeft↑", "ArrowRight↓", "ArrowRight↑"),
+            sent,
+        )
+    }
+
+    @Test
+    fun hardwareKeyFilterForwardsBluetoothAndVirtualDpadArrows() {
+        // 物理键盘（isVirtual = false）：普通键与方向键都直接转发
+        assertTrue(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_A, false, false, InputDevice.SOURCE_KEYBOARD))
+        assertTrue(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_DPAD_UP, false, false, InputDevice.SOURCE_KEYBOARD))
+
+        // 本地系统键绝不拦截转发
+        assertFalse(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_BACK, true, false, InputDevice.SOURCE_KEYBOARD))
+        assertFalse(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_DPAD_UP, true, true, InputDevice.SOURCE_DPAD))
+
+        // 部分蓝牙/USB 键盘方向键挂在 virtual/null InputDevice 下：非组字状态必须转发，避免被焦点系统吞掉
+        assertTrue(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_DPAD_LEFT, false, true, InputDevice.SOURCE_KEYBOARD, composing = false))
+        assertTrue(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_DPAD_RIGHT, false, true, InputDevice.SOURCE_DPAD, composing = false))
+        assertTrue(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_DPAD_DOWN, false, null, InputDevice.SOURCE_KEYBOARD, composing = false))
+        assertTrue(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_DPAD_UP, false, null, 0, composing = false))
+
+        // 输入法正在组字（选候选词）时把方向键留给 IME
+        assertFalse(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_DPAD_RIGHT, false, true, InputDevice.SOURCE_KEYBOARD, composing = true))
+
+        // 非方向键的虚拟设备事件不绕过 IME
+        assertFalse(HardwareKeyFilter.shouldForwardHardwareKey(KeyEvent.KEYCODE_A, false, true, InputDevice.SOURCE_KEYBOARD, composing = false))
     }
 }

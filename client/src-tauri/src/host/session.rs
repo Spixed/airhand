@@ -868,6 +868,11 @@ impl Platform for Desktop {
                         .update_session_state(self.session_id, None, None, Some(true));
                 }
             }
+            Request::DisplayOrientation(landscape) => {
+                if !self.pending_approval && self.permissions.control {
+                    self.screens.set_orientation(landscape);
+                }
+            }
         }
         Ok(())
     }

@@ -92,8 +92,9 @@ class AudioPlayer(
             }
 
             while (running) {
-                drain()
-                // 输入暂时不可用时保留包，下次再送；输出独立排空，格式变化也不会中断排空。
+                if (inflight.isNotEmpty()) drain()
+                // 输入暂时不可用时保留包，下次再送；批量送完后统一排空，减少空闲/稳态 JNI 调用。
+                var fed = false
                 repeat(8) {
                     val p = queue.peek() ?: return@repeat
                     val index = dec.dequeueInputBuffer(0)
@@ -102,10 +103,12 @@ class AudioPlayer(
                     dec.getInputBuffer(index)!!.apply { clear(); put(packet.data, packet.offset, packet.length) }
                     dec.queueInputBuffer(index, 0, packet.length, packet.ptsUs, 0)
                     inflight.addLast(packet)
-                    drain()
+                    fed = true
                 }
+                if (fed) drain()
                 jitter.setExtraDelay(sync.extraMs)
-                val clock = jitter.pull(block, finishBurst = System.nanoTime() - lastPcmNs > 100_000_000L)
+                val loopNow = System.nanoTime()
+                val clock = jitter.pull(block, finishBurst = loopNow - lastPcmNs > 100_000_000L)
                 val blockStart = written
                 written += writeAudioFully(block, { running }) { offset, length ->
                     track.write(block, offset, length, AudioTrack.WRITE_BLOCKING)
@@ -167,6 +170,10 @@ class AudioPlayer(
         private const val TAG = "airhand"
         const val RATE = 48_000
         private const val FRAME_BYTES = 4
+        private val OPUS_HEAD_BYTES = byteArrayOf(
+            'O'.code.toByte(), 'p'.code.toByte(), 'u'.code.toByte(), 's'.code.toByte(),
+            'H'.code.toByte(), 'e'.code.toByte(), 'a'.code.toByte(), 'd'.code.toByte(),
+        )
 
         /** Opus 解码器：csd-0 是 OpusHead，csd-1 / csd-2 是编码延迟和 seek 预滚（纳秒，本机字节序） */
         fun createDecoder(): MediaCodec {
@@ -174,7 +181,7 @@ class AudioPlayer(
             format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
             val preSkip = 312
             val head = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
-                .put("OpusHead".toByteArray()).put(1).put(2).putShort(preSkip.toShort())
+                .put(OPUS_HEAD_BYTES).put(1).put(2).putShort(preSkip.toShort())
                 .putInt(RATE).putShort(0).put(0)
             head.flip()
             format.setByteBuffer("csd-0", head)

@@ -69,6 +69,49 @@ object VideoFit {
         )
     }
 
+    /**
+     * 当前手机/平板屏幕在物理像素下的合理短边上限（与设备当前旋转无关）。
+     *
+     * * 已知对方屏幕尺寸 `srcW`×`srcH` 时，按屏幕与远端画面同向贴合后的最大物理短边计算
+     *   （例如 1080×2400 手机看 4K 16:9 桌面得到 1080；1600×2560 平板看 4K 16:9 桌面得到 1440）；
+     * * 还没收到对方屏幕尺寸（握手阶段）时，直接以本机屏幕物理短边封顶，避免对方先按 4K 建编码器；
+     * * 如果对方屏幕本来就不超过本机显示能力，返回 0（不额外限制）。
+     */
+    fun screenMaxShort(screenW: Int, screenH: Int, srcW: Int, srcH: Int): Int {
+        val scrShort = min(screenW, screenH)
+        val scrLong = max(screenW, screenH)
+        if (scrShort <= 0 || scrLong <= 0) return 0
+        val srcShort = min(srcW, srcH)
+        val srcLong = max(srcW, srcH)
+        if (srcShort <= 0 || srcLong <= 0) return max(MIN_SHORT, scrShort)
+        val scale = min(scrLong.toDouble() / srcLong, scrShort.toDouble() / srcShort)
+        if (scale >= 1.0) return 0
+        val fit = (srcShort * scale).roundToInt()
+        if (fit >= srcShort) return 0
+        // 向上取偶数并保底 MIN_SHORT，避免出现奇数短边导致被控端缩放偏差
+        val even = ((fit + 1) and 1.inv()).coerceAtLeast(MIN_SHORT)
+        return if (even >= srcShort) 0 else even
+    }
+
+    /**
+     * 应用本机屏幕物理像素上限：
+     * - 自动/默认画质或未显式要求超采时，将请求短边封顶到本机屏幕物理像素对应上限；
+     * - 用户显式选择了「原始」（0）或高于屏幕上限的分辨率（[explicitOversample] = true）时保留用户选择，
+     *   仍由后续 [maxShort] 按硬件解码器能力做最终安全约束。
+     */
+    fun applyScreenCap(
+        requestedMaxShort: Int,
+        srcW: Int,
+        srcH: Int,
+        screenW: Int,
+        screenH: Int,
+        explicitOversample: Boolean,
+    ): Int {
+        if (explicitOversample) return requestedMaxShort
+        val cap = screenMaxShort(screenW, screenH, srcW, srcH)
+        return stricter(requestedMaxShort, cap)
+    }
+
     /** 短边上限取较严的那个（0 = 不限） */
     fun stricter(a: Int, b: Int): Int = when {
         a == 0 -> b

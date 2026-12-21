@@ -260,6 +260,8 @@ impl Platform for Phone {
                     sh.set_upgrade_requested(self.id, true);
                 }
             }
+            // 手机被控端跟随设备自身旋转，不响应远端虚拟显示器方向请求
+            Request::DisplayOrientation(_) => {}
         }
         Ok(())
     }

@@ -4,8 +4,6 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.Quality
 import org.json.JSONArray
 import org.json.JSONObject
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * 媒体包：画面、光标、声音（格式见 `crates/airhand-proto/src/media.rs`；被控端打包，Rust 核心原样交过来）。
@@ -59,34 +57,46 @@ object Media {
     /** 负载从哪里开始（头的长度）；不是合法的包时是包的末尾（没有负载） */
     fun payload(b: ByteArray): Int = headerLen(b).takeIf { it > 0 } ?: b.size
 
-    private fun le(b: ByteArray): ByteBuffer = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-    private fun ByteBuffer.u16(i: Int) = getShort(i).toInt() and 0xffff
+    private fun u16Le(b: ByteArray, i: Int): Int =
+        (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8)
+
+    private fun i32Le(b: ByteArray, i: Int): Int =
+        (b[i].toInt() and 0xff) or
+            ((b[i + 1].toInt() and 0xff) shl 8) or
+            ((b[i + 2].toInt() and 0xff) shl 16) or
+            ((b[i + 3].toInt() and 0xff) shl 24)
+
+    private fun i64Le(b: ByteArray, i: Int): Long =
+        (b[i].toLong() and 0xffL) or
+            ((b[i + 1].toLong() and 0xffL) shl 8) or
+            ((b[i + 2].toLong() and 0xffL) shl 16) or
+            ((b[i + 3].toLong() and 0xffL) shl 24) or
+            ((b[i + 4].toLong() and 0xffL) shl 32) or
+            ((b[i + 5].toLong() and 0xffL) shl 40) or
+            ((b[i + 6].toLong() and 0xffL) shl 48) or
+            ((b[i + 7].toLong() and 0xffL) shl 56)
 
     /** 画面包的序号（编码格式不认识时也要确认） */
-    fun seq(b: ByteArray): Int = le(b).getInt(4)
+    fun seq(b: ByteArray): Int = i32Le(b, 4)
 
     /** 画面包的头；编码格式不认识时为 null（和 Rust、桌面控制台一样丢掉这一帧，不猜成 H.264） */
     fun video(b: ByteArray): Video? {
-        val bb = le(b)
         return Video(
-            seq = bb.getInt(4),
+            seq = i32Le(b, 4),
             key = b[1].toInt() and 1 != 0,
             codec = Codec.fromId(b[2].toInt() and 0xff) ?: return null,
-            width = bb.u16(8),
-            height = bb.u16(10),
-            captureUs = bb.getLong(16),
+            width = u16Le(b, 8),
+            height = u16Le(b, 10),
+            captureUs = i64Le(b, 16),
         )
     }
 
-    fun audio(b: ByteArray): Audio {
-        val bb = le(b)
-        return Audio(seq = bb.getInt(4), start = b[1].toInt() and 1 != 0, captureUs = bb.getLong(16))
-    }
+    fun audio(b: ByteArray): Audio =
+        Audio(seq = i32Le(b, 4), start = b[1].toInt() and 1 != 0, captureUs = i64Le(b, 16))
 
     fun cursor(b: ByteArray): Cursor {
-        val bb = le(b)
         val flags = b[1].toInt()
-        val shape = if (flags and 2 != 0) Shape(bb.u16(8), bb.u16(10), bb.u16(12), bb.u16(14)) else null
+        val shape = if (flags and 2 != 0) Shape(u16Le(b, 8), u16Le(b, 10), u16Le(b, 12), u16Le(b, 14)) else null
         return Cursor(
             visible = flags and 1 != 0,
             shape = shape,
@@ -151,6 +161,11 @@ object Commands {
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
     fun requestControlUpgrade(sid: Int): JSONObject = cmd("requestControlUpgrade", sid)
+
+    /** 请求被控端同步虚拟显示器方向（仅在虚拟显示器激活且拥有控制权时生效） */
+    fun displayOrientation(sid: Int, landscape: Boolean): JSONObject =
+        cmd("displayOrientation", sid).put("landscape", landscape)
+
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
 }
 

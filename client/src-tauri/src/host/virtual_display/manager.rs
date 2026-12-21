@@ -93,8 +93,9 @@ fn bump() {
 }
 
 fn run() {
-    // 最近看到的本机主显示器的分辨率：启动时加载上次持久化模式（合盖启动时保留原分辨率）
-    let mut mode = device::load_last_mode().unwrap_or_default();
+    // 最近看到的本机主显示器的分辨率（基准模式，不会被控制端请求的旋转覆盖持久化）
+    let mut base_mode = device::load_last_mode().unwrap_or_default();
+    let mut mode = base_mode;
     info!(?mode, "virtual display manager started");
     let mut plan = Plan::new(device::was_isolated());
     let mut blocker: Option<Blocker> = None;
@@ -114,13 +115,13 @@ fn run() {
     loop {
         let round_woken = std::mem::take(&mut woken);
         let now = Instant::now();
-        let (wants, stopping) = {
+        let (wants, stopping, orientation) = {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now),
                 sessions: w.sessions(now),
             };
-            (wants, w.stopping)
+            (wants, w.stopping, w.desired_orientation())
         };
         // 要退出了：什么都不要了，恢复原样
         let wants = if stopping { Wants::default() } else { wants };
@@ -203,10 +204,28 @@ fn run() {
         if facts.physical_active
             && !plan.isolated
             && let Some(m) = topology::primary_mode()
-            && m != mode
+            && m != base_mode
         {
-            mode = m;
+            base_mode = m;
             device::save_last_mode(m);
+        }
+        let target_mode = if stopping || !active {
+            base_mode
+        } else {
+            orientation.map_or(base_mode, |landscape| base_mode.oriented(landscape))
+        };
+        if target_mode != mode {
+            info!(from = ?mode, to = ?target_mode, ?orientation, "virtual display target mode changed");
+            mode = target_mode;
+            mode_set = false;
+            mode_retries = 0;
+            heal_retries = 0;
+            last_heal_at = None;
+            if facts.virtual_active
+                && let Err(e) = device::write_settings(mode)
+            {
+                debug!("failed to update virtual display settings for orientation: {e:#}");
+            }
         }
         let step = plan.step(wants, &facts, now);
         let changed = last_snapshot.as_ref() != Some(&(wants, facts.clone(), step))
@@ -267,10 +286,14 @@ fn run() {
                     }
                 }
                 if facts.virtual_active && should_apply_mode(mode_set, mode_retries, enabled_at, now) {
+                    let was_unset = !mode_set;
                     match topology::apply_mode(mode) {
                         Ok(true) => {
                             mode_set = true;
                             mode_retries = 0;
+                            if was_unset {
+                                bump();
+                            }
                         }
                         Ok(false) => {}
                         Err(e) => {

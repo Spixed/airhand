@@ -249,6 +249,11 @@ pub enum Command {
     RequestControlUpgrade {
         sid: u32,
     },
+    /// 请求被控端调整虚拟显示器方向（仅在虚拟显示器激活且拥有控制权时生效）
+    DisplayOrientation {
+        sid: u32,
+        landscape: bool,
+    },
     /// 断开会话（先松开所有按着的键）
     Disconnect {
         sid: u32,
@@ -272,6 +277,7 @@ impl Command {
             | Command::ClipboardCleared { sid }
             | Command::Ack { sid, .. }
             | Command::RequestControlUpgrade { sid }
+            | Command::DisplayOrientation { sid, .. }
             | Command::Disconnect { sid } => *sid,
         }
     }
@@ -661,6 +667,9 @@ impl ControllerService {
             }
             Command::Ack { sid, seq, stream } => return self.ack(sid, stream, seq),
             Command::RequestControlUpgrade { sid } => (sid, ControllerMsg::RequestControlUpgrade),
+            Command::DisplayOrientation { sid, landscape } => {
+                (sid, ControllerMsg::DisplayOrientation { landscape })
+            }
             Command::Disconnect { sid } => {
                 self.disconnect(sid);
                 return Ok(());

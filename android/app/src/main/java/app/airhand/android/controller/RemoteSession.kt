@@ -1,10 +1,14 @@
 package app.airhand.android.controller
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Build
 import android.os.SystemClock
+import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Surface
+import android.view.WindowManager
 import app.airhand.android.AirhandApp
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Codec
@@ -190,10 +194,32 @@ class RemoteSession(
     private val decoder = VideoDecoder(
         sync,
         requestKeyframe = { command { Commands.keyframe(it) } },
+        canRequestKeyframe = { handle != 0L && sid >= 0 && !closed },
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = { decoderStats.value = it },
         initialFps = quality.value.fps,
     )
+
+    /** 本机屏幕的实际物理像素宽高（用于自动/默认画质时封顶请求分辨率） */
+    private val screenSize: Pair<Int, Int> = physicalScreenSize(app)
+
+    /** 用户是否显式指定了画质（含在设置/会话中主动选了「原始」或高于屏幕物理像素的档位） */
+    @Volatile
+    private var explicitQuality = app.settings.value.let {
+        it.customQuality != null || it.preset == Preset.NATIVE.id || it.preset == Preset.ULTRA.id
+    }
+
+    /** 缓存最近一帧的视频尺寸，避免每帧分配 Pair 对象 */
+    private var lastVideoW = 0
+    private var lastVideoH = 0
+
+    /** 控制端期望同步给远端虚拟显示器的方向（null = 跟随远端，不同步） */
+    @Volatile
+    private var wantedLandscape: Boolean? = null
+
+    /** 最近已发送给远端的方向 */
+    @Volatile
+    private var sentLandscape: Boolean? = null
 
     /** 收到过本机解码器放不下的画面：按画面尺寸算出的短边上限（只对那种格式有效；对方换了屏幕 / 转了屏就作废） */
     @Volatile
@@ -280,6 +306,7 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    sentLandscape = null
                     canControl.value = !viewOnly
                     resetPrivacy()
                     decoder.resetStream()
@@ -351,7 +378,14 @@ class RemoteSession(
                 }
                 else -> if (SystemClock.elapsedRealtime() - start > limitMs) return Problem("serverTimeout")
             }
-            Thread.sleep(100)
+            val waitMs = if (limitMs == Long.MAX_VALUE) {
+                250L
+            } else {
+                val elapsed = SystemClock.elapsedRealtime() - start
+                val remaining = (limitMs - elapsed).coerceAtLeast(1L)
+                remaining.coerceAtMost(250L)
+            }
+            sleep(waitMs)
         }
         return null
     }
@@ -368,6 +402,8 @@ class RemoteSession(
         cursorSlots.clear()
         // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）
         resetPrivacy()
+        sentLandscape = null
+        decoder.resetKeyframeThrottle()
         resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
         // 端到端握手确认过的对方公钥：之后重连只认它；配对码用过了
         ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
@@ -390,6 +426,7 @@ class RemoteSession(
         app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
         connectedOnce = true
         _phase.value = Phase.Live
+        syncOrientation()
     }
 
     /** 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 null */
@@ -429,7 +466,17 @@ class RemoteSession(
                     Native.ctlAck(h, sid, Media.seq(b))
                     return
                 }
-                if (videoSize.value != v.width to v.height) videoSize.value = v.width to v.height
+                if (!v.codec.standard) {
+                    // 已识别但本机不宣称支持解码的扩展格式（如 RIV / AV1 4:4:4）：确认并丢弃
+                    Native.ctlAck(h, sid, v.seq)
+                    return
+                }
+                if (v.width != lastVideoW || v.height != lastVideoH) {
+                    lastVideoW = v.width
+                    lastVideoH = v.height
+                    videoSize.value = v.width to v.height
+                }
+                val payloadOffset = Media.payload(b)
                 decoder.submit(
                     VideoPacket(
                         seq = v.seq,
@@ -440,8 +487,8 @@ class RemoteSession(
                         ptsUs = v.captureUs,
                         data = b,
                         // 负载从头里写的长度处开始（以后的版本可能把头加长）
-                        offset = Media.payload(b),
-                        length = b.size - Media.payload(b),
+                        offset = payloadOffset,
+                        length = b.size - payloadOffset,
                         ack = { Native.ctlAck(h, sid, v.seq) },
                     ),
                 )
@@ -470,7 +517,10 @@ class RemoteSession(
     private fun handleEvent(e: JSONObject) {
         when (e.optString("type")) {
             "hello" -> {
-                val codecs = e.optJSONArray("codecs").strings().mapNotNull { Codec.fromWire(it) }
+                val codecsArr = e.optJSONArray("codecs")
+                val codecs = if (codecsArr == null) emptyList() else (0 until codecsArr.length()).mapNotNull {
+                    Codec.fromWireOrId(codecsArr.opt(it))
+                }
                 val h = HostHello(
                     hostname = e.optString("hostname"),
                     os = e.optString("os"),
@@ -489,10 +539,10 @@ class RemoteSession(
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
                 val best = pickCodec(codecs)
-                if (quality.value.codec != best) setQuality(quality.value.copy(codec = best)) else refreshSettings()
+                if (quality.value.codec != best) applyCodec(best) else refreshSettings()
             }
             "encoder" -> encoder.value = EncoderInfo(
-                Codec.fromWire(e.optString("codec")) ?: Codec.H264,
+                Codec.fromWireOrId(e.opt("codec")) ?: Codec.H264,
                 e.optString("name"),
                 e.optBoolean("hardware"),
                 e.optInt("width"),
@@ -569,6 +619,7 @@ class RemoteSession(
                 val prev = canControl.value
                 canControl.value = next
                 if (prev != next) refreshSettings()
+                if (!prev && next) syncOrientation()
                 if (prev && !next && !viewOnly) _watchDowngraded.tryEmit(Unit)
             }
         }
@@ -605,13 +656,22 @@ class RemoteSession(
     }
 
     /**
-     * 本机解码器放得下的短边上限。电视的硬件解码器常常只到 1080p，或者不认竖着的尺寸，
-     * 竖屏手机原样的 1080×2400 发过来就一直黑屏：按对方屏幕的尺寸（和收到过的放不下的画面）缩小一些。
-     * 双指放大着时先放宽到放大后需要的（见 [setZoom]，不会比画质设置里的低）。界面上的画质选择不变。
+     * 本机屏幕物理像素 + 解码器放得下的短边上限。
+     * * 自动/默认画质或未显式要求超采时，按屏幕物理像素与解码器能力的较小值封顶请求分辨率，
+     *   避免电脑向小屏手机推送 4K 流白耗带宽与电量；
+     * * 用户显式选择了「原始」（0）或高于屏幕物理像素的档位时保留用户选择，仍受解码器能力兜底；
+     * * 双指放大着时允许先放宽到放大后需要的档位（见 [setZoom]），再由解码器能力兜底。
+     * 界面上的画质选择不变。
      */
     private fun decodableMaxShort(q: Quality): Int {
-        var s = q.maxShort
-        displays.value.firstOrNull { it.index == currentDisplay.value }?.let { d ->
+        val (scrW, scrH) = screenSize
+        val d = displays.value.firstOrNull { it.index == currentDisplay.value }
+        val srcW = d?.width ?: 0
+        val srcH = d?.height ?: 0
+        val screenCap = VideoFit.screenMaxShort(scrW, scrH, srcW, srcH)
+        val explicitOversample = explicitQuality && (q.maxShort == 0 || (screenCap > 0 && q.maxShort > screenCap))
+        var s = VideoFit.applyScreenCap(q.maxShort, srcW, srcH, scrW, scrH, explicitOversample)
+        if (d != null) {
             zoomShown?.let { (w, h) -> s = VideoFit.looser(s, VideoFit.zoomMaxShort(d.width, d.height, w, h)) }
             s = VideoDecoder.fitMaxShort(q.codec, d.width, d.height, s)
         }
@@ -666,9 +726,29 @@ class RemoteSession(
     }
 
     fun setQuality(q: Quality) {
+        explicitQuality = true
         quality.value = q
         decoder.setTargetFps(q.fps)
         sendSettings()
+    }
+
+    private fun applyCodec(next: Codec) {
+        quality.value = quality.value.copy(codec = next)
+        sendSettings()
+    }
+
+    /** 同步当前控制端方向给被控端虚拟显示器（`null` = 跟随远端，不主动调整） */
+    fun setClientOrientation(landscape: Boolean?) {
+        wantedLandscape = landscape
+        syncOrientation()
+    }
+
+    private fun syncOrientation() {
+        val target = wantedLandscape ?: return
+        if (viewOnly || !canControl.value || _phase.value != Phase.Live) return
+        if (sentLandscape == target) return
+        sentLandscape = target
+        command { Commands.displayOrientation(it, target) }
     }
 
     /**
@@ -705,7 +785,7 @@ class RemoteSession(
         app.updateSettings { it.copy(codec = c?.wire ?: "") }
         val host = hello.value?.codecs ?: return
         val next = pickCodec(host)
-        if (quality.value.codec != next) setQuality(quality.value.copy(codec = next))
+        if (quality.value.codec != next) applyCodec(next)
     }
 
     fun selectDisplay(index: Int) {
@@ -830,6 +910,25 @@ class RemoteSession(
 
         /** 放大的手势停下来这么久才按新的大小要分辨率 */
         private const val ZOOM_SETTLE_MS = 400L
+
+        /** 获取本机屏幕的物理像素尺寸（与当前横竖屏无关，用于自动/默认画质分辨率封顶） */
+        @Suppress("DEPRECATION")
+        private fun physicalScreenSize(context: Context): Pair<Int, Int> {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            if (wm != null) {
+                val (w, h) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val b = wm.maximumWindowMetrics.bounds
+                    b.width() to b.height()
+                } else {
+                    val dm = DisplayMetrics()
+                    wm.defaultDisplay?.getRealMetrics(dm)
+                    dm.widthPixels to dm.heightPixels
+                }
+                if (w > 0 && h > 0) return w to h
+            }
+            val dm = context.resources.displayMetrics
+            return dm.widthPixels to dm.heightPixels
+        }
 
         /** 光标形状：头后面的 RGBA（非预乘）→ Bitmap */
         fun cursorBitmap(b: ByteArray, w: Int, h: Int): Bitmap? {
