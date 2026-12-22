@@ -120,7 +120,7 @@ class RemoteView(
         }
     }
 
-    val gestures = Gestures(object : Gestures.Out {
+    val gestures: Gestures = Gestures(object : Gestures.Out {
         override fun toRemote(x: Float, y: Float): Pair<Float, Float>? {
             if (content.width() <= 0f || content.height() <= 0f) return null
             return ((x - content.left) / content.width()).coerceIn(0f, 1f) to ((y - content.top) / content.height()).coerceIn(0f, 1f)
@@ -129,19 +129,25 @@ class RemoteView(
         override fun contentSize() = content.width() to content.height()
         override fun move(nx: Float, ny: Float) {
             if (!canControl) return
+            overlay.notifyCursorMoved()
             overlay.invalidate()
             host.onInput(listOf(Input.move(nx, ny)), false)
         }
 
         override fun delta(nx: Float, ny: Float) {
             if (!canControl) return
+            overlay.notifyCursorMoved()
             // 画面宽 / 高的几分之几 → 被控端的像素（不知道对方屏幕多大时按画面的大小）
             val (w, h) = remoteSize ?: (videoW to videoH)
             sendDelta(nx * w, ny * h)
         }
 
         override fun button(button: String, down: Boolean) {
-            if (canControl) host.onInput(listOf(Input.button(button, down)), true)
+            if (!canControl) return
+            if (down && (button == Input.LEFT || button == Input.RIGHT) && this@RemoteView.trackpadRippleEnabled) {
+                overlay.rippleAtCursor(button == Input.RIGHT)
+            }
+            host.onInput(listOf(Input.button(button, down)), true)
         }
 
         override fun wheel(dx: Int, dy: Int) {
@@ -155,7 +161,7 @@ class RemoteView(
         }
 
         override fun ripple(x: Float, y: Float) {
-            if (canControl) overlay.ripple(x, y)
+            if (canControl) overlay.ripple(x, y, rightButton = false)
         }
 
         override fun toggleKeyboard() {
@@ -264,6 +270,10 @@ class RemoteView(
         glRenderer?.onSurfaceDestroyed(holder)
     }
 
+    fun setTargetFps(fps: Int) {
+        glRenderer?.setTargetFps(fps)
+    }
+
     fun setVideoSize(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
         if (w == videoW && h == videoH) return
@@ -347,6 +357,11 @@ class RemoteView(
     private var rel = 1f
 
     val zoomed: Boolean get() = rel > 1.01f
+
+    val zoomRatio: Float get() = rel
+
+    /** 缩放比例变化回调（驱动顶部缩放复位胶囊） */
+    var onZoomChanged: ((zoomed: Boolean, rel: Float) -> Unit)? = null
 
     private fun fitScale(): Float =
         if (videoW == 0 || videoH == 0 || width == 0) 0f else min(width.toFloat() / videoW, height.toFloat() / videoH)
@@ -451,6 +466,7 @@ class RemoteView(
         }
         overlay.invalidate()
         host.onZoom(zoomed, content.width(), content.height())
+        onZoomChanged?.invoke(zoomed, rel)
     }
 
     // ───────────────────────────── 指针 ─────────────────────────────
@@ -468,6 +484,36 @@ class RemoteView(
             field = v
             overlay.invalidate()
         }
+
+    /** 触控板模式下按键在光标处绘制扩散波纹（避免在 gestures 初始化期间递归读取自身） */
+    private val trackpadRippleEnabled: Boolean
+        get() = gestures.mode == Gestures.Mode.TRACKPAD
+
+    /** 光标视觉反馈（十字准星环 + 点击扩散波纹），可在侧滑抽屉「操作」页开关 */
+    var cursorFeedback = true
+        set(v) {
+            field = v
+            overlay.invalidate()
+        }
+
+    /** 虚拟鼠标栏按住了左/右键或拖拽锁 */
+    private var virtualButtonHeld = false
+
+    fun setVirtualButtonHeld(held: Boolean) {
+        if (virtualButtonHeld == held) return
+        virtualButtonHeld = held
+        gestures.virtualButtonHeld = held
+        updateRelative()
+        overlay.invalidate()
+    }
+
+    fun triggerVirtualClickRipple(rightButton: Boolean) {
+        if (canControl) overlay.rippleAtCursor(rightButton)
+    }
+
+    fun emitWheel(dx: Int, dy: Int) {
+        if (canControl && (dx != 0 || dy != 0)) host.onInput(listOf(Input.wheel(dx, dy)), true)
+    }
 
     private var cursor = CursorState()
 
@@ -507,7 +553,7 @@ class RemoteView(
 
     /** 发相对移动：被控端的光标隐藏了（按着键时见 [hiddenWhilePressed]），或者打开了锁定鼠标。按键变了也要调用 */
     private fun updateRelative() {
-        val pressed = mouseButtons != 0 || gestures.pressing || game.holdsMouse
+        val pressed = mouseButtons != 0 || gestures.pressing || game.holdsMouse || virtualButtonHeld
         val held = pressed && (hiddenWhilePressed || !cursor.visible)
         if (held != hiddenWhilePressed) {
             hiddenWhilePressed = held
@@ -590,61 +636,141 @@ class RemoteView(
             moveTo(0f, 0f); lineTo(0f, 17f); lineTo(4.2f, 13f); lineTo(7f, 19.5f); lineTo(9.6f, 18.4f)
             lineTo(6.9f, 12.2f); lineTo(12.4f, 12.2f); close()
         }
-        private val ripples = ArrayList<Triple<Float, Float, Long>>()
+        private val ripples = ArrayList<Ripple>()
+        private var lastCursorMoveMs = 0L
 
-        fun ripple(x: Float, y: Float) {
-            ripples += Triple(x, y, SystemClock.uptimeMillis())
+        fun notifyCursorMoved() {
+            lastCursorMoveMs = SystemClock.uptimeMillis()
+            if (cursorFeedback) invalidate()
+        }
+
+        fun ripple(x: Float, y: Float, rightButton: Boolean = false) {
+            if (!cursorFeedback) return
+            ripples += Ripple(x, y, SystemClock.uptimeMillis(), rightButton)
             invalidate()
+        }
+
+        fun rippleAtCursor(rightButton: Boolean = false) {
+            if (!cursorFeedback || content.width() <= 0f || content.height() <= 0f) return
+            val cx = content.left + gestures.cursorX * content.width()
+            val cy = content.top + gestures.cursorY * content.height()
+            ripple(cx, cy, rightButton)
         }
 
         override fun onDraw(canvas: Canvas) {
             val now = SystemClock.uptimeMillis()
-            // 点按反馈：一个淡出的圆
-            val it = ripples.iterator()
-            while (it.hasNext()) {
-                val (x, y, t) = it.next()
-                val k = (now - t) / 350f
-                if (k >= 1f) {
-                    it.remove()
-                    continue
+            var needsNextFrame = false
+
+            // 点击扩散波纹：340ms 立方缓出，半径 8dp -> 34dp，线宽 2dp，透明度 0.7 -> 0
+            // 左键强调色 #3B82F6，右键琥珀色 #FBBF24
+            if (cursorFeedback && ripples.isNotEmpty()) {
+                val it = ripples.iterator()
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 2f * density
+                while (it.hasNext()) {
+                    val rp = it.next()
+                    val k = (now - rp.startMs) / 340f
+                    if (k >= 1f) {
+                        it.remove()
+                        continue
+                    }
+                    val inv = 1f - k
+                    val eased = 1f - inv * inv * inv
+                    val radius = (8f + 26f * eased) * density
+                    paint.color = if (rp.rightButton) RIPPLE_RIGHT_COLOR else RIPPLE_LEFT_COLOR
+                    paint.alpha = ((1f - eased) * 0.7f * 255f).toInt().coerceIn(0, 255)
+                    canvas.drawCircle(rp.x, rp.y, radius, paint)
                 }
-                paint.style = Paint.Style.FILL
-                paint.color = Color.WHITE
-                paint.alpha = ((1f - k) * 90).toInt()
-                canvas.drawCircle(x, y, (18 + 22 * k) * density, paint)
+                if (ripples.isNotEmpty()) needsNextFrame = true
+            } else if (!cursorFeedback && ripples.isNotEmpty()) {
+                ripples.clear()
             }
-            if (ripples.isNotEmpty()) postInvalidateOnAnimation()
 
             // 光标已经画在画面里了（对方拖动、缩放窗口等）：默认照样画（跟手），设置里关掉了就只看画面里的
-            if (!canControl || !showCursor || !cursor.visible || hiddenWhilePressed || (cursor.inFrame && !localCursor) || content.width() <= 0f) return
-            val x = content.left + gestures.cursorX * content.width()
-            val y = content.top + gestures.cursorY * content.height()
-            val bmp: Bitmap? = cursor.bitmap
-            if (bmp != null) {
-                // 按画面的缩放比例画，但不小于 22dp、不大于 44dp
-                val s = (content.width() / max(1, videoW)).coerceIn(22 * density / bmp.height, 44 * density / bmp.height)
-                canvas.save()
-                canvas.translate(x - cursor.hotX * s, y - cursor.hotY * s)
-                canvas.scale(s, s)
-                paint.alpha = 255
-                canvas.drawBitmap(bmp, 0f, 0f, paint)
-                canvas.restore()
-            } else {
-                canvas.save()
-                canvas.translate(x, y)
-                canvas.scale(density * 1.15f, density * 1.15f)
-                paint.alpha = 255
-                paint.style = Paint.Style.FILL
-                paint.color = Color.WHITE
-                canvas.drawPath(arrow, paint)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 1.2f
-                paint.color = Color.BLACK
-                canvas.drawPath(arrow, paint)
-                canvas.restore()
+            val drawCursor = canControl && showCursor && cursor.visible && !hiddenWhilePressed &&
+                (!cursor.inFrame || localCursor) && content.width() > 0f
+            if (drawCursor) {
+                val x = content.left + gestures.cursorX * content.width()
+                val y = content.top + gestures.cursorY * content.height()
+
+                // 十字准星环：移动时平滑淡入（缩放 0.86 -> 1.0），停顿 ~600ms 后平滑淡出
+                if (cursorFeedback) {
+                    val isDragging = gestures.pressing || virtualButtonHeld || mouseButtons != 0
+                    val age = now - lastCursorMoveMs
+                    val visibleAlpha = when {
+                        isDragging -> 1f
+                        lastCursorMoveMs == 0L -> 0f
+                        age < CROSSHAIR_IN_MS -> {
+                            val t = (age / CROSSHAIR_IN_MS.toFloat()).coerceIn(0f, 1f)
+                            1f - (1f - t) * (1f - t) * (1f - t)
+                        }
+                        age < CROSSHAIR_HOLD_MS -> 1f
+                        age < CROSSHAIR_END_MS -> {
+                            val t = ((age - CROSSHAIR_HOLD_MS) / (CROSSHAIR_OUT_MS).toFloat()).coerceIn(0f, 1f)
+                            1f - t * t
+                        }
+                        else -> 0f
+                    }
+                    val ringScale = if (isDragging || lastCursorMoveMs == 0L) {
+                        1f
+                    } else {
+                        val t = (age / CROSSHAIR_IN_MS.toFloat()).coerceIn(0f, 1f)
+                        val e = 1f - (1f - t) * (1f - t) * (1f - t)
+                        0.86f + 0.14f * e
+                    }
+                    if (visibleAlpha > 0.01f) {
+                        val outerR = 11f * density * ringScale
+                        val innerR = 4f * density * ringScale
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeCap = Paint.Cap.ROUND
+                        paint.strokeWidth = 1.5f * density
+                        if (isDragging) {
+                            paint.color = RIPPLE_LEFT_COLOR
+                            paint.alpha = (visibleAlpha * 0.92f * 255f).toInt().coerceIn(0, 255)
+                        } else {
+                            paint.color = Color.WHITE
+                            paint.alpha = (visibleAlpha * 0.55f * 255f).toInt().coerceIn(0, 255)
+                        }
+                        canvas.drawCircle(x, y, outerR, paint)
+                        canvas.drawLine(x - outerR, y, x - innerR, y, paint)
+                        canvas.drawLine(x + innerR, y, x + outerR, y, paint)
+                        canvas.drawLine(x, y - outerR, x, y - innerR, paint)
+                        canvas.drawLine(x, y + innerR, x, y + outerR, paint)
+                        if (isDragging || age < CROSSHAIR_END_MS) needsNextFrame = true
+                    }
+                }
+
+                val bmp: Bitmap? = cursor.bitmap
+                if (bmp != null) {
+                    // 按画面的缩放比例画，但不小于 22dp、不大于 44dp
+                    val s = (content.width() / max(1, videoW)).coerceIn(22 * density / bmp.height, 44 * density / bmp.height)
+                    canvas.save()
+                    canvas.translate(x - cursor.hotX * s, y - cursor.hotY * s)
+                    canvas.scale(s, s)
+                    paint.alpha = 255
+                    canvas.drawBitmap(bmp, 0f, 0f, paint)
+                    canvas.restore()
+                } else {
+                    canvas.save()
+                    canvas.translate(x, y)
+                    canvas.scale(density * 1.15f, density * 1.15f)
+                    paint.alpha = 255
+                    paint.style = Paint.Style.FILL
+                    paint.color = Color.WHITE
+                    canvas.drawPath(arrow, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 1.2f
+                    paint.color = Color.BLACK
+                    canvas.drawPath(arrow, paint)
+                    canvas.restore()
+                }
             }
+
+            if (needsNextFrame) postInvalidateOnAnimation()
         }
     }
+
+    private data class Ripple(val x: Float, val y: Float, val startMs: Long, val rightButton: Boolean)
 
     // ───────────────────────────── 触摸 / 鼠标 ─────────────────────────────
 
@@ -873,6 +999,7 @@ class RemoteView(
         val nx = ((e.x - content.left) / content.width()).coerceIn(0f, 1f)
         val ny = ((e.y - content.top) / content.height()).coerceIn(0f, 1f)
         gestures.setCursor(nx, ny)
+        overlay.notifyCursorMoved()
         overlay.invalidate()
         host.onInput(listOf(Input.move(nx, ny)), false)
     }
@@ -890,7 +1017,13 @@ class RemoteView(
         val changed = now xor mouseButtons
         val events = ArrayList<Any>()
         for ((bit, name) in MOUSE_BUTTONS) {
-            if (changed and bit != 0) events += Input.button(name, now and bit != 0)
+            if (changed and bit != 0) {
+                val isDown = now and bit != 0
+                events += Input.button(name, isDown)
+                if (isDown && (bit == MotionEvent.BUTTON_PRIMARY || bit == MotionEvent.BUTTON_SECONDARY)) {
+                    overlay.rippleAtCursor(bit == MotionEvent.BUTTON_SECONDARY)
+                }
+            }
         }
         mouseButtons = now
         if (events.isNotEmpty()) host.onInput(events, true)
@@ -1011,6 +1144,12 @@ class RemoteView(
 
     companion object {
         const val MAX_ZOOM = 5f
+        private const val RIPPLE_LEFT_COLOR = 0xFF3B82F6.toInt()
+        private const val RIPPLE_RIGHT_COLOR = 0xFFFBBF24.toInt()
+        private const val CROSSHAIR_IN_MS = 120L
+        private const val CROSSHAIR_HOLD_MS = 600L
+        private const val CROSSHAIR_OUT_MS = 220L
+        private const val CROSSHAIR_END_MS = CROSSHAIR_HOLD_MS + CROSSHAIR_OUT_MS
         private val MOUSE_BUTTONS = listOf(
             MotionEvent.BUTTON_PRIMARY to Input.LEFT,
             MotionEvent.BUTTON_SECONDARY to Input.RIGHT,

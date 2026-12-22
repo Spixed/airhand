@@ -154,4 +154,44 @@ class SettingsTest {
         assertEquals("", autoSettings.codec)
         assertEquals(Codec.AV1, autoSettings.resolvedQuality(Codec.AV1).codec)
     }
+
+    @Test
+    fun stepD1RadialStatsCursorAndVirtualMouseSettings() {
+        val def = Settings()
+        assertEquals(StatsMode.OFF, def.effectiveStatsMode())
+        assertTrue(def.cursorFeedback)
+        assertFalse(def.virtualMouseBar)
+        assertTrue(def.edgeHandleAtEnd)
+        assertEquals(0.35f, def.edgeHandleYFraction, 0.001f)
+        assertEquals(RadialAction.EXIT_REMOTE, def.radialUp)
+        assertEquals(RadialAction.KEYBOARD, def.radialMid)
+        assertEquals(RadialAction.PRIVACY_MODE, def.radialDown)
+
+        // 旧版 showStats 布尔值兼容迁移
+        assertEquals(StatsMode.COMPACT, Settings.parse(JSONObject().put("showStats", true)).effectiveStatsMode())
+        assertEquals(StatsMode.OFF, Settings.parse(JSONObject().put("showStats", false)).effectiveStatsMode())
+
+        val custom = def.withStatsMode(StatsMode.DETAILED).copy(
+            cursorFeedback = false,
+            virtualMouseBar = true,
+            edgeHandleAtEnd = false,
+            edgeHandleYFraction = 0.62f,
+            radialUp = RadialAction.RESET_ZOOM,
+            radialMid = RadialAction.PC_KEYBOARD,
+            radialDown = RadialAction.VIRTUAL_MOUSE,
+        )
+        val parsed = Settings.parse(custom.toJson())
+        assertEquals(custom, parsed)
+        assertTrue(parsed.showStats)
+        assertEquals(StatsMode.DETAILED, parsed.statsMode)
+
+        // 越界位置与未知扇区动作回退安全值
+        val clamped = Settings.parse(
+            JSONObject()
+                .put("edgeHandleYFraction", 99.0)
+                .put("radialUp", "unknown_action"),
+        )
+        assertEquals(0.92f, clamped.edgeHandleYFraction, 0.001f)
+        assertEquals(RadialAction.EXIT_REMOTE, clamped.radialUp)
+    }
 }

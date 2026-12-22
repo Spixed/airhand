@@ -86,6 +86,33 @@ enum class OrientationMode(val id: String) {
     }
 }
 
+/** 远程画面 OSD 信息显示档位：关 / 简（1 行）/ 详（2 行） */
+enum class StatsMode(val id: String) {
+    OFF("off"),
+    COMPACT("compact"),
+    DETAILED("detailed");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: OFF
+    }
+}
+
+/** 贴边细线把手内滑扇形选择盘的 3 扇区动作 */
+enum class RadialAction(val id: String) {
+    EXIT_REMOTE("exit_remote"),
+    KEYBOARD("keyboard"),
+    PRIVACY_MODE("privacy_mode"),
+    VIRTUAL_MOUSE("virtual_mouse"),
+    TOGGLE_TOUCH_MODE("toggle_touch_mode"),
+    PC_KEYBOARD("pc_keyboard"),
+    TOGGLE_AUDIO("toggle_audio"),
+    RESET_ZOOM("reset_zoom");
+
+    companion object {
+        fun of(id: String?, fallback: RadialAction) = entries.firstOrNull { it.id == id } ?: fallback
+    }
+}
+
 data class Settings(
     /** 中转服务器 host:port */
     val server: String = BuildConfig.DEFAULT_SERVER,
@@ -117,6 +144,20 @@ data class Settings(
     val navKeys: Boolean = true,
     /** 远程画面上方显示状态信息（走的路、编码格式、帧率、分辨率、码率、解码器、解码耗时、延迟、抖动、卡顿帧） */
     val showStats: Boolean = false,
+    /** 远程画面 OSD 3 档模式（关 / 简 / 详），兼容旧版布尔 showStats */
+    val statsMode: StatsMode = if (showStats) StatsMode.COMPACT else StatsMode.OFF,
+    /** 光标视觉反馈（十字准星环 + 点击扩散波纹） */
+    val cursorFeedback: Boolean = true,
+    /** 底部虚拟鼠标胶囊栏（默认关闭） */
+    val virtualMouseBar: Boolean = false,
+    /** 贴边细线把手是否贴在右侧（false 为左侧） */
+    val edgeHandleAtEnd: Boolean = true,
+    /** 贴边细线把手的纵向位置比例（0..1，默认 0.35） */
+    val edgeHandleYFraction: Float = 0.35f,
+    /** 扇形选择盘 3 个扇区的自定义动作 */
+    val radialUp: RadialAction = RadialAction.EXIT_REMOTE,
+    val radialMid: RadialAction = RadialAction.KEYBOARD,
+    val radialDown: RadialAction = RadialAction.PRIVACY_MODE,
     /** 远程会话屏幕方向模式（默认跟随设备并尊重系统方向锁）；菜单里都可以临时手动换 */
     val orientationMode: OrientationMode = OrientationMode.AUTO,
     /** 手机切换横竖屏时自动匹配对方虚拟显示器方向（默认关闭：保持电脑方向仅缩放查看） */
@@ -165,6 +206,19 @@ data class Settings(
     /** 只读兼容旧版字段 */
     val autoRotate: Boolean get() = orientationMode == OrientationMode.AUTO
 
+    /** 有效 OSD 档位（兼容直接修改 showStats 的旧调用方） */
+    fun effectiveStatsMode(): StatsMode = when {
+        statsMode != StatsMode.OFF -> statsMode
+        showStats -> StatsMode.COMPACT
+        else -> StatsMode.OFF
+    }
+
+    /** 同步更新 OSD 档位与兼容布尔值 */
+    fun withStatsMode(mode: StatsMode): Settings = copy(
+        showStats = mode != StatsMode.OFF,
+        statsMode = mode,
+    )
+
     /** 传给 Rust 的 `trust`（`airhand_android::ctl::LinkSettings`） */
     fun trustJson(): Any =
         if (trustedFp.isBlank()) JSONObject.NULL else JSONObject().put("server", trustedServer).put("fp", trustedFp)
@@ -210,7 +264,15 @@ data class Settings(
         .put("codec", codec)
         .put("tvScale", tvScale.id)
         .put("navKeys", navKeys)
-        .put("showStats", showStats)
+        .put("showStats", effectiveStatsMode() != StatsMode.OFF)
+        .put("statsMode", effectiveStatsMode().id)
+        .put("cursorFeedback", cursorFeedback)
+        .put("virtualMouseBar", virtualMouseBar)
+        .put("edgeHandleAtEnd", edgeHandleAtEnd)
+        .put("edgeHandleYFraction", edgeHandleYFraction.toDouble())
+        .put("radialUp", radialUp.id)
+        .put("radialMid", radialMid.id)
+        .put("radialDown", radialDown.id)
         .put("orientationMode", orientationMode.id)
         .put("autoRotateVirtualDisplay", autoRotateVirtualDisplay)
         .put("useSurfaceView", useSurfaceView)
@@ -247,6 +309,14 @@ data class Settings(
                 } else {
                     d.orientationMode
                 }
+            val parsedStatsMode = o.optStringOrNull("statsMode")?.takeIf { it.isNotBlank() }?.let { StatsMode.of(it) }
+                ?: if (o.optBoolean("showStats", d.showStats)) StatsMode.COMPACT else StatsMode.OFF
+            val rawHandleY = if (o.has("edgeHandleYFraction") && !o.isNull("edgeHandleYFraction")) {
+                o.optDouble("edgeHandleYFraction", d.edgeHandleYFraction.toDouble()).toFloat()
+            } else {
+                d.edgeHandleYFraction
+            }
+            val safeHandleY = if (rawHandleY.isFinite()) rawHandleY.coerceIn(0.08f, 0.92f) else d.edgeHandleYFraction
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
                 fingerprint = o.optString("fingerprint", d.fingerprint),
@@ -263,7 +333,15 @@ data class Settings(
                 codec = o.optString("codec", d.codec),
                 tvScale = ScaleMode.of(o.optStringOrNull("tvScale")),
                 navKeys = o.optBoolean("navKeys", d.navKeys),
-                showStats = o.optBoolean("showStats", d.showStats),
+                showStats = parsedStatsMode != StatsMode.OFF,
+                statsMode = parsedStatsMode,
+                cursorFeedback = o.optBoolean("cursorFeedback", d.cursorFeedback),
+                virtualMouseBar = o.optBoolean("virtualMouseBar", d.virtualMouseBar),
+                edgeHandleAtEnd = o.optBoolean("edgeHandleAtEnd", d.edgeHandleAtEnd),
+                edgeHandleYFraction = safeHandleY,
+                radialUp = RadialAction.of(o.optStringOrNull("radialUp"), d.radialUp),
+                radialMid = RadialAction.of(o.optStringOrNull("radialMid"), d.radialMid),
+                radialDown = RadialAction.of(o.optStringOrNull("radialDown"), d.radialDown),
                 orientationMode = orientationMode,
                 autoRotateVirtualDisplay = o.optBoolean("autoRotateVirtualDisplay", d.autoRotateVirtualDisplay),
                 useSurfaceView = o.optBoolean("useSurfaceView", d.useSurfaceView),

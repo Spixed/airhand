@@ -32,6 +32,7 @@ import app.airhand.android.core.UpdateState
 import app.airhand.android.data.OrientationMode
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.Settings as AppSettings
+import app.airhand.android.data.StatsMode
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
 import app.airhand.android.host.HostService
@@ -531,7 +532,7 @@ internal class SettingsTabView(
         displayCol.addView(autoRotateVirtualDisplaySwitch.root)
         displayCol.addView(createDivider())
         showStatsSwitch = createSwitchRow(ctx.getString(R.string.show_stats), ctx.getString(R.string.show_stats_desc)) { v ->
-            app.updateSettings { it.copy(showStats = v) }
+            app.updateSettings { it.withStatsMode(if (v) StatsMode.COMPACT else StatsMode.OFF) }
         }
         displayCol.addView(showStatsSwitch.root)
         displayCard.addView(displayCol)

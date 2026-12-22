@@ -236,7 +236,7 @@ class GesturesTest {
         assertEquals("fling disabled should stop immediately", beforeFling, afterFling)
     }
 
-    /** 双指滚动每次发射均为 WHEEL_STEP 的整数倍，且多轮等幅度上下滚动（即使速度不同）严格归零无漂移 */
+    /** 双指滚动每次发射均为 WHEEL_STEP 的整数倍，且多轮大行程等幅度上下滚动（即使速度不同）严格归零无漂移 */
     @Test
     fun twoFingerScrollEmitsMultiplesOfWheelStepAndIsSymmetric() {
         val g = Gestures(out, timers, slop = 10f, density = 3f)
@@ -244,19 +244,19 @@ class GesturesTest {
         g.touchScrollPercent = 100
         g.touchScrollFling = false
         var t = 0L
-        // 10 轮：向上慢速 12 步×10px（共 -120px），向下快速 3 步×40px（共 +120px）
+        // 10 轮大行程：先慢速下滑 810px（27 步×30px），再快速上滑 810px（9 步×90px），跨过 slop 与 WHEEL_STEP
         repeat(10) {
-            g.down(p(200f, 500f), t)
-            g.pointerDown(p(400f, 500f, 1), listOf(p(200f, 500f), p(400f, 500f, 1)), t + 10)
+            g.down(p(200f, 100f), t)
+            g.pointerDown(p(400f, 100f, 1), listOf(p(200f, 100f), p(400f, 100f, 1)), t + 10)
             t += 20
-            var y = 500f
-            repeat(12) {
-                y -= 10f
+            var y = 100f
+            repeat(27) {
+                y += 30f
                 g.move(listOf(p(200f, y), p(400f, y, 1)), t)
                 t += 16
             }
-            repeat(3) {
-                y += 40f
+            repeat(9) {
+                y -= 90f
                 g.move(listOf(p(200f, y), p(400f, y, 1)), t)
                 t += 16
             }
@@ -512,5 +512,51 @@ class GesturesTest {
         assertEquals(0.7f, Gestures.accel(0f), 0.001f)
         assertEquals(2.4f, Gestures.accel(100f), 0.001f)
         assertTrue(Gestures.accel(1f) > 1f)
+    }
+
+    /** #351：虚拟鼠标按键按住时，另一根手指在画布上滑动仅移动光标，屏蔽单击、长按与右键 */
+    @Test
+    fun virtualButtonHeldAllowsMoveOnlyWithoutSpuriousClicks() {
+        for (m in listOf(Gestures.Mode.TRACKPAD, Gestures.Mode.TOUCH)) {
+            log.clear()
+            g.mode = m
+            g.virtualButtonHeld = true
+            g.down(p(200f, 150f), 0)
+            g.move(listOf(p(320f, 180f)), 40)
+            timers.advance(Gestures.LONG_PRESS_MS + 100)
+            g.move(listOf(p(400f, 200f)), 500)
+            // 先松开虚拟按键再抬起手指（交错顺序）也不应误发点击或 left up
+            g.virtualButtonHeld = false
+            g.up(p(400f, 200f), 520)
+            assertTrue("$m must emit move: $log", log.any { it.startsWith("move ") })
+            assertTrue("$m must not emit buttons: $log", buttons().isEmpty())
+
+            // 双指点按也不应触发右键
+            log.clear()
+            g.virtualButtonHeld = true
+            g.down(p(200f, 150f), 600)
+            g.pointerDown(p(300f, 150f, 1), listOf(p(200f, 150f), p(300f, 150f, 1)), 620)
+            g.pointerUp(p(300f, 150f, 1), 1, 680)
+            g.up(p(200f, 150f), 700)
+            g.virtualButtonHeld = false
+            assertTrue("$m must not emit right click while held: $log", buttons().isEmpty())
+        }
+    }
+
+    /** #331：双指滚动期间禁止向远端发送任何多余的光标位移事件 */
+    @Test
+    fun twoFingerScrollEmitsNoCursorMovement() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.touchScrollFling = false
+        g.down(p(200f, 200f), 0)
+        g.pointerDown(p(320f, 200f, 1), listOf(p(200f, 200f), p(320f, 200f, 1)), 10)
+        g.move(listOf(p(200f, 240f), p(320f, 240f, 1)), 30)
+        g.move(listOf(p(200f, 300f), p(320f, 300f, 1)), 50)
+        g.move(listOf(p(200f, 220f), p(320f, 220f, 1)), 70)
+        g.pointerUp(p(320f, 220f, 1), 1, 90)
+        g.up(p(200f, 220f), 110)
+        assertTrue("expected wheel events: $log", log.any { it.startsWith("wheel ") })
+        assertTrue("must not move cursor while scrolling: $log", log.none { it.startsWith("move ") || it.startsWith("delta ") })
+        assertTrue("must not emit buttons: $log", buttons().isEmpty())
     }
 }

@@ -47,7 +47,18 @@ class KeyboardController(
     private val tapped = HashSet<String>()
 
     /** 输入法正在组字（例如拼音）的内容，还没有发出去，界面上显示出来 */
-    var composing by mutableStateOf("")
+    private val _composing = mutableStateOf("")
+    var composing: String
+        get() = _composing.value
+        set(v) {
+            if (_composing.value != v) {
+                _composing.value = v
+                onStateChanged?.invoke()
+            }
+        }
+
+    /** 原生 View 监听修饰键状态 / 组字文本变化的回调 */
+    var onStateChanged: (() -> Unit)? = null
 
     fun state(m: Mod): Sticky = mods[m] ?: Sticky.OFF
 
@@ -57,12 +68,20 @@ class KeyboardController(
             Sticky.ONCE -> Sticky.LOCK
             Sticky.LOCK -> Sticky.OFF
         }
+        onStateChanged?.invoke()
     }
 
     private fun active(): List<Mod> = Mod.entries.filter { state(it) != Sticky.OFF }
 
     private fun consumeOnce() {
-        Mod.entries.forEach { if (state(it) == Sticky.ONCE) mods[it] = Sticky.OFF }
+        var changed = false
+        Mod.entries.forEach {
+            if (state(it) == Sticky.ONCE) {
+                mods[it] = Sticky.OFF
+                changed = true
+            }
+        }
+        if (changed) onStateChanged?.invoke()
     }
 
     /** 按一下某个键（带上当前的修饰键） */

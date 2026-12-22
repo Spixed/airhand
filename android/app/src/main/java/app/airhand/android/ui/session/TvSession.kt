@@ -97,6 +97,7 @@ fun TvSession(session: RemoteSession, view: RemoteView, onExit: () -> Unit) {
     val hello by session.hello.collectAsState()
     val os = OsKind.of(hello?.os)
     val settings by AirhandApp.instance.settings.flow.collectAsState()
+    val quality by session.quality.collectAsState()
 
     var menu by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
@@ -106,6 +107,7 @@ fun TvSession(session: RemoteSession, view: RemoteView, onExit: () -> Unit) {
     val root = remember { FocusRequester() }
 
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
+    LaunchedEffect(quality.fps) { view.setTargetFps(quality.fps) }
     LaunchedEffect(settings.tvScale) { view.scaleMode = settings.tvScale }
     LaunchedEffect(phase, video) {
         if (phase == RemoteSession.Phase.Live && video != null) {

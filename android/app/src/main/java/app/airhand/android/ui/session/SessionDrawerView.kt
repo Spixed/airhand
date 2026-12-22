@@ -1,0 +1,1182 @@
+package app.airhand.android.ui.session
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import app.airhand.android.AirhandApp
+import app.airhand.android.R
+import app.airhand.android.controller.RemoteSession
+import app.airhand.android.core.Code
+import app.airhand.android.core.Codec
+import app.airhand.android.core.OsKind
+import app.airhand.android.core.Preset
+import app.airhand.android.core.PrivacyState
+import app.airhand.android.core.Quality
+import app.airhand.android.core.SystemAction
+import app.airhand.android.data.OrientationMode
+import app.airhand.android.data.RadialAction
+import app.airhand.android.data.Settings
+import app.airhand.android.data.StatsMode
+import app.airhand.android.data.WheelMode
+import app.airhand.android.ui.phone.NativeUi
+import app.airhand.android.ui.phone.orientationModeDescRes
+import app.airhand.android.ui.phone.orientationModeName
+import app.airhand.android.ui.phone.presetName
+import app.airhand.android.ui.phone.wheelModeName
+import app.airhand.android.ui.snapPercent
+import app.airhand.android.ui.theme.MotionPresets
+import app.airhand.android.ui.theme.QingwanPalette
+import dev.spixed.motion.ChoiceRail
+import dev.spixed.motion.FormSheet
+import dev.spixed.motion.LensButton
+import dev.spixed.motion.Level
+import dev.spixed.motion.OptionRow
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/**
+ * 纯原生双栏侧滑控制抽屉（零模糊、全实色 `#0E0F11` / `#1A1C1F` + `#3B82F6`、`MotionSpring` 弹簧位移）。
+ *
+ * - 外侧 `60dp` 纵向图标 Rail（常用 / 影音 / 操作 / 快捷按键 / 帮助），根据贴边把手左右边自动镜像；
+ * - 顶部显示远端设备名、实时延迟胶囊及紧凑圆形快捷动作行（红底退出带二次确认、旋转、静音、防窥、重连）；
+ * - 内容区完整置于 `ScrollView` 内，小屏 / 横屏下完整滚动不裁切（覆盖上游 #291）。
+ */
+@SuppressLint("ViewConstructor")
+internal class SessionDrawerView(
+    context: Context,
+    private val session: RemoteSession,
+    private val remoteView: RemoteView,
+    private val rootHost: FrameLayout,
+    private val onRequestExit: () -> Unit,
+    private val onRotate: () -> Unit,
+    private val onSelectOrientation: (OrientationMode) -> Unit,
+    private val onOpenKeyboard: (KeyboardPanelMode) -> Unit,
+    private val onSelectTouchUiMode: (Boolean) -> Unit, // true = trackpad, false = touch
+    private val onSendCombo: (List<String>) -> Unit,
+    private val onOpenMacroSheet: () -> Unit,
+    private val currentGestureMode: () -> Gestures.Mode,
+    private val isTrackpadMode: () -> Boolean,
+) : FrameLayout(context) {
+
+    enum class Tab { COMMON, MEDIA, CONTROLS, SHORTCUTS, HELP }
+
+    private val app = AirhandApp.instance
+    private val scheme = QingwanPalette.Dark
+    private val theme = MotionPresets.darkComponentTheme
+
+    private val scrim = View(context)
+    private val drawerCard = LinearLayout(context)
+    private val railCol = LinearLayout(context)
+    private val mainCol = LinearLayout(context)
+    private val contentScroll = ScrollView(context)
+    private val contentHost = LinearLayout(context)
+
+    // 顶部状态元素
+    private val deviceTitleTv = TextView(context)
+    private val latencyBadgeTv = TextView(context)
+    private val safetyTv = TextView(context)
+    private val quickAudioBtn: FrameLayout
+    private val quickPrivacyBtn: FrameLayout
+    private var quickAudioIcon: View? = null
+    private var quickPrivacyIcon: View? = null
+
+    private val railButtons = HashMap<Tab, FrameLayout>()
+    private val railIcons = HashMap<Tab, View>()
+    private val railLabels = HashMap<Tab, TextView>()
+    private val railIndicators = HashMap<Tab, View>()
+
+    private var activeTab = Tab.COMMON
+    private var atEnd = true
+    private var isOpen = false
+    private var slideProgress = 0f
+    private var drawerWidthPx = 0
+    private var safeTop = 0
+    private var safeBottom = 0
+    private var safeLeft = 0
+    private var safeRight = 0
+    private var lastDynamicSummaryTv: TextView? = null
+    private var lastHeaderStatsRefreshMs = 0L
+
+    private val slideSpring = MotionSpring(this, MotionPresets.EXPAND_SPEC, 0f) { v ->
+        slideProgress = v.coerceIn(0f, 1.04f)
+        applySlideTransform()
+        if (!isOpen && v <= 0.005f) {
+            visibility = GONE
+        }
+    }
+
+    init {
+        visibility = GONE
+        isClickable = false
+        isFocusable = false
+
+        scrim.apply {
+            setBackgroundColor(0x99000000.toInt())
+            alpha = 0f
+            setOnClickListener { close() }
+        }
+        addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        drawerCard.apply {
+            orientation = LinearLayout.HORIZONTAL
+            isClickable = true
+            isFocusable = true
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(scheme.surface)
+                setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+            }
+        }
+
+        // 纵向 60dp 图标 Rail
+        railCol.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(scheme.background)
+            val vp = NativeUi.dp(context, 10f)
+            setPadding(0, vp, 0, vp)
+        }
+        val tabDefs = listOf(
+            Triple(Tab.COMMON, SessionIcons.Glyph.QUICK, R.string.drawer_tab_common),
+            Triple(Tab.MEDIA, SessionIcons.Glyph.MEDIA, R.string.drawer_tab_media),
+            Triple(Tab.CONTROLS, SessionIcons.Glyph.CONTROLS, R.string.drawer_tab_controls),
+            Triple(Tab.SHORTCUTS, SessionIcons.Glyph.SHORTCUTS, R.string.drawer_tab_shortcuts),
+            Triple(Tab.HELP, SessionIcons.Glyph.HELP, R.string.drawer_tab_help),
+        )
+        for ((tab, glyph, labelRes) in tabDefs) {
+            val item = FrameLayout(context).apply {
+                isClickable = true
+                isFocusable = true
+                contentDescription = context.getString(labelRes)
+                val indicator = View(context).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = NativeUi.dpf(context, 3f)
+                        setColor(scheme.accent)
+                    }
+                    visibility = INVISIBLE
+                }
+                addView(indicator, LayoutParams(NativeUi.dp(context, 3.5f), NativeUi.dp(context, 24f), Gravity.CENTER_VERTICAL or Gravity.START))
+                railIndicators[tab] = indicator
+
+                val inner = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                }
+                val icon = View(context).apply {
+                    background = SessionIcons.get(context, glyph, scheme.textSecondary, 20f)
+                }
+                railIcons[tab] = icon
+                inner.addView(icon, LinearLayout.LayoutParams(NativeUi.dp(context, 20f), NativeUi.dp(context, 20f)))
+                val label = NativeUi.makeText(context, context.getString(labelRes), 10f, scheme.textSecondary, bold = true, maxLines = 1)
+                label.setPadding(0, NativeUi.dp(context, 3f), 0, 0)
+                railLabels[tab] = label
+                inner.addView(label)
+                addView(inner, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+                setOnClickListener {
+                    selectTab(tab)
+                }
+            }
+            railButtons[tab] = item
+            railCol.addView(item, LinearLayout.LayoutParams(NativeUi.dp(context, 60f), NativeUi.dp(context, 56f)).apply {
+                bottomMargin = NativeUi.dp(context, 4f)
+            })
+        }
+
+        // 右/左主内容栏（固定头部 + 可滚动主体）
+        mainCol.orientation = LinearLayout.VERTICAL
+
+        // 顶部设备名 + 延迟胶囊 + 关闭按钮
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val hp = NativeUi.dp(context, 14f)
+            setPadding(hp, NativeUi.dp(context, 12f), hp, NativeUi.dp(context, 10f))
+            setBackgroundColor(scheme.surface)
+        }
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        deviceTitleTv.apply {
+            setTextColor(scheme.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleRow.addView(deviceTitleTv, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        latencyBadgeTv.apply {
+            setTextColor(scheme.good)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(NativeUi.dp(context, 8f), NativeUi.dp(context, 3f), NativeUi.dp(context, 8f), NativeUi.dp(context, 3f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = NativeUi.dpf(context, 999f)
+                setColor(scheme.surfaceTrack)
+                setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+            }
+        }
+        titleRow.addView(latencyBadgeTv, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginStart = NativeUi.dp(context, 8f)
+        })
+        header.addView(titleRow)
+
+        safetyTv.apply {
+            setTextColor(scheme.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            setPadding(0, NativeUi.dp(context, 2f), 0, 0)
+            maxLines = 1
+            visibility = GONE
+        }
+        header.addView(safetyTv)
+
+        // 紧凑圆形快捷动作行
+        val quickRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, NativeUi.dp(context, 10f), 0, 0)
+        }
+        val exitBtn = makeRoundQuickAction(SessionIcons.Glyph.EXIT, R.string.drawer_exit_remote, danger = true) {
+            close()
+            onRequestExit()
+        }.first
+        val rotateBtn = makeRoundQuickAction(SessionIcons.Glyph.ROTATE, R.string.drawer_rotate) {
+            close()
+            onRotate()
+        }.first
+        val audioPair = makeRoundQuickAction(SessionIcons.Glyph.AUDIO_ON, R.string.drawer_audio) {
+            session.setAudio(!session.audioOn.value)
+            refreshHeader()
+            if (activeTab == Tab.MEDIA) rebuildContent()
+        }
+        quickAudioBtn = audioPair.first
+        quickAudioIcon = audioPair.second
+        val privacyPair = makeRoundQuickAction(SessionIcons.Glyph.PRIVACY, R.string.drawer_privacy) {
+            val st = session.privacyState.value
+            if (st == null || !st.usable || !session.canControl.value) {
+                Toast.makeText(context, R.string.radial_unavailable_privacy, Toast.LENGTH_SHORT).show()
+            } else {
+                session.setPrivacy(!st.active)
+                refreshHeader()
+                if (activeTab == Tab.MEDIA) rebuildContent()
+            }
+        }
+        quickPrivacyBtn = privacyPair.first
+        quickPrivacyIcon = privacyPair.second
+        val reconnectBtn = makeRoundQuickAction(SessionIcons.Glyph.REFRESH, R.string.drawer_reconnect) {
+            session.retryNow()
+            Toast.makeText(context, R.string.drawer_reconnect, Toast.LENGTH_SHORT).show()
+        }.first
+
+        listOf(exitBtn, rotateBtn, quickAudioBtn, quickPrivacyBtn, reconnectBtn).forEach { v ->
+            quickRow.addView(v, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        }
+        header.addView(quickRow)
+        mainCol.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        mainCol.addView(NativeUi.makeDivider(context, scheme, 0f))
+
+        contentHost.apply {
+            orientation = LinearLayout.VERTICAL
+            val hp = NativeUi.dp(context, 14f)
+            setPadding(hp, NativeUi.dp(context, 10f), hp, NativeUi.dp(context, 24f))
+        }
+        contentScroll.apply {
+            isVerticalScrollBarEnabled = true
+            isFillViewport = false
+            addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        mainCol.addView(contentScroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+        addView(drawerCard, LayoutParams(drawerTargetWidth(), LayoutParams.MATCH_PARENT))
+        applySideLayout()
+        updateRailHighlight()
+    }
+
+    fun isOpen(): Boolean = isOpen
+
+    fun setSide(atEnd: Boolean) {
+        if (this.atEnd == atEnd) return
+        this.atEnd = atEnd
+        applySideLayout()
+        applySlideTransform()
+    }
+
+    fun setSafeArea(left: Int, top: Int, right: Int, bottom: Int) {
+        safeLeft = left
+        safeTop = top
+        safeRight = right
+        safeBottom = bottom
+        railCol.setPadding(0, top + NativeUi.dp(context, 10f), 0, bottom + NativeUi.dp(context, 10f))
+        mainCol.setPadding(0, top, 0, bottom)
+        applySideLayout()
+    }
+
+    fun open(initialTab: Tab? = null) {
+        if (initialTab != null) activeTab = initialTab
+        refreshHeader()
+        updateRailHighlight()
+        rebuildContent()
+        isOpen = true
+        visibility = VISIBLE
+        isClickable = true
+        drawerCard.layoutParams = drawerCard.layoutParams.apply {
+            width = drawerTargetWidth()
+        }
+        applySideLayout()
+        slideSpring.animateTo(1f)
+    }
+
+    fun close() {
+        if (!isOpen && visibility == GONE) return
+        isOpen = false
+        isClickable = false
+        slideSpring.animateTo(0f)
+    }
+
+    fun refreshLive() {
+        if (!isOpen) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastHeaderStatsRefreshMs < 250L) return
+        lastHeaderStatsRefreshMs = now
+        refreshHeader()
+        updateStatsSummaryText()
+    }
+
+    fun notifyStateChanged() {
+        if (!isOpen) return
+        refreshHeader()
+        rebuildContent()
+    }
+
+    private fun drawerTargetWidth(): Int {
+        val screenW = resources.displayMetrics.widthPixels
+        val desired = NativeUi.dp(context, 344f)
+        val maxW = (screenW - NativeUi.dp(context, 28f)).coerceAtLeast(NativeUi.dp(context, 260f))
+        drawerWidthPx = desired.coerceAtMost(maxW)
+        return drawerWidthPx
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val targetW = drawerTargetWidth()
+        if (drawerCard.layoutParams.width != targetW) {
+            drawerCard.layoutParams = drawerCard.layoutParams.apply { width = targetW }
+        }
+        applySideLayout()
+        applySlideTransform()
+    }
+
+    private fun applySideLayout() {
+        drawerCard.removeAllViews()
+        val lp = drawerCard.layoutParams as LayoutParams
+        if (atEnd) {
+            lp.gravity = Gravity.END
+            lp.rightMargin = 0
+            lp.leftMargin = 0
+            mainCol.setPadding(0, safeTop, 0, safeBottom)
+            railCol.setPadding(0, safeTop + NativeUi.dp(context, 10f), safeRight, safeBottom + NativeUi.dp(context, 10f))
+            drawerCard.addView(mainCol, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            drawerCard.addView(NativeUi.makeDivider(context, scheme, 0f).apply {
+                layoutParams = LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT)
+            })
+            drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 60f) + safeRight, LayoutParams.MATCH_PARENT))
+        } else {
+            lp.gravity = Gravity.START
+            lp.leftMargin = 0
+            lp.rightMargin = 0
+            railCol.setPadding(safeLeft, safeTop + NativeUi.dp(context, 10f), 0, safeBottom + NativeUi.dp(context, 10f))
+            mainCol.setPadding(0, safeTop, 0, safeBottom)
+            drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 60f) + safeLeft, LayoutParams.MATCH_PARENT))
+            drawerCard.addView(NativeUi.makeDivider(context, scheme, 0f).apply {
+                layoutParams = LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT)
+            })
+            drawerCard.addView(mainCol, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        }
+        drawerCard.layoutParams = lp
+    }
+
+    private fun applySlideTransform() {
+        val w = (drawerCard.width.takeIf { it > 0 } ?: drawerWidthPx).toFloat()
+        val dir = if (atEnd) 1f else -1f
+        drawerCard.translationX = dir * (1f - slideProgress) * w
+        scrim.alpha = slideProgress.coerceIn(0f, 1f)
+    }
+
+    private fun selectTab(tab: Tab) {
+        if (activeTab == tab) return
+        activeTab = tab
+        updateRailHighlight()
+        rebuildContent()
+        contentScroll.scrollTo(0, 0)
+    }
+
+    private fun updateRailHighlight() {
+        for ((tab, btn) in railButtons) {
+            val selected = tab == activeTab
+            val bgColor = if (selected) scheme.railLens else Color.TRANSPARENT
+            btn.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = NativeUi.dpf(context, 12f)
+                setColor(bgColor)
+            }
+            railIndicators[tab]?.visibility = if (selected) VISIBLE else INVISIBLE
+            railIcons[tab]?.background?.mutate()?.setTint(if (selected) scheme.accent else scheme.textSecondary)
+            railLabels[tab]?.setTextColor(if (selected) scheme.accent else scheme.textSecondary)
+        }
+    }
+
+    private fun refreshHeader() {
+        val name = session.hostName.value.ifBlank { Code.format(session.code) }
+        deviceTitleTv.text = name
+        val rtt = session.stats.value?.rttMs?.roundToInt()
+        latencyBadgeTv.text = if (rtt != null) "${rtt}ms" else "-- ms"
+        latencyBadgeTv.setTextColor(
+            when {
+                rtt == null -> scheme.textSecondary
+                rtt < 60 -> scheme.good
+                rtt < 120 -> scheme.warn
+                else -> scheme.danger
+            },
+        )
+        val safety = session.safety.value
+        if (!safety.isNullOrBlank()) {
+            safetyTv.text = context.getString(R.string.session_safety, safety)
+            safetyTv.visibility = VISIBLE
+        } else {
+            safetyTv.visibility = GONE
+        }
+
+        val audioOn = session.audioOn.value
+        quickAudioIcon?.background = SessionIcons.get(
+            context,
+            if (audioOn) SessionIcons.Glyph.AUDIO_ON else SessionIcons.Glyph.AUDIO_OFF,
+            if (audioOn) scheme.accent else scheme.textSecondary,
+            18f,
+        )
+        quickAudioBtn.alpha = 1f
+
+        val priv = session.privacyState.value
+        val privUsable = priv != null && priv.usable && session.canControl.value
+        val privActive = priv?.active == true
+        quickPrivacyIcon?.background?.mutate()?.setTint(
+            when {
+                privActive -> scheme.accent
+                privUsable -> scheme.textPrimary
+                else -> QingwanPalette.withAlpha(scheme.textSecondary, 0.4f)
+            },
+        )
+        quickPrivacyBtn.alpha = if (privUsable) 1f else 0.45f
+    }
+
+    private fun updateStatsSummaryText() {
+        val tv = lastDynamicSummaryTv ?: return
+        val st = session.stats.value
+        val video = session.videoSize.value
+        val enc = session.encoder.value
+        val parts = listOfNotNull(
+            enc?.codec?.label,
+            (video ?: st?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
+            st?.let { "${it.fps.roundToInt()} fps" },
+            st?.let { if (it.kbps >= 1000) "%.1f Mbps".format(Locale.US, it.kbps / 1000) else "${it.kbps.roundToInt()} kbps" },
+            st?.takeIf { it.width > 0 }?.let { context.getString(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+        )
+        tv.text = parts.joinToString(" · ").ifEmpty { Code.format(session.code) }
+    }
+
+    private fun makeRoundQuickAction(
+        glyph: SessionIcons.Glyph,
+        labelRes: Int,
+        danger: Boolean = false,
+        onClick: () -> Unit,
+    ): Pair<FrameLayout, View> {
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        val circle = FrameLayout(context).apply {
+            val sz = NativeUi.dp(context, 40f)
+            layoutParams = LinearLayout.LayoutParams(sz, sz)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (danger) scheme.dangerSurface else scheme.surfaceTrack)
+                setStroke(
+                    NativeUi.dp(context, 1f).coerceAtLeast(1),
+                    if (danger) QingwanPalette.withAlpha(scheme.danger, 0.55f) else scheme.border,
+                )
+            }
+        }
+        val icon = View(context).apply {
+            background = SessionIcons.get(context, glyph, if (danger) scheme.danger else scheme.textPrimary, 18f)
+        }
+        circle.addView(icon, LayoutParams(NativeUi.dp(context, 18f), NativeUi.dp(context, 18f), Gravity.CENTER))
+        col.addView(circle)
+        val tv = NativeUi.makeText(
+            context,
+            context.getString(labelRes),
+            10.5f,
+            if (danger) scheme.danger else scheme.textSecondary,
+            bold = danger,
+            maxLines = 1,
+        ).apply {
+            setPadding(0, NativeUi.dp(context, 4f), 0, 0)
+        }
+        col.addView(tv)
+        val wrap = FrameLayout(context).apply {
+            addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+        return wrap to icon
+    }
+
+    private fun rebuildContent() {
+        contentHost.removeAllViews()
+        lastDynamicSummaryTv = null
+        val s = app.settings.value
+        val os = session.os
+        when (activeTab) {
+            Tab.COMMON -> buildCommonTab(s)
+            Tab.MEDIA -> buildMediaTab(s, os)
+            Tab.CONTROLS -> buildControlsTab(s, os)
+            Tab.SHORTCUTS -> buildShortcutsTab(os)
+            Tab.HELP -> buildHelpTab(s, os)
+        }
+    }
+
+    private fun buildCommonTab(s: Settings) {
+        val ctx = context
+        if (!session.viewOnly && !session.canControl.value) {
+            val banner = WatchOnlyPillView(ctx) {
+                session.requestControlUpgrade()
+                Toast.makeText(ctx, R.string.control_upgrade_requested, Toast.LENGTH_SHORT).show()
+            }
+            contentHost.addView(banner, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = NativeUi.dp(ctx, 10f)
+            })
+        }
+
+        val summaryCard = makeSectionCard()
+        val summaryTv = NativeUi.makeText(ctx, "", 12f, scheme.textSecondary, mono = true)
+        lastDynamicSummaryTv = summaryTv
+        summaryCard.addView(summaryTv)
+        updateStatsSummaryText()
+        contentHost.addView(summaryCard)
+
+        // 键盘快捷入口
+        if (session.canControl.value) {
+            addLabel(ctx.getString(R.string.menu_keyboard))
+            val kbRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val imeBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.kb_tab_ime), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
+                close()
+                onOpenKeyboard(KeyboardPanelMode.IME)
+            }
+            val pcBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.kb_tab_pc), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
+                close()
+                onOpenKeyboard(KeyboardPanelMode.PC_KEYBOARD)
+            }
+            kbRow.addView(imeBtn, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = NativeUi.dp(ctx, 8f) })
+            kbRow.addView(pcBtn, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            contentHost.addView(kbRow)
+        }
+
+        // OSD 3 档切换（关 / 简 / 详）
+        addLabel(ctx.getString(R.string.stats_mode_label))
+        val osdModes = StatsMode.entries
+        val osdRail = ChoiceRail(ctx, *osdModes.map { SessionLabels.statsModeLabel(ctx, it) }.toTypedArray()).apply {
+            NativeUi.styleSegmentedRail(this, scheme, theme)
+            select(osdModes.indexOf(s.effectiveStatsMode()).coerceAtLeast(0), false)
+            onChange { idx ->
+                val mode = osdModes[idx]
+                app.updateSettings { it.withStatsMode(mode) }
+            }
+        }
+        contentHost.addView(osdRail, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, NativeUi.dp(ctx, 42f)))
+
+        // 屏幕方向
+        addLabel(ctx.getString(R.string.orientation_mode))
+        val oriFlow = NativeUi.ChipFlowLayout(ctx, 8f, 8f)
+        OrientationMode.entries.forEach { mode ->
+            val chip = NativeUi.makeChipButton(ctx, orientationModeName(ctx, mode), scheme, theme, selected = s.orientationMode == mode) {
+                onSelectOrientation(mode)
+                rebuildContent()
+            }
+            oriFlow.addView(chip)
+        }
+        contentHost.addView(oriFlow)
+        contentHost.addView(NativeUi.makeText(ctx, ctx.getString(orientationModeDescRes(s.orientationMode)), 11.5f, scheme.textSecondary).apply {
+            setPadding(0, NativeUi.dp(ctx, 4f), 0, 0)
+        })
+
+        // 缩放复位
+        if (remoteView.zoomed) {
+            contentHost.addView(
+                NativeUi.makeButton(ctx, ctx.getString(R.string.menu_fit), scheme, theme, NativeUi.ButtonStyle.PRIMARY) {
+                    remoteView.fit()
+                    close()
+                },
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = NativeUi.dp(ctx, 12f)
+                },
+            )
+        }
+
+        // 画质预设
+        addLabel(ctx.getString(R.string.menu_quality))
+        val q = session.quality.value
+        val curPreset = Preset.match(q)
+        val presetFlow = NativeUi.ChipFlowLayout(ctx, 8f, 8f)
+        Preset.entries.forEach { p ->
+            val chip = NativeUi.makeChipButton(ctx, presetName(ctx, p), scheme, theme, selected = curPreset == p) {
+                session.setQuality(p.quality(q.codec))
+                rebuildContent()
+            }
+            presetFlow.addView(chip)
+        }
+        contentHost.addView(presetFlow)
+    }
+
+    private fun buildMediaTab(s: Settings, os: OsKind) {
+        val ctx = context
+        val card = makeSectionCard()
+        val audioOn = session.audioOn.value
+        card.addView(makeSwitchRow(ctx.getString(R.string.play_audio), ctx.getString(R.string.play_audio_desc), audioOn) { v ->
+            session.setAudio(v)
+            refreshHeader()
+            rebuildContent()
+        })
+        card.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+        card.addView(makeSwitchRow(ctx.getString(R.string.av_sync), ctx.getString(R.string.av_sync_desc), session.avSyncOn.value, enabled = audioOn) { v ->
+            session.setAvSync(v)
+        })
+        contentHost.addView(card)
+
+        // 画质与编码
+        addLabel(ctx.getString(R.string.menu_quality))
+        val qCard = makeSectionCard()
+        val q = session.quality.value
+        val curPreset = Preset.match(q)
+        val presetFlow = NativeUi.ChipFlowLayout(ctx, 8f, 8f)
+        Preset.entries.forEach { p ->
+            presetFlow.addView(
+                NativeUi.makeChipButton(ctx, presetName(ctx, p), scheme, theme, selected = curPreset == p) {
+                    session.setQuality(p.quality(q.codec))
+                    rebuildContent()
+                },
+            )
+        }
+        qCard.addView(presetFlow)
+
+        // 码率滑杆
+        val brHeader = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, NativeUi.dp(ctx, 12f), 0, 0)
+        }
+        brHeader.addView(NativeUi.makeText(ctx, ctx.getString(R.string.quality_bitrate), 12.5f, scheme.textSecondary, bold = true), LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        val brVal = NativeUi.makeText(ctx, Quality.formatKbps(q.kbps), 12.5f, scheme.accent, bold = true, mono = true)
+        brHeader.addView(brVal)
+        qCard.addView(brHeader)
+        val brSlider = Level(ctx).apply {
+            deferToScroll(true)
+            max = 100
+            progress = Quality.kbpsToSlider(q.kbps).roundToInt().coerceIn(0, 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) brVal.text = Quality.formatKbps(Quality.sliderToKbps(progress.toFloat()))
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    session.setQuality(session.quality.value.copy(kbps = Quality.sliderToKbps((seekBar?.progress ?: 0).toFloat())))
+                }
+            })
+        }
+        qCard.addView(brSlider, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        // 分辨率 & 帧率
+        val resFlow = NativeUi.ChipFlowLayout(ctx, 6f, 6f)
+        val resChoices = listOf(0 to ctx.getString(R.string.quality_native), 720 to "720p", 1080 to "1080p", 1440 to "1440p", 2160 to "4K")
+        resChoices.forEach { (ms, label) ->
+            resFlow.addView(NativeUi.makeChipButton(ctx, label, scheme, theme, selected = q.maxShort == ms) {
+                session.setQuality(q.copy(maxShort = ms))
+                rebuildContent()
+            })
+        }
+        qCard.addView(resFlow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = NativeUi.dp(ctx, 6f) })
+
+        val fpsOptions = listOf(30, 60, 90, 120)
+        val fpsRail = ChoiceRail(ctx, *fpsOptions.map { "${it}fps" }.toTypedArray()).apply {
+            NativeUi.styleSegmentedRail(this, scheme, theme)
+            select(fpsOptions.indexOfFirst { it >= q.fps }.coerceAtLeast(0), false)
+            onChange { idx ->
+                session.setQuality(session.quality.value.copy(fps = fpsOptions[idx]))
+            }
+        }
+        qCard.addView(fpsRail, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, NativeUi.dp(ctx, 38f)).apply { topMargin = NativeUi.dp(ctx, 10f) })
+
+        qCard.addView(makeSwitchRow(ctx.getString(R.string.quality_adaptive), null, q.adaptive) { v ->
+            session.setQuality(session.quality.value.copy(adaptive = v))
+        })
+
+        // 编码格式
+        val usable = session.usableCodecs().reversed()
+        val chosenCodec = Codec.fromWire(s.codec)?.takeIf { it in usable }
+        val codecFlow = NativeUi.ChipFlowLayout(ctx, 6f, 6f)
+        codecFlow.addView(NativeUi.makeChipButton(ctx, ctx.getString(R.string.codec_auto), scheme, theme, selected = chosenCodec == null) {
+            session.setCodec(null)
+            rebuildContent()
+        })
+        usable.forEach { c ->
+            codecFlow.addView(NativeUi.makeChipButton(ctx, c.label, scheme, theme, selected = chosenCodec == c) {
+                session.setCodec(c)
+                rebuildContent()
+            })
+        }
+        qCard.addView(codecFlow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = NativeUi.dp(ctx, 6f) })
+
+        session.encoder.value?.let { e ->
+            qCard.addView(
+                NativeUi.makeText(
+                    ctx,
+                    ctx.getString(R.string.encoder_info, e.codec.label, e.width, e.height, e.name, ctx.getString(if (e.hardware) R.string.hardware else R.string.software)),
+                    11f,
+                    scheme.textSecondary,
+                ).apply { setPadding(0, NativeUi.dp(ctx, 8f), 0, 0) },
+            )
+        }
+        contentHost.addView(qCard)
+
+        // 多显示器切换
+        val displays = session.displays.value
+        if (displays.size > 1) {
+            addLabel(ctx.getString(R.string.menu_displays))
+            val dCard = makeSectionCard()
+            val cur = session.currentDisplay.value
+            displays.forEachIndexed { idx, d ->
+                if (idx > 0) dCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+                val label = ctx.getString(R.string.display_n, d.index + 1) +
+                    (if (d.primary) " · " + ctx.getString(R.string.display_primary) else "") +
+                    "  (${d.width}×${d.height})"
+                val row = NativeUi.makeOptionRow(ctx, label, OptionRow.Kind.RADIO, scheme, theme, checked = d.index == cur) {
+                    session.selectDisplay(d.index)
+                    close()
+                }
+                row.setOnClickListener {
+                    session.selectDisplay(d.index)
+                    close()
+                }
+                dCard.addView(row)
+            }
+            contentHost.addView(dCard)
+        }
+
+        // 防窥模式
+        val priv = session.privacyState.value
+        if (priv != null) {
+            addLabel(ctx.getString(R.string.privacy_toggle))
+            val pCard = makeSectionCard()
+            val mac = os == OsKind.MAC
+            val hint = when (priv) {
+                PrivacyState.UNAVAILABLE -> ctx.getString(if (mac) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
+                PrivacyState.NOT_ALLOWED -> ctx.getString(R.string.privacy_not_allowed)
+                PrivacyState.STARTING -> ctx.getString(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
+                PrivacyState.ON -> ctx.getString(R.string.privacy_on)
+                PrivacyState.FAILED -> ctx.getString(R.string.privacy_failed, session.privacyDetail.value ?: "—")
+                PrivacyState.OFF -> ctx.getString(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
+            }
+            pCard.addView(
+                makeSwitchRow(ctx.getString(R.string.privacy_toggle), hint, priv.active, enabled = priv.usable && session.canControl.value) { v ->
+                    session.setPrivacy(v)
+                    refreshHeader()
+                    rebuildContent()
+                },
+            )
+            contentHost.addView(pCard)
+        }
+    }
+
+    private fun buildControlsTab(s: Settings, os: OsKind) {
+        val ctx = context
+        // 操作模式
+        val modeRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val tp = isTrackpadMode()
+        modeRow.addView(makeModeCard(SessionIcons.Glyph.MOUSE, R.string.mode_trackpad, R.string.mode_trackpad_short, tp) {
+            onSelectTouchUiMode(true)
+            rebuildContent()
+        }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = NativeUi.dp(ctx, 8f) })
+        modeRow.addView(makeModeCard(SessionIcons.Glyph.TOUCH, R.string.mode_touch, if (os == OsKind.ANDROID) R.string.mode_touch_phone_short else R.string.mode_touch_short, !tp) {
+            onSelectTouchUiMode(false)
+            rebuildContent()
+        }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        contentHost.addView(modeRow)
+
+        val optCard = makeSectionCard()
+        val lockable = os != OsKind.ANDROID && os != OsKind.IOS
+        if (lockable) {
+            optCard.addView(makeSwitchRow(ctx.getString(if (session.mouseLock.value) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off), ctx.getString(R.string.menu_mouse_lock_desc), session.mouseLock.value) { v ->
+                session.mouseLock.value = v
+                rebuildContent()
+            })
+            optCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+        }
+        optCard.addView(makeSwitchRow(ctx.getString(R.string.local_cursor), ctx.getString(R.string.local_cursor_desc), s.localCursor) { v ->
+            app.updateSettings { it.copy(localCursor = v) }
+        })
+        optCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+        optCard.addView(makeSwitchRow(ctx.getString(R.string.cursor_feedback), ctx.getString(R.string.cursor_feedback_desc), s.cursorFeedback) { v ->
+            app.updateSettings { it.copy(cursorFeedback = v) }
+        })
+        optCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+        optCard.addView(makeSwitchRow(ctx.getString(R.string.virtual_mouse_bar), ctx.getString(R.string.virtual_mouse_bar_desc), s.virtualMouseBar) { v ->
+            app.updateSettings { it.copy(virtualMouseBar = v) }
+        })
+        contentHost.addView(optCard)
+
+        // 扇形 3 扇区自定义
+        addLabel(ctx.getString(R.string.drawer_radial_section))
+        val radCard = makeSectionCard()
+        radCard.addView(NativeUi.makeText(ctx, ctx.getString(R.string.drawer_radial_desc), 11.5f, scheme.textSecondary).apply {
+            setPadding(0, 0, 0, NativeUi.dp(ctx, 8f))
+        })
+        radCard.addView(makeRadialSlotRow(R.string.radial_slot_up, s.radialUp) { picked ->
+            app.updateSettings { it.copy(radialUp = picked) }
+            rebuildContent()
+        })
+        radCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+        radCard.addView(makeRadialSlotRow(R.string.radial_slot_mid, s.radialMid) { picked ->
+            app.updateSettings { it.copy(radialMid = picked) }
+            rebuildContent()
+        })
+        radCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+        radCard.addView(makeRadialSlotRow(R.string.radial_slot_down, s.radialDown) { picked ->
+            app.updateSettings { it.copy(radialDown = picked) }
+            rebuildContent()
+        })
+        contentHost.addView(radCard)
+
+        // 滚轮与触控滚动
+        addLabel(ctx.getString(R.string.scroll_section_mouse))
+        val wheelCard = makeSectionCard()
+        wheelCard.addView(makePercentSlider(ctx.getString(R.string.wheel_speed), s.wheelSpeed, Settings.WHEEL_SPEED_MIN, Settings.WHEEL_SPEED_MAX, Settings.WHEEL_SPEED_STEP) { v ->
+            app.updateSettings { it.copy(wheelSpeed = v) }
+        })
+        val wModes = WheelMode.entries
+        val wRail = ChoiceRail(ctx, *wModes.map { wheelModeName(ctx, it) }.toTypedArray()).apply {
+            NativeUi.styleSegmentedRail(this, scheme, theme)
+            select(wModes.indexOf(s.wheelMode).coerceAtLeast(0), false)
+            onChange { idx -> app.updateSettings { it.copy(wheelMode = wModes[idx]) } }
+        }
+        wheelCard.addView(wRail, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, NativeUi.dp(ctx, 38f)).apply { topMargin = NativeUi.dp(ctx, 6f) })
+        wheelCard.addView(makeSwitchRow(ctx.getString(R.string.smooth_wheel), ctx.getString(R.string.smooth_wheel_desc), s.smoothWheel) { v ->
+            app.updateSettings { it.copy(smoothWheel = v) }
+        })
+        wheelCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+        wheelCard.addView(makeSwitchRow(ctx.getString(R.string.reverse_wheel), ctx.getString(R.string.reverse_wheel_desc), s.reverseWheel) { v ->
+            app.updateSettings { it.copy(reverseWheel = v) }
+        })
+        contentHost.addView(wheelCard)
+
+        addLabel(ctx.getString(R.string.scroll_section_touch))
+        val tsCard = makeSectionCard()
+        val maxTouchPct = Gestures.maxScrollPercent(resources.displayMetrics.density, Settings.TOUCH_SCROLL_STEP)
+        tsCard.addView(makePercentSlider(ctx.getString(R.string.touch_scroll_speed), s.touchScrollSpeed, Settings.TOUCH_SCROLL_MIN, maxTouchPct, Settings.TOUCH_SCROLL_STEP) { v ->
+            app.updateSettings { it.copy(touchScrollSpeed = v) }
+        })
+        tsCard.addView(makeSwitchRow(ctx.getString(R.string.touch_scroll_fling), ctx.getString(R.string.touch_scroll_fling_desc), s.touchScrollFling) { v ->
+            app.updateSettings { it.copy(touchScrollFling = v) }
+        })
+        contentHost.addView(tsCard)
+    }
+
+    private fun buildShortcutsTab(os: OsKind) {
+        val ctx = context
+        val clipCard = makeSectionCard()
+        clipCard.addView(makeClickRow(ctx.getString(R.string.clipboard_send), ctx.getString(R.string.clipboard_send_desc)) {
+            val t = app.clipboard.read()
+            if (t.isNullOrEmpty()) {
+                Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
+            } else {
+                session.sendClipboard(t)
+                Toast.makeText(ctx, R.string.clipboard_sent, Toast.LENGTH_SHORT).show()
+                close()
+            }
+        })
+        clipCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+        clipCard.addView(makeClickRow(ctx.getString(R.string.clipboard_type), ctx.getString(R.string.clipboard_type_desc)) {
+            val t = app.clipboard.read()
+            if (t.isNullOrEmpty()) {
+                Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
+            } else {
+                session.typeText(t)
+                close()
+            }
+        })
+        contentHost.addView(clipCard)
+
+        val actions = session.hello.value?.actions ?: emptyList()
+        if (actions.isNotEmpty()) {
+            addLabel(ctx.getString(R.string.menu_shortcuts))
+            val aCard = makeSectionCard()
+            actions.forEachIndexed { idx, a ->
+                if (idx > 0) aCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+                aCard.addView(makeClickRow(SessionLabels.systemActionLabel(ctx, a), null) {
+                    session.system(a)
+                    close()
+                })
+            }
+            contentHost.addView(aCard)
+        } else {
+            if (os == OsKind.MAC) {
+                val macCard = makeSectionCard()
+                macCard.addView(makeSwitchRow(ctx.getString(R.string.swap_ctrl_command), ctx.getString(R.string.swap_ctrl_command_desc), session.swapCtrlCommand.value) { v ->
+                    session.setSwapCtrlCommand(v)
+                })
+                contentHost.addView(macCard)
+            }
+            addLabel(ctx.getString(R.string.menu_shortcuts))
+            val flow = NativeUi.ChipFlowLayout(ctx, 8f, 8f)
+            SessionLabels.combos(os).forEach { combo ->
+                flow.addView(NativeUi.makeChipButton(ctx, ctx.getString(combo.labelRes), scheme, theme, selected = false) {
+                    onSendCombo(combo.codes)
+                    close()
+                })
+            }
+            contentHost.addView(flow)
+
+            // 屏幕快捷宏按键（无缝挂接现有 GamePage + GameEditor）
+            if (os != OsKind.ANDROID && os != OsKind.IOS) {
+                addLabel(ctx.getString(R.string.drawer_macro_keys))
+                val macroCard = makeSectionCard()
+                macroCard.addView(
+                    NativeUi.makeText(ctx, ctx.getString(R.string.drawer_macro_desc), 12f, scheme.textSecondary).apply {
+                        setPadding(0, 0, 0, NativeUi.dp(ctx, 10f))
+                    },
+                )
+                macroCard.addView(
+                    NativeUi.makeButton(
+                        ctx,
+                        ctx.getString(R.string.drawer_macro_open),
+                        scheme,
+                        theme,
+                        NativeUi.ButtonStyle.SECONDARY,
+                        icon = SessionIcons.get(ctx, SessionIcons.Glyph.MACRO, scheme.textPrimary, 18f),
+                    ) {
+                        close()
+                        onOpenMacroSheet()
+                    },
+                )
+                contentHost.addView(macroCard)
+            }
+        }
+    }
+
+    private fun buildHelpTab(s: Settings, os: OsKind) {
+        val ctx = context
+        val edgeCard = makeSectionCard()
+        edgeCard.addView(NativeUi.makeText(ctx, ctx.getString(R.string.drawer_help_edge_title), 13.5f, scheme.textPrimary, bold = true))
+        edgeCard.addView(NativeUi.makeText(ctx, ctx.getString(R.string.drawer_help_edge_desc), 12f, scheme.textSecondary).apply {
+            setPadding(0, NativeUi.dp(ctx, 4f), 0, 0)
+        })
+        contentHost.addView(edgeCard)
+
+        val gm = currentGestureMode()
+        addLabel(ctx.getString(R.string.menu_help))
+        val gCard = makeSectionCard()
+        SessionLabels.gestureList(gm).forEachIndexed { idx, (g, a) ->
+            if (idx > 0) gCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, NativeUi.dp(ctx, 8f), 0, NativeUi.dp(ctx, 8f))
+            }
+            row.addView(NativeUi.makeText(ctx, ctx.getString(g), 12.5f, scheme.textPrimary, bold = true), LinearLayout.LayoutParams(NativeUi.dp(ctx, 100f), LayoutParams.WRAP_CONTENT))
+            row.addView(NativeUi.makeText(ctx, ctx.getString(a), 12.5f, scheme.textSecondary), LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            gCard.addView(row)
+        }
+        contentHost.addView(gCard)
+
+        if (os == OsKind.ANDROID || os == OsKind.IOS) {
+            val navCard = makeSectionCard()
+            navCard.addView(makeSwitchRow(ctx.getString(R.string.nav_keys), ctx.getString(R.string.nav_keys_desc), s.navKeys) { v ->
+                app.updateSettings { it.copy(navKeys = v) }
+            })
+            contentHost.addView(navCard)
+        }
+    }
+
+    private fun makeSectionCard(): LinearLayout {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = NativeUi.dp(context, 12f)
+            setPadding(p, p, p, p)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = NativeUi.dpf(context, 14f)
+                setColor(scheme.background)
+                setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+            }
+        }
+        val lp = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = NativeUi.dp(context, 10f)
+        }
+        card.layoutParams = lp
+        return card
+    }
+
+    private fun addLabel(text: String) {
+        val tv = NativeUi.makeText(context, text, 12f, scheme.accent, bold = true).apply {
+            setPadding(NativeUi.dp(context, 2f), NativeUi.dp(context, 10f), 0, NativeUi.dp(context, 6f))
+        }
+        contentHost.addView(tv)
+    }
+
+    private fun makeSwitchRow(
+        title: String,
+        desc: String?,
+        checked: Boolean,
+        enabled: Boolean = true,
+        onChange: (Boolean) -> Unit,
+    ): LinearLayout {
+        val ctx = context
+        val row = NativeUi.makeOptionRow(ctx, title, OptionRow.Kind.SWITCH, scheme, theme, checked = checked, onToggle = onChange)
+        row.isEnabled = enabled
+        val wrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            alpha = if (enabled) 1f else 0.45f
+            addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            if (!desc.isNullOrBlank()) {
+                addView(NativeUi.makeText(ctx, desc, 11.5f, scheme.textSecondary).apply {
+                    setPadding(NativeUi.dp(ctx, 4f), 0, NativeUi.dp(ctx, 8f), NativeUi.dp(ctx, 6f))
+                })
+            }
+        }
+        return wrap
+    }
+
+    private fun makeClickRow(title: String, desc: String?, onClick: () -> Unit): LinearLayout {
+        val ctx = context
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(NativeUi.dp(ctx, 4f), NativeUi.dp(ctx, 10f), NativeUi.dp(ctx, 4f), NativeUi.dp(ctx, 10f))
+            addView(NativeUi.makeText(ctx, title, 14f, scheme.textPrimary))
+            if (!desc.isNullOrBlank()) {
+                addView(NativeUi.makeText(ctx, desc, 11.5f, scheme.textSecondary).apply {
+                    setPadding(0, NativeUi.dp(ctx, 2f), 0, 0)
+                })
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeModeCard(
+        glyph: SessionIcons.Glyph,
+        titleRes: Int,
+        descRes: Int,
+        selected: Boolean,
+        onClick: () -> Unit,
+    ): LensButton {
+        val ctx = context
+        val btn = LensButton(ctx).apply {
+            applyTheme(theme)
+            setMotionTheme(MotionPresets.briskMotionTheme)
+            corners(12f)
+            val bg = if (selected) scheme.activeSurface else scheme.background
+            val activeBg = QingwanPalette.mix(bg, scheme.accent, 0.16f)
+            val border = if (selected) scheme.accent else scheme.border
+            colors(bg, activeBg, border)
+            stroke(border, if (selected) 1.5f else 1f)
+            val p = NativeUi.dp(ctx, 12f)
+            setPadding(p, p, p, p)
+            val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(View(ctx).apply {
+                background = SessionIcons.get(ctx, glyph, if (selected) scheme.accent else scheme.textSecondary, 20f)
+            }, LinearLayout.LayoutParams(NativeUi.dp(ctx, 20f), NativeUi.dp(ctx, 20f)))
+            col.addView(NativeUi.makeText(ctx, ctx.getString(titleRes), 13.5f, scheme.textPrimary, bold = true).apply {
+                setPadding(0, NativeUi.dp(ctx, 6f), 0, 0)
+            })
+            col.addView(NativeUi.makeText(ctx, ctx.getString(descRes), 11f, scheme.textSecondary, maxLines = 2))
+            addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            setOnClickListener { onClick() }
+        }
+        return btn
+    }
+
+    private fun makeRadialSlotRow(slotRes: Int, current: RadialAction, onPick: (RadialAction) -> Unit): LinearLayout {
+        val ctx = context
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(NativeUi.dp(ctx, 4f), NativeUi.dp(ctx, 10f), NativeUi.dp(ctx, 4f), NativeUi.dp(ctx, 10f))
+            addView(NativeUi.makeText(ctx, ctx.getString(slotRes), 13.5f, scheme.textPrimary), LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(NativeUi.makeText(ctx, SessionLabels.radialLabel(ctx, current), 12.5f, scheme.accent, bold = true))
+            setOnClickListener {
+                val sheet = FormSheet(rootHost, theme, ctx.getString(slotRes), scheme.surface, scheme.textPrimary, scheme.accent)
+                sheet.fitContent(true)
+                RadialAction.entries.forEach { act ->
+                    sheet.option(SessionLabels.radialLabel(ctx, act), OptionRow.Kind.RADIO, act == current) {
+                        sheet.dismiss()
+                        onPick(act)
+                    }
+                }
+                sheet.show()
+            }
+        }
+    }
+
+    private fun makePercentSlider(
+        label: String,
+        value: Int,
+        min: Int,
+        max: Int,
+        step: Int,
+        onCommit: (Int) -> Unit,
+    ): LinearLayout {
+        val ctx = context
+        val wrap = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val top = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(NativeUi.makeText(ctx, label, 13f, scheme.textPrimary), LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        val valTv = NativeUi.makeText(ctx, ctx.getString(R.string.percent, value.coerceIn(min, max)), 12.5f, scheme.accent, bold = true, mono = true)
+        top.addView(valTv)
+        wrap.addView(top)
+        val slider = Level(ctx).apply {
+            deferToScroll(true)
+            this.max = (max - min).coerceAtLeast(1)
+            progress = (value.coerceIn(min, max) - min)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val snapped = snapPercent((min + progress).toFloat(), min, max, step)
+                        valTv.text = ctx.getString(R.string.percent, snapped)
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    onCommit(snapPercent((min + (seekBar?.progress ?: 0)).toFloat(), min, max, step))
+                }
+            })
+        }
+        wrap.addView(slider, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        return wrap
+    }
+}

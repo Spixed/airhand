@@ -101,6 +101,24 @@ class Gestures(
             if (!v) stopFling()
         }
 
+    /**
+     * 虚拟鼠标按键（左键 / 拖拽锁 / 右键）被按住时为 true：画布上的单指滑动仅移动光标，
+     * 屏蔽单击、长按和右键，避免与虚拟按键冲突（即使两指松手顺序交错也不异常）。
+     */
+    var virtualButtonHeld = false
+        set(v) {
+            field = v
+            if (v) {
+                moveOnlyGesture = true
+                timers.cancel(longTimer)
+                longTimer = null
+                timers.cancel(downTimer)
+                downTimer = null
+                pendingDown = false
+                dragging = false
+            }
+        }
+
     /** 按着左键拖动着（触屏拖动、触控板的单指长按拖动） */
     val pressing: Boolean
         get() = dragging
@@ -133,6 +151,8 @@ class Gestures(
 
     /** 触屏方式下拖动在转视角（没按着左键） */
     private var looking = false
+    /** 本次手势启动或进行中遭遇虚拟按键按住：全程只允许移动光标，禁止发点击/长按/右键/松开按键 */
+    private var moveOnlyGesture = false
     private var longTimer: Any? = null
 
     // 直通模式：按下稍等一下再发，第二个手指很快落下就当作缩放，不点到对方
@@ -169,7 +189,8 @@ class Gestures(
 
     fun down(p: P, t: Long) {
         stopFling()
-        if (mode == Mode.MULTITOUCH) {
+        moveOnlyGesture = virtualButtonHeld
+        if (mode == Mode.MULTITOUCH && !moveOnlyGesture) {
             kind = Kind.MANY
             touchIds.clear()
             touchPos.clear()
@@ -186,10 +207,9 @@ class Gestures(
         dragging = false
         looking = false
         when (mode) {
-            // 多点触摸方式在函数开头已经处理完了
             Mode.MULTITOUCH -> {}
             Mode.TRACKPAD -> {
-                longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
+                if (!moveOnlyGesture) longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
             }
             Mode.TOUCH -> {
                 // 相对移动时（游戏）按下不挪光标，不然视角会跳一下
@@ -198,13 +218,15 @@ class Gestures(
                     setCursor(r.first, r.second)
                     out.move(cursorX, cursorY)
                 }
-                longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
+                if (!moveOnlyGesture) longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
             }
             Mode.PASSTHROUGH -> {
                 val r = out.toRemote(p.x, p.y) ?: return
                 setCursor(r.first, r.second)
-                pendingDown = true
-                downTimer = timers.after(PASSTHROUGH_DELAY_MS) { commitDown() }
+                if (!moveOnlyGesture) {
+                    pendingDown = true
+                    downTimer = timers.after(PASSTHROUGH_DELAY_MS) { commitDown() }
+                }
             }
         }
     }
@@ -226,7 +248,7 @@ class Gestures(
 
     private fun onLongPress() {
         longTimer = null
-        if (kind != Kind.ONE || moved || turning) return
+        if (kind != Kind.ONE || moved || turning || moveOnlyGesture || virtualButtonHeld) return
         longFired = true
         out.haptic()
         when (mode) {
@@ -305,35 +327,36 @@ class Gestures(
         val dx = p.x - lastX
         val dy = p.y - lastY
         val dt = max(1L, t - lastT)
+        val moveOnly = moveOnlyGesture || virtualButtonHeld
         if (!moved && hypot(p.x - startX, p.y - startY) > slop) {
             moved = true
             timers.cancel(longTimer)
             longTimer = null
-            when (mode) {
-                // 多点触摸方式在函数开头已经处理完了
-                Mode.MULTITOUCH -> {}
-                Mode.TRACKPAD -> {}
-                Mode.TOUCH -> if (!longFired) {
-                    if (relative && lookGain != null) {
-                        looking = true
-                    } else {
-                        // 从按下的位置开始拖
-                        if (!relative) out.toRemote(startX, startY)?.let { out.move(it.first, it.second) }
-                        out.button(LEFT, true)
-                        dragging = true
+            if (!moveOnly) {
+                when (mode) {
+                    Mode.MULTITOUCH -> {}
+                    Mode.TRACKPAD -> {}
+                    Mode.TOUCH -> if (!longFired) {
+                        if (relative && lookGain != null) {
+                            looking = true
+                        } else {
+                            // 从按下的位置开始拖
+                            if (!relative) out.toRemote(startX, startY)?.let { out.move(it.first, it.second) }
+                            out.button(LEFT, true)
+                            dragging = true
+                        }
                     }
-                }
-                Mode.PASSTHROUGH -> if (pendingDown) {
-                    // 单指已经滑开了，不会是双指缩放：马上按下
-                    timers.cancel(downTimer)
-                    commitDown()
+                    Mode.PASSTHROUGH -> if (pendingDown) {
+                        // 单指已经滑开了，不会是双指缩放：马上按下
+                        timers.cancel(downTimer)
+                        commitDown()
+                    }
                 }
             }
         }
         lastX = p.x; lastY = p.y; lastT = t
         if (!moved && mode != Mode.PASSTHROUGH) return
         when (mode) {
-            // 多点触摸方式在函数开头已经处理完了
             Mode.MULTITOUCH -> {}
             Mode.TRACKPAD -> {
                 val (w, h) = out.contentSize()
@@ -350,13 +373,13 @@ class Gestures(
                 out.move(cursorX, cursorY)
                 out.follow()
             }
-            Mode.TOUCH -> if (dragging || looking) {
+            Mode.TOUCH -> if (dragging || looking || moveOnly) {
                 if (relative) {
                     // 游戏里拖动转视角：手指在画面上移动了多少，就发多少
                     val (w, h) = out.contentSize()
                     val g = lookGain ?: 1f
                     if (w > 0 && h > 0) out.delta(dx / w * g, dy / h * g)
-                } else if (dragging) {
+                } else if (dragging || moveOnly) {
                     out.toRemote(p.x, p.y)?.let {
                         setCursor(it.first, it.second)
                         out.move(cursorX, cursorY)
@@ -366,13 +389,14 @@ class Gestures(
             Mode.PASSTHROUGH -> {
                 val r = out.toRemote(p.x, p.y) ?: return
                 setCursor(r.first, r.second)
-                if (dragging) out.move(cursorX, cursorY)
+                if (dragging || moveOnly) out.move(cursorX, cursorY)
             }
         }
     }
 
     private fun moveTwo(ps: List<P>, t: Long) {
         val (cx, cy, span) = centroid(ps)
+        var enteredScroll = false
         if (twoKind == 0) {
             if (abs(span - twoStartSpan) > slop * 2.5f) {
                 twoKind = 2
@@ -380,6 +404,7 @@ class Gestures(
             } else if (hypot(cx - twoStartCx, cy - twoStartCy) > slop) {
                 twoKind = 1
                 twoMoved = true
+                enteredScroll = true
             }
         }
         val dx = cx - twoLastCx
@@ -388,10 +413,13 @@ class Gestures(
         when (twoKind) {
             1 -> {
                 // 自然滚动：内容跟着手指走。手指往下 = 往上滚（滚轮为正）。
-                // 按屏幕密度（dp）归一化后再乘用户速度百分比，避免高分屏（3x DPI）下双指滑太快
+                // 按屏幕密度（dp）归一化后再乘用户速度百分比，避免高分屏（3x DPI）下双指滑太快。
+                // 切入滚动首帧补齐 slop 死区前的位移，消除往返手势去程固定少滚 slop 像素造成的单向漂移。
+                val sdx = if (enteredScroll) cx - twoStartCx else dx
+                val sdy = if (enteredScroll) cy - twoStartCy else dy
                 val scale = wheelScale()
-                wheelAccY += dy * scale
-                wheelAccX -= dx * scale
+                wheelAccY += sdy * scale
+                wheelAccX -= sdx * scale
                 flushWheel()
                 velX = 0.6f * velX + 0.4f * (dx / dt)
                 velY = 0.6f * velY + 0.4f * (dy / dt)
@@ -423,7 +451,7 @@ class Gestures(
         }
         if (kind == Kind.TWO && remaining == 1) {
             val tap = !twoMoved && maxFingers == 2 && t - twoStartT < TWO_TAP_MS
-            if (tap) {
+            if (tap && !moveOnlyGesture && !virtualButtonHeld) {
                 out.haptic()
                 if (mode == Mode.TOUCH) {
                     out.toRemote(twoStartCx, twoStartCy)?.let { setCursor(it.first, it.second) }
@@ -435,7 +463,7 @@ class Gestures(
             // 剩下的那个手指不再算数，等全部抬起
             kind = Kind.DONE
         } else if (kind == Kind.MANY && remaining == 2) {
-            if (maxFingers == 3 && t - startT < THREE_TAP_MS) out.toggleKeyboard()
+            if (maxFingers == 3 && t - startT < THREE_TAP_MS && !moveOnlyGesture && !virtualButtonHeld) out.toggleKeyboard()
             kind = Kind.DONE
         }
     }
@@ -452,52 +480,55 @@ class Gestures(
         longTimer = null
         if (kind == Kind.ONE) {
             if (p.x != lastX || p.y != lastY) moveOne(p, t)
-            when (mode) {
-                // 多点触摸方式在函数开头已经处理完了
-                Mode.MULTITOUCH -> {}
-                Mode.TRACKPAD -> {
-                    if (dragging) {
-                        out.button(LEFT, false)
-                    } else if (!moved && !longFired && t - startT < TAP_MS) {
-                        click(LEFT)
-                        lastTapT = t
-                        lastTapX = p.x
-                        lastTapY = p.y
+            if (!moveOnlyGesture && !virtualButtonHeld) {
+                when (mode) {
+                    Mode.MULTITOUCH -> {}
+                    Mode.TRACKPAD -> {
+                        if (dragging) {
+                            out.button(LEFT, false)
+                        } else if (!moved && !longFired && t - startT < TAP_MS) {
+                            click(LEFT)
+                            lastTapT = t
+                            lastTapX = p.x
+                            lastTapY = p.y
+                        }
                     }
-                }
-                Mode.TOUCH -> {
-                    if (dragging) {
-                        out.button(LEFT, false)
-                    } else if (!longFired && !looking && !(turning && t - startT >= TAP_MS)) {
-                        out.ripple(startX, startY)
-                        click(LEFT)
+                    Mode.TOUCH -> {
+                        if (dragging) {
+                            out.button(LEFT, false)
+                        } else if (!longFired && !looking && !(turning && t - startT >= TAP_MS)) {
+                            out.ripple(startX, startY)
+                            click(LEFT)
+                        }
                     }
-                }
-                Mode.PASSTHROUGH -> {
-                    if (pendingDown) {
-                        // 很快的点按：按下、松开一起发
-                        pendingDown = false
-                        timers.cancel(downTimer)
-                        out.ripple(startX, startY)
-                        out.toRemote(startX, startY)?.let { out.move(it.first, it.second) }
-                        out.button(LEFT, true)
-                        out.toRemote(p.x, p.y)?.let { out.move(it.first, it.second) }
-                        out.button(LEFT, false)
-                    } else if (dragging) {
-                        out.toRemote(p.x, p.y)?.let { out.move(it.first, it.second) }
-                        out.button(LEFT, false)
+                    Mode.PASSTHROUGH -> {
+                        if (pendingDown) {
+                            // 很快的点按：按下、松开一起发
+                            pendingDown = false
+                            timers.cancel(downTimer)
+                            out.ripple(startX, startY)
+                            out.toRemote(startX, startY)?.let { out.move(it.first, it.second) }
+                            out.button(LEFT, true)
+                            out.toRemote(p.x, p.y)?.let { out.move(it.first, it.second) }
+                            out.button(LEFT, false)
+                        } else if (dragging) {
+                            out.toRemote(p.x, p.y)?.let { out.move(it.first, it.second) }
+                            out.button(LEFT, false)
+                        }
                     }
                 }
             }
         }
         dragging = false
         looking = false
+        moveOnlyGesture = false
         kind = Kind.NONE
     }
 
     fun cancel() {
         stopFling()
         looking = false
+        moveOnlyGesture = false
         for (id in touchIds.keys.toList()) touchUp(P(id, touchPos[id]?.first ?: 0f, touchPos[id]?.second ?: 0f), CANCEL)
         timers.cancel(longTimer)
         timers.cancel(downTimer)

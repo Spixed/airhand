@@ -9,6 +9,7 @@ import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.Matrix
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -21,6 +22,7 @@ import java.nio.FloatBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 归一化设备坐标（NDC）矩形边界（OpenGL 坐标系：左下 `(-1,-1)`，右上 `(+1,+1)`）。 */
 data class NdcRect(
@@ -73,11 +75,18 @@ class GlSurfaceRenderer(
     private val glHandler = Handler(glThread.looper)
 
     private val released = AtomicBoolean(false)
+    private val surfaceGen = AtomicInteger(0)
     private val drawPending = AtomicBoolean(false)
     private val frameAvailable = AtomicBoolean(false)
 
     @Volatile
     private var ndcRect: NdcRect? = null
+
+    @Volatile
+    private var targetFps = 60
+
+    @Volatile
+    private var currentWindowSurface: Surface? = null
 
     @Volatile
     private var eglFailed = false
@@ -126,16 +135,36 @@ class GlSurfaceRenderer(
         if (!eglFailed) scheduleDraw()
     }
 
+    /**
+     * 更新目标帧率提示并透传给显示层 `holder.surface`（适配 LTPO 动态刷新率）。
+     */
+    fun setTargetFps(fps: Int) {
+        val clamped = fps.coerceIn(1, 120)
+        targetFps = clamped
+        applyWindowFrameRate(currentWindowSurface, clamped)
+    }
+
+    private fun applyWindowFrameRate(surface: Surface?, fps: Int) {
+        if (surface != null && surface.isValid && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                surface.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            }
+        }
+    }
+
     fun onSurfaceCreated(holder: SurfaceHolder) {
         if (released.get()) return
         val windowSurface = holder.surface ?: return
         if (!windowSurface.isValid) return
+        val gen = surfaceGen.incrementAndGet()
+        currentWindowSurface = windowSurface
+        applyWindowFrameRate(windowSurface, targetFps)
         if (eglFailed) {
-            postDecoderSurface(windowSurface)
+            postDecoderSurface(windowSurface, gen)
             return
         }
         glHandler.post {
-            if (released.get() || !windowSurface.isValid) return@post
+            if (surfaceGen.get() != gen || released.get() || !windowSurface.isValid) return@post
             try {
                 ensureGlInitialized()
                 destroyWindowSurfaceInternal()
@@ -156,14 +185,18 @@ class GlSurfaceRenderer(
                     viewportH = frame.height()
                     GLES20.glViewport(0, 0, viewportW, viewportH)
                 }
-                postDecoderSurface(decoderSurface)
+                if (surfaceGen.get() != gen || released.get()) {
+                    destroyWindowSurfaceInternal()
+                    return@post
+                }
+                postDecoderSurface(decoderSurface, gen)
                 scheduleDraw()
             } catch (e: Exception) {
                 Log.w(TAG, "EGL init failed, falling back to direct SurfaceView surface", e)
                 releaseGlInternal()
                 eglFailed = true
-                if (!released.get() && windowSurface.isValid) {
-                    postDecoderSurface(windowSurface)
+                if (surfaceGen.get() == gen && !released.get() && windowSurface.isValid) {
+                    postDecoderSurface(windowSurface, gen)
                 }
             }
         }
@@ -181,8 +214,10 @@ class GlSurfaceRenderer(
     }
 
     fun onSurfaceDestroyed(holder: SurfaceHolder) {
-        // 先通知解绑解码输出面，再同步销毁 EGLSurface，防止 ANativeWindow 释放竞态
-        postDecoderSurface(null)
+        val gen = surfaceGen.incrementAndGet()
+        currentWindowSurface = null
+        // 先在主线程同步解绑解码输出面（同时令队列内任何过期非空回调失效），再同步销毁 EGLSurface
+        postDecoderSurface(null, gen)
         if (eglFailed || released.get()) return
         runOnGlSync {
             destroyWindowSurfaceInternal()
@@ -190,8 +225,10 @@ class GlSurfaceRenderer(
     }
 
     fun release() {
+        val gen = surfaceGen.incrementAndGet()
+        currentWindowSurface = null
         if (!released.compareAndSet(false, true)) return
-        postDecoderSurface(null)
+        postDecoderSurface(null, gen)
         runOnGlSync {
             glHandler.removeCallbacks(drawRunnable)
             drawPending.set(false)
@@ -200,11 +237,18 @@ class GlSurfaceRenderer(
         glThread.quitSafely()
     }
 
-    private fun postDecoderSurface(surface: Surface?) {
+    private fun postDecoderSurface(surface: Surface?, gen: Int) {
+        fun dispatch() {
+            if (surface == null) {
+                if (surfaceGen.get() == gen) onDecoderSurface(null)
+            } else if (surfaceGen.get() == gen && !released.get()) {
+                onDecoderSurface(surface)
+            }
+        }
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            onDecoderSurface(surface)
+            dispatch()
         } else {
-            main.post { onDecoderSurface(surface) }
+            main.post { dispatch() }
         }
     }
 
