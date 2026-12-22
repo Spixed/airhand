@@ -84,6 +84,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val orientation = ScreenOrientation()
     private val landscape = mutableStateOf(true)
     private var orientationMode = OrientationMode.AUTO
+    private var autoRotateVirtualDisplay = false
     private var manualLandscape: Boolean? = null
 
     override val keyboard = KeyboardController(
@@ -109,7 +110,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        view = RemoteView(this, this).apply {
+        view = RemoteView(this, this, useSurfaceView = app.settings.value.useSurfaceView).apply {
             interactive = !tv
             if (tv) {
                 isFocusable = false
@@ -122,15 +123,26 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             orientationMode = app.settings.value.orientationMode
+            autoRotateVirtualDisplay = app.settings.value.autoRotateVirtualDisplay
             landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             remoteSize(s.videoSize.value, s.displays.value, s.currentDisplay.value)?.let { (w, h) -> orientation.remote(w, h) }
             applyOrientation()
             lifecycleScope.launch {
                 app.settings.flow.collect { st ->
+                    var orientationChanged = false
                     if (orientationMode != st.orientationMode) {
                         orientationMode = st.orientationMode
                         manualLandscape = null
+                        orientationChanged = true
+                    }
+                    val autoRotateChanged = autoRotateVirtualDisplay != st.autoRotateVirtualDisplay
+                    if (autoRotateChanged) {
+                        autoRotateVirtualDisplay = st.autoRotateVirtualDisplay
+                    }
+                    if (orientationChanged) {
                         applyOrientation()
+                    } else if (autoRotateChanged) {
+                        syncVirtualDisplayOrientation()
                     }
                 }
             }
@@ -207,7 +219,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     }
 
     private fun syncVirtualDisplayOrientation() {
-        val syncTarget = if (orientationMode == OrientationMode.FOLLOW_REMOTE && manualLandscape == null) {
+        val syncTarget = if (!autoRotateVirtualDisplay || (orientationMode == OrientationMode.FOLLOW_REMOTE && manualLandscape == null)) {
             null
         } else {
             landscape.value

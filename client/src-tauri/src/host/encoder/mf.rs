@@ -754,6 +754,26 @@ fn visible_video_area(w: u32, h: u32) -> [u8; size_of::<MFVideoArea>()] {
     unsafe { std::mem::transmute::<MFVideoArea, [u8; size_of::<MFVideoArea>()]>(area) }
 }
 
+/// 标记 BT.709 Limited Range 色彩元数据，与 GPU VideoProcessor、CPU yuvutils 及 OpenH264 VUI 保持一致，
+/// 避免软/硬编切换时画面发灰或偏色。
+unsafe fn set_bt709_limited_color(mt: &IMFMediaType) {
+    unsafe {
+        let _ = mt.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32);
+        let _ = mt.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32);
+        let _ = mt.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32);
+        let _ = mt.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32);
+    }
+}
+
+unsafe fn clear_color_metadata(mt: &IMFMediaType) {
+    unsafe {
+        let _ = mt.DeleteItem(&MF_MT_VIDEO_PRIMARIES);
+        let _ = mt.DeleteItem(&MF_MT_TRANSFER_FUNCTION);
+        let _ = mt.DeleteItem(&MF_MT_YUV_MATRIX);
+        let _ = mt.DeleteItem(&MF_MT_VIDEO_NOMINAL_RANGE);
+    }
+}
+
 /// 视频处理器的输出、编码器的输入
 fn nv12_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D> {
     let mut desc = D3D11_TEXTURE2D_DESC {
@@ -1511,9 +1531,13 @@ impl MfEncoder {
                     let area_blob = visible_video_area(w, h);
                     let _ = out.SetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area_blob);
                     let _ = out.SetBlob(&MF_MT_GEOMETRIC_APERTURE, &area_blob);
-                    transform
-                        .SetOutputType(0, &out, 0)
-                        .context("SetOutputType")?;
+                    set_bt709_limited_color(&out);
+                    if transform.SetOutputType(0, &out, 0).is_err() {
+                        clear_color_metadata(&out);
+                        transform
+                            .SetOutputType(0, &out, 0)
+                            .context("SetOutputType")?;
+                    }
 
                     let inp = MFCreateMediaType()?;
                     inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -1525,9 +1549,13 @@ impl MfEncoder {
                     inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
                     let _ = inp.SetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area_blob);
                     let _ = inp.SetBlob(&MF_MT_GEOMETRIC_APERTURE, &area_blob);
-                    transform
-                        .SetInputType(0, &inp, 0)
-                        .context("SetInputType(NV12)")?;
+                    set_bt709_limited_color(&inp);
+                    if transform.SetInputType(0, &inp, 0).is_err() {
+                        clear_color_metadata(&inp);
+                        transform
+                            .SetInputType(0, &inp, 0)
+                            .context("SetInputType(NV12)")?;
+                    }
 
                     let seq_header = Self::sequence_header(&transform);
                     let osi = transform.GetOutputStreamInfo(0)?;

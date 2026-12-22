@@ -31,6 +31,51 @@ interface VideoOptions {
   /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
   enhance?: (frame: VideoFrame, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
 }
+export interface CropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Whether an explicit source sub-rectangle crop is needed (differs from coded/display bounds). */
+  cropped: boolean;
+}
+
+/**
+ * 计算解码后 VideoFrame 的逻辑可见区域，防止 AV1/HEVC 对齐填充（如 1920×1088 对 1920×1080）
+ * 在 macOS VideoToolbox 等解码器上露出右侧/底部绿边。
+ */
+export function frameVisibleRect(frame: VideoFrame, logicalW = 0, logicalH = 0): CropRect {
+  const vr = frame.visibleRect;
+  const dw = frame.displayWidth || 0;
+  const dh = frame.displayHeight || 0;
+  const cw = frame.codedWidth || dw;
+  const ch = frame.codedHeight || dh;
+
+  if (vr && vr.width > 0 && vr.height > 0) {
+    const x = Math.max(0, Math.floor(vr.x));
+    const y = Math.max(0, Math.floor(vr.y));
+    const maxW = Math.max(1, (cw > 0 ? cw : vr.x + vr.width) - x);
+    const maxH = Math.max(1, (ch > 0 ? ch : vr.y + vr.height) - y);
+    let w = Math.min(Math.floor(vr.width), maxW);
+    let h = Math.min(Math.floor(vr.height), maxH);
+    if (logicalW > 0 && logicalH > 0 && w >= logicalW && h >= logicalH && w - logicalW <= 64 && h - logicalH <= 64) {
+      w = Math.min(w, logicalW);
+      h = Math.min(h, logicalH);
+    }
+    const cropped = x !== 0 || y !== 0 || (cw > 0 && w < cw) || (ch > 0 && h < ch) || (dw > 0 && w < dw) || (dh > 0 && h < dh);
+    return { x, y, w, h, cropped };
+  }
+
+  let w = dw;
+  let h = dh;
+  if (logicalW > 0 && logicalH > 0 && w >= logicalW && h >= logicalH && w - logicalW <= 64 && h - logicalH <= 64) {
+    w = logicalW;
+    h = logicalH;
+  }
+  const cropped = (cw > 0 && w < cw) || (ch > 0 && h < ch) || (dw > 0 && w < dw) || (dh > 0 && h < dh);
+  return { x: 0, y: 0, w, h, cropped };
+}
+
 const MAX_QUEUED = 120;
 const MAX_BYTES = 32 * 1024 * 1024;
 export class VideoPlayer {
@@ -52,6 +97,8 @@ export class VideoPlayer {
   private last: VideoFrame | null = null;
   private frameW = 0;
   private frameH = 0;
+  private streamW = 0;
+  private streamH = 0;
   /** 显示区域（设备像素；null = 1:1 显示）和增强的强度，见 setLayout */
   private area: Area | null = null;
   private level: EnhanceLevel = "off";
@@ -65,6 +112,8 @@ export class VideoPlayer {
     this.decoder = null; // reject any late callback from the old decoder
     if (decoder && decoder.state !== "closed") decoder.close();
     this.configKey = "";
+    this.streamW = 0;
+    this.streamH = 0;
     this.waitKey = true;
     this.pending.clear();
     clearTimeout(this.timer);
@@ -209,6 +258,8 @@ export class VideoPlayer {
       decoder.configure({ codec, codedWidth: width, codedHeight: height, optimizeForLatency: true,
         hardwareAcceleration: "no-preference", ...(description ? { description } : {}) });
       this.configKey = key;
+      this.streamW = width;
+      this.streamH = height;
       this.waitKey = false;
       return true;
     } catch (e) {
@@ -226,8 +277,9 @@ export class VideoPlayer {
       this.decodeAvg = this.decodeAvg === 0 ? ms : this.decodeAvg * 0.9 + ms * 0.1;
     }
     if (this.pending.size > 32) this.pending.clear();
-    const w = frame.displayWidth;
-    const h = frame.displayHeight;
+    const crop = frameVisibleRect(frame, this.streamW, this.streamH);
+    const w = crop.w || frame.displayWidth;
+    const h = crop.h || frame.displayHeight;
     if (w !== this.frameW || h !== this.frameH) {
       this.frameW = w;
       this.frameH = h;
@@ -235,16 +287,17 @@ export class VideoPlayer {
     }
     this.last?.close();
     this.last = frame;
-    this.render(frame);
+    this.render(frame, crop);
   }
 
-  private render(frame: VideoFrame) {
+  private render(frame: VideoFrame, crop = frameVisibleRect(frame, this.streamW, this.streamH)) {
     const { canvas, ctx } = this.options;
-    const fw = frame.displayWidth;
-    const fh = frame.displayHeight;
+    const fw = crop.w || frame.displayWidth;
+    const fh = crop.h || frame.displayHeight;
     const plan = renderPlan(fw, fh, this.area, this.level);
-    // 先增强（失败了 canvas 还没动过）；改 canvas 的大小会清空它，所以紧接着就画
-    const enhanced = plan.enhance && !this.enhanceBroken
+    // 先增强（存在裁切填充时跳过 WebGL 纹理直采，防止 macOS AV1 采样到右侧/底部填充绿边）；
+    // 改 canvas 的大小会清空它，所以紧接着就画
+    const enhanced = plan.enhance && !this.enhanceBroken && !crop.cropped
       ? (this.options.enhance ?? enhanceFrame)(frame, plan.w, plan.h, this.level)
       : null;
     if (canvas.width !== plan.w || canvas.height !== plan.h) {
@@ -252,7 +305,11 @@ export class VideoPlayer {
       canvas.height = plan.h;
     }
     if (enhanced && this.drawEnhanced(enhanced)) return;
-    if (plan.w === fw && plan.h === fh) {
+    if (crop.cropped) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(frame, crop.x, crop.y, crop.w, crop.h, 0, 0, plan.w, plan.h);
+    } else if (plan.w === fw && plan.h === fh) {
       ctx.drawImage(frame, 0, 0);
     } else {
       // 增强用不了：至少用浏览器的高质量缩放（不锐化）

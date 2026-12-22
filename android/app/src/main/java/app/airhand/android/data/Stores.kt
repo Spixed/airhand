@@ -119,6 +119,10 @@ data class Settings(
     val showStats: Boolean = false,
     /** 远程会话屏幕方向模式（默认跟随设备并尊重系统方向锁）；菜单里都可以临时手动换 */
     val orientationMode: OrientationMode = OrientationMode.AUTO,
+    /** 手机切换横竖屏时自动匹配对方虚拟显示器方向（默认关闭：保持电脑方向仅缩放查看） */
+    val autoRotateVirtualDisplay: Boolean = false,
+    /** 使用 SurfaceView 渲染远程画面（延迟更低）；关闭时使用 TextureView（兼容缩放/分屏更好） */
+    val useSurfaceView: Boolean = false,
     /** 双击悬浮圆钮直接呼出或收起虚拟键盘（单击仍打开菜单） */
     val doubleTapKeyboard: Boolean = false,
     /**
@@ -208,6 +212,8 @@ data class Settings(
         .put("navKeys", navKeys)
         .put("showStats", showStats)
         .put("orientationMode", orientationMode.id)
+        .put("autoRotateVirtualDisplay", autoRotateVirtualDisplay)
+        .put("useSurfaceView", useSurfaceView)
         .put("doubleTapKeyboard", doubleTapKeyboard)
         .put("localCursor", localCursor)
         .put("reverseWheel", reverseWheel)
@@ -259,6 +265,8 @@ data class Settings(
                 navKeys = o.optBoolean("navKeys", d.navKeys),
                 showStats = o.optBoolean("showStats", d.showStats),
                 orientationMode = orientationMode,
+                autoRotateVirtualDisplay = o.optBoolean("autoRotateVirtualDisplay", d.autoRotateVirtualDisplay),
+                useSurfaceView = o.optBoolean("useSurfaceView", d.useSurfaceView),
                 doubleTapKeyboard = o.optBoolean("doubleTapKeyboard", d.doubleTapKeyboard),
                 localCursor = o.optBoolean("localCursor", d.localCursor),
                 reverseWheel = o.optBoolean("reverseWheel", d.reverseWheel),

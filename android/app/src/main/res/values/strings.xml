@@ -182,7 +182,9 @@
     <string name="settings_no_code">No control code yet (assigned the first time you share)</string>
     <string name="settings_code_reset">You\'ll get a new control code the next time you share</string>
     <string name="settings_advanced_external">Advanced &amp; external devices</string>
-    <string name="settings_advanced_external_desc">Mouse wheel, local cursor, A/V sync</string>
+    <string name="settings_advanced_external_desc">Mouse wheel, local cursor, A/V sync, render view</string>
+    <string name="use_surface_view">Use SurfaceView rendering</string>
+    <string name="use_surface_view_desc">Lower latency with SurfaceView. Off uses TextureView for better compatibility with zoom and split-screen (applies to new sessions)</string>
     <string name="settings_relay_server">Relay server</string>
     <string name="settings_relay_default">Default server</string>
     <string name="settings_relay_saved">Relay server settings saved</string>
@@ -205,6 +207,8 @@
     <string name="show_stats">Show stats overlay</string>
     <string name="show_stats_desc">Show the path, codec, frame rate, resolution, bitrate, decoder, latency and stalled frames above the remote screen</string>
     <string name="orientation_mode">Screen orientation</string>
+    <string name="auto_rotate_virtual_display">Match virtual display orientation</string>
+    <string name="auto_rotate_virtual_display_desc">When on, rotating your phone automatically rotates the remote virtual display. When off, the computer\'s orientation stays unchanged and only scales locally</string>
     <string name="orientation_auto">Follow device</string>
     <string name="orientation_auto_desc">Rotate with your phone when system auto-rotate is on; respects system orientation lock</string>
     <string name="orientation_follow_remote">Follow remote screen</string>

@@ -39,10 +39,12 @@ class VideoPacket(
 }
 
 /**
- * 硬件解码（MediaCodec 异步模式），支持按音频播放时钟定时显示到 Surface（TextureView）。
+ * 硬件解码（MediaCodec 异步模式），支持按音频播放时钟定时显示到 Surface（TextureView / SurfaceView）。
  *
  * * 低延迟模式送入解码器后确认；音画同步模式在有界等待队列中确认，避免主动等待被误判为网络拥塞；
- * * 格式 / 分辨率变了、解码出错、Surface 换了：重建解码器，从下一个关键帧开始（主动向被控端要关键帧）；
+ * * 显式配置 BT.709 Limited Range 色彩元数据（API 24+），避免软/硬编切换发灰或偏色；
+ * * 根据 `onOutputFormatChanged` 的 `crop-left/right/top/bottom` 计算逻辑可见画面尺寸，修复 AV1 `<1080p` 对齐填充裁剪；
+ * * Surface 切换优先尝试 `setOutputSurface` 热替换，排队溢出与偶发可恢复异常先丢帧等关键帧而非频繁重建解码器，减少闪烁；
  * * 没有 Surface（应用在后台）时收到的帧直接确认、丢掉；
  * * 画面尺寸超出本机解码器的能力（例如竖屏手机的 1080×2400 之于只到 1080p 的电视）：照样试着解码，
  *   同时通过 `onTooLarge` 让会话请对方缩小画面。
@@ -56,6 +58,7 @@ class VideoDecoder(
     private val canRequestKeyframe: () -> Boolean = { true },
     private val onError: (String) -> Unit = {},
     private val onTooLarge: (Codec, Int, Int) -> Unit = { _, _, _ -> },
+    private val onOutputSize: (Int, Int) -> Unit = { _, _ -> },
     private val onStats: (DecoderStats?) -> Unit = {},
     initialFps: Int = 60,
 ) {
@@ -74,6 +77,10 @@ class VideoDecoder(
     private val freeInputs = ArrayDeque<Int>()
     private var needKey = true
     private var lastKeyRequest = 0L
+    private var lastOutputAt = 0L
+    private var overflowStreak = 0
+    private var lastOutputW = 0
+    private var lastOutputH = 0
     private var released = false
     private var pendingBytes = 0L
     private var decodeAvgNs = 0L
@@ -106,8 +113,21 @@ class VideoDecoder(
     fun setSurface(s: Surface?) {
         handler.post {
             if (surface === s) return@post
+            val prev = surface
             surface = s
             applySurfaceFrameRate(s, targetFps)
+            val mc = codec
+            // 热替换输出 Surface（例如分屏/旋转）：避免无意义 releaseCodec/configure 引起黑屏闪烁
+            if (prev != null && s != null && mc != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val swapped = runCatching {
+                    mc.setOutputSurface(s)
+                    true
+                }.getOrElse { e ->
+                    Log.w(TAG, "setOutputSurface failed, rebuilding decoder: $e")
+                    false
+                }
+                if (swapped) return@post
+            }
             pending.forEach { it.ack() }
             pending.clear()
             releaseCodec()
@@ -194,14 +214,28 @@ class VideoDecoder(
         p.decodeDeadlineNs = arrivalNs + 500_000_000L
         pending.addLast(p)
         pendingBytes += p.length
-        if (pending.size > (if (syncEnabled) MAX_SYNC_PENDING else MAX_PENDING) || pendingBytes > MAX_PENDING_BYTES) {
-            // 解码器卡住了：丢掉排队的帧，等下一个关键帧
-            Log.w(TAG, "decoder is not keeping up (${pending.size} frames queued), waiting for a keyframe")
+        val maxPending = if (syncEnabled) MAX_SYNC_PENDING else MAX_PENDING
+        if (pending.size > maxPending || pendingBytes > MAX_PENDING_BYTES) {
+            val nowMs = SystemClock.elapsedRealtime()
+            val stalled = DecoderRecovery.shouldResetOnOverflow(
+                consecutiveOverflows = ++overflowStreak,
+                lastOutputAtMs = lastOutputAt,
+                nowMs = nowMs,
+            )
             pending.forEach { it.ack() }
             pending.clear()
-            releaseCodec()
+            pendingBytes = 0
             needKey = true
-            askKeyframe(force = true)
+            if (stalled) {
+                Log.w(TAG, "decoder stalled ($overflowStreak overflows), rebuilding decoder and waiting for a keyframe")
+                overflowStreak = 0
+                releaseCodec()
+                askKeyframe(force = true)
+            } else {
+                // 滚动/瞬时突发丢帧：保留运行中的解码器并节流请求关键帧，避免频繁重建闪烁
+                Log.w(TAG, "decoder queue burst (streak=$overflowStreak), dropping queued frames for next keyframe")
+                askKeyframe(force = false)
+            }
             return
         }
         if (syncEnabled) p.ack()
@@ -265,12 +299,20 @@ class VideoDecoder(
         // same recipe so Android 7–9 never calls that constructor and the fallback
         // format is not allocated on the fast path.
         val parameterSets = csd(p)
-        fun basic() = MediaFormat.createVideoFormat(p.codec.mime, p.width, p.height).apply {
+        fun applyBt709Limited(f: MediaFormat) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                f.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }
+        }
+        fun basic(withColor: Boolean) = MediaFormat.createVideoFormat(p.codec.mime, p.width, p.height).apply {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (p.width * p.height * 3 / 2).coerceAtLeast(p.length * 2))
+            if (withColor) applyBt709Limited(this)
             parameterSets.forEachIndexed { i, b -> setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
         }
         val fps = targetFps.coerceIn(1, 120)
-        fun lowLatencyFormat() = basic().apply {
+        fun lowLatencyFormat() = basic(withColor = true).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -287,8 +329,13 @@ class VideoDecoder(
             setInteger("vendor.low-latency.enable", 1)
         }
         val name = decoderInfo(p.codec)?.name
-        for (isLowLatency in booleanArrayOf(true, false)) {
-            val f = if (isLowLatency) lowLatencyFormat() else basic()
+        val variants = arrayOf(FORMAT_LOW_LATENCY, FORMAT_BASIC, FORMAT_BASIC_NO_COLOR)
+        for (variant in variants) {
+            val f = when (variant) {
+                FORMAT_LOW_LATENCY -> lowLatencyFormat()
+                FORMAT_BASIC -> basic(withColor = true)
+                else -> basic(withColor = false)
+            }
             val mc = try {
                 // 与判断尺寸用的是同一个解码器
                 name?.let { runCatching { MediaCodec.createByCodecName(it) }.getOrNull() }
@@ -304,11 +351,20 @@ class VideoDecoder(
                 mc.start()
                 codec = mc
                 config = Triple(p.codec, p.width, p.height)
+                lastOutputW = 0
+                lastOutputH = 0
+                overflowStreak = 0
+                lastOutputAt = SystemClock.elapsedRealtime()
                 freeInputs.clear()
                 active = DecoderStats(p.codec, mc.name, runCatching { isHardware(mc.codecInfo) }.getOrDefault(false), null)
                 statsAt = 0L
                 onStats(active)
-                Log.i(TAG, "decoder ${mc.name} started: ${p.codec.label} ${p.width}x${p.height}${if (isLowLatency) " (low latency)" else ""}")
+                val tag = when (variant) {
+                    FORMAT_LOW_LATENCY -> " (low latency, bt709 limited)"
+                    FORMAT_BASIC -> " (bt709 limited)"
+                    else -> " (no color hints)"
+                }
+                Log.i(TAG, "decoder ${mc.name} started: ${p.codec.label} ${p.width}x${p.height}$tag")
                 return true
             } catch (e: Exception) {
                 Log.w(TAG, "can't start ${mc.name}: $e")
@@ -322,6 +378,10 @@ class VideoDecoder(
     private fun releaseCodec() {
         handler.removeCallbacks(feedTask)
         pendingBytes = 0
+        overflowStreak = 0
+        lastOutputAt = 0L
+        lastOutputW = 0
+        lastOutputH = 0
         decoding.clear()
         decodeAvgNs = 0
         if (active != null) {
@@ -360,27 +420,103 @@ class VideoDecoder(
                 val render = info.size > 0 || (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
                 if (render && sync.enabled) codec.releaseOutputBuffer(index, sync.renderTimeNs(info.presentationTimeUs, now))
                 else codec.releaseOutputBuffer(index, render)
+                if (render) {
+                    lastOutputAt = SystemClock.elapsedRealtime()
+                    overflowStreak = 0
+                }
                 feed()
             } catch (e: Exception) {
+                if (released || surface == null) return
                 Log.w(TAG, "releaseOutputBuffer: $e")
-                fail("render: $e")
+                if (e is IllegalStateException) {
+                    // Surface 正在销毁或刚发生状态切换：静默等待关键帧重建，不误报硬解故障
+                    pending.forEach { it.ack() }
+                    pending.clear()
+                    releaseCodec()
+                    needKey = true
+                    askKeyframe(force = false)
+                } else {
+                    fail("render: $e")
+                }
             }
         }
 
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
             if (codec !== this@VideoDecoder.codec) return
+            if (e.isTransient) {
+                // 瞬时异常：丢弃排队帧并请求关键帧，保持解码器实例减少闪烁与误回退
+                Log.w(TAG, "transient decoder error: ${e.diagnosticInfo}")
+                pending.forEach { it.ack() }
+                pending.clear()
+                pendingBytes = 0
+                needKey = true
+                askKeyframe(force = false)
+                return
+            }
+            if (e.isRecoverable) {
+                Log.w(TAG, "recoverable decoder error: ${e.diagnosticInfo}")
+                pending.forEach { it.ack() }
+                pending.clear()
+                pendingBytes = 0
+                needKey = true
+                val resetOk = runCatching {
+                    codec.reset()
+                    true
+                }.getOrDefault(false)
+                if (!resetOk) releaseCodec() else {
+                    this@VideoDecoder.codec = null
+                    this@VideoDecoder.config = null
+                    freeInputs.clear()
+                    decoding.clear()
+                    runCatching { codec.release() }
+                }
+                askKeyframe(force = true)
+                return
+            }
             Log.w(TAG, "decoder error: ${e.diagnosticInfo}")
             fail("decoder error ${e.diagnosticInfo}")
         }
 
-        override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
+        override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+            if (codec !== this@VideoDecoder.codec) return
+            val width = if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0
+            val height = if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0
+            fun optInt(key: String): Int? = if (format.containsKey(key)) format.getInteger(key) else null
+            val cropLeft = optInt("crop-left")
+            val cropRight = optInt("crop-right")
+            val cropTop = optInt("crop-top")
+            val cropBottom = optInt("crop-bottom")
+            val logical = config
+            val visible = DecoderRecovery.resolveVisibleSize(
+                width = width,
+                height = height,
+                cropLeft = cropLeft,
+                cropRight = cropRight,
+                cropTop = cropTop,
+                cropBottom = cropBottom,
+                logicalW = logical?.second ?: 0,
+                logicalH = logical?.third ?: 0,
+            ) ?: return
+            if (visible.first != lastOutputW || visible.second != lastOutputH) {
+                lastOutputW = visible.first
+                lastOutputH = visible.second
+                Log.i(
+                    TAG,
+                    "output format ${width}x$height crop=($cropLeft,$cropTop,$cropRight,$cropBottom) -> visible ${visible.first}x${visible.second}",
+                )
+                onOutputSize(visible.first, visible.second)
+            }
+        }
     }
 
     companion object {
         private const val TAG = "airhand"
-        private const val MAX_PENDING = 12
+        private const val MAX_PENDING = 24
         private const val MAX_SYNC_PENDING = 120
         private const val MAX_PENDING_BYTES = 32 * 1024 * 1024
+        private const val FORMAT_LOW_LATENCY = 0
+        private const val FORMAT_BASIC = 1
+        private const val FORMAT_BASIC_NO_COLOR = 2
 
         /** [onStats] 最多多久报一次 */
         private const val STATS_EVERY_MS = 500L
@@ -470,6 +606,68 @@ class VideoDecoder(
         fun isHardware(i: MediaCodecInfo): Boolean =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) i.isHardwareAccelerated
             else !i.name.startsWith("OMX.google.") && !i.name.startsWith("c2.android.")
+    }
+}
+
+/** 解码输出可见区域与异常恢复策略（纯逻辑，便于 JVM 单元测试） */
+object DecoderRecovery {
+    const val MAX_CONSECUTIVE_OVERFLOWS = 3
+    const val STALL_RESET_MS = 2000L
+    const val MAX_PADDING_PX = 64
+
+    /**
+     * 排队溢出时是否需要重建解码器：仅当连续多次溢出且持续没有新帧输出时才重建，
+     * 避免滚动或短暂网络突发触发频繁 `releaseCodec/configure` 导致画面闪烁。
+     */
+    fun shouldResetOnOverflow(
+        consecutiveOverflows: Int,
+        lastOutputAtMs: Long,
+        nowMs: Long,
+    ): Boolean {
+        if (consecutiveOverflows < MAX_CONSECUTIVE_OVERFLOWS) return false
+        return lastOutputAtMs <= 0L || nowMs - lastOutputAtMs >= STALL_RESET_MS
+    }
+
+    /**
+     * 根据 MediaCodec 输出格式计算可见画面尺寸，处理 AV1 `<1080p` / HEVC 等对齐缓冲（如 `1920×1088`）。
+     * `crop-left/right/top/bottom` 为闭区间 `[left..right]`、`[top..bottom]`。
+     */
+    fun resolveVisibleSize(
+        width: Int,
+        height: Int,
+        cropLeft: Int?,
+        cropRight: Int?,
+        cropTop: Int?,
+        cropBottom: Int?,
+        logicalW: Int,
+        logicalH: Int,
+    ): Pair<Int, Int>? {
+        val croppedW = if (cropLeft != null && cropRight != null && cropRight >= cropLeft) {
+            cropRight - cropLeft + 1
+        } else {
+            0
+        }
+        val croppedH = if (cropTop != null && cropBottom != null && cropBottom >= cropTop) {
+            cropBottom - cropTop + 1
+        } else {
+            0
+        }
+        val hasCrop = croppedW > 0 && croppedH > 0
+        val rawW = if (hasCrop) croppedW else width
+        val rawH = if (hasCrop) croppedH else height
+        if (rawW <= 0 || rawH <= 0) {
+            return if (logicalW > 0 && logicalH > 0) logicalW to logicalH else null
+        }
+        if (
+            !hasCrop &&
+            logicalW > 0 && logicalH > 0 &&
+            rawW >= logicalW && rawH >= logicalH &&
+            (rawW - logicalW) in 0..MAX_PADDING_PX &&
+            (rawH - logicalH) in 0..MAX_PADDING_PX
+        ) {
+            return logicalW to logicalH
+        }
+        return rawW to rawH
     }
 }
 

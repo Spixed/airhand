@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { VideoPlayer } from "../src/lib/video.ts";
+import { frameVisibleRect, VideoPlayer } from "../src/lib/video.ts";
 
 test("decoder configure errors recover; late output is closed without drawing", () => {
   const previous = (globalThis as any).VideoDecoder;
@@ -143,6 +143,86 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     output(last);
     player.dispose();
     assert.equal(last.closed, true, "不要这个画面了：最后一帧也放掉");
+  } finally {
+    player.dispose();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});
+
+test("AV1 绿边防护：按 visibleRect 或逻辑帧尺寸裁切，裁切帧跳过 WebGL 直采增强", () => {
+  assert.deepEqual(
+    frameVisibleRect({
+      displayWidth: 1920,
+      displayHeight: 1080,
+      codedWidth: 1920,
+      codedHeight: 1088,
+      visibleRect: { x: 0, y: 0, width: 1920, height: 1080 },
+    } as any, 1920, 1080),
+    { x: 0, y: 0, w: 1920, h: 1080, cropped: true },
+  );
+  assert.deepEqual(
+    frameVisibleRect({
+      displayWidth: 1376,
+      displayHeight: 768,
+      codedWidth: 1376,
+      codedHeight: 768,
+    } as any, 1366, 768),
+    { x: 0, y: 0, w: 1366, h: 768, cropped: true },
+  );
+  assert.deepEqual(
+    frameVisibleRect({
+      displayWidth: 1280,
+      displayHeight: 720,
+      codedWidth: 1280,
+      codedHeight: 720,
+    } as any, 1280, 720),
+    { x: 0, y: 0, w: 1280, h: 720, cropped: false },
+  );
+
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const decoders: any[] = [];
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure() { this.state = "configured"; }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+  const canvas = { width: 16, height: 16 };
+  const draws: any[][] = [];
+  const sizes: number[][] = [];
+  let enhanceCalls = 0;
+  const player = new VideoPlayer({
+    canvas: canvas as any,
+    ctx: { drawImage: (...args: any[]) => draws.push(args) } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() {},
+    unsupported() {},
+    recovered() {},
+    resized: (w, h) => sizes.push([w, h]),
+    enhance: () => { enhanceCalls++; return {} as any; },
+  });
+  try {
+    player.setLayout({ w: 1920, h: 1080 }, "medium");
+    player.push({ seq: 1, key: true, codec: "av1", width: 1366, height: 768, captureUs: 0 }, new Uint8Array(1));
+    const av1Frame = {
+      timestamp: 1,
+      displayWidth: 1376,
+      displayHeight: 768,
+      codedWidth: 1376,
+      codedHeight: 768,
+      visibleRect: { x: 0, y: 0, width: 1366, height: 768 },
+      close() {},
+    };
+    decoders[0].callbacks.output(av1Frame);
+    assert.equal(enhanceCalls, 0, "裁切填充帧跳过 WebGL 纹理直采");
+    assert.deepEqual(sizes, [[1366, 768]]);
+    assert.deepEqual(draws.at(-1)!.slice(1), [0, 0, 1366, 768, 0, 0, canvas.width, canvas.height]);
   } finally {
     player.dispose();
     (globalThis as any).VideoDecoder = previous;

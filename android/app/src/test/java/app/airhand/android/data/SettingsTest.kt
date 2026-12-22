@@ -54,12 +54,22 @@ class SettingsTest {
         assertFalse(def.showStats)
         assertEquals(OrientationMode.AUTO, def.orientationMode)
         assertTrue(def.autoRotate)
+        assertFalse(def.autoRotateVirtualDisplay)
+        assertFalse(def.useSurfaceView)
         assertFalse(def.doubleTapKeyboard)
         val parsedEmpty = Settings.parse(JSONObject())
         assertFalse(parsedEmpty.showStats)
         assertEquals(OrientationMode.AUTO, parsedEmpty.orientationMode)
+        assertFalse(parsedEmpty.autoRotateVirtualDisplay)
+        assertFalse(parsedEmpty.useSurfaceView)
         assertFalse(parsedEmpty.doubleTapKeyboard)
-        val custom = Settings(showStats = true, orientationMode = OrientationMode.LOCK_LANDSCAPE, doubleTapKeyboard = true)
+        val custom = Settings(
+            showStats = true,
+            orientationMode = OrientationMode.LOCK_LANDSCAPE,
+            autoRotateVirtualDisplay = true,
+            useSurfaceView = true,
+            doubleTapKeyboard = true,
+        )
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
 

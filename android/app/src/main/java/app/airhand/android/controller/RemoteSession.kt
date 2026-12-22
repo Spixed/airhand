@@ -196,6 +196,7 @@ class RemoteSession(
         requestKeyframe = { command { Commands.keyframe(it) } },
         canRequestKeyframe = { handle != 0L && sid >= 0 && !closed },
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
+        onOutputSize = { w, h -> onDecodedSize(w, h) },
         onStats = { decoderStats.value = it },
         initialFps = quality.value.fps,
     )
@@ -737,13 +738,28 @@ class RemoteSession(
         sendSettings()
     }
 
+    /** 解码器输出的逻辑可见尺寸（已按 crop-left/right/top/bottom 处理 AV1 对齐填充） */
+    private fun onDecodedSize(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        if (w != lastVideoW || h != lastVideoH) {
+            lastVideoW = w
+            lastVideoH = h
+            videoSize.value = w to h
+        }
+    }
+
     /** 同步当前控制端方向给被控端虚拟显示器（`null` = 跟随远端，不主动调整） */
     fun setClientOrientation(landscape: Boolean?) {
         wantedLandscape = landscape
+        if (landscape == null) {
+            sentLandscape = null
+            return
+        }
         syncOrientation()
     }
 
     private fun syncOrientation() {
+        if (!app.settings.value.autoRotateVirtualDisplay) return
         val target = wantedLandscape ?: return
         if (viewOnly || !canControl.value || _phase.value != Phase.Live) return
         if (sentLandscape == target) return

@@ -15,12 +15,15 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
@@ -42,10 +45,11 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sign
 
 /**
- * 远程画面：TextureView 显示解码出来的画面，上面一层画指针和点按反馈。
+ * 远程画面：支持 TextureView（默认，兼容缩放/分屏更好）或 SurfaceView（延迟更低）显示解码出来的画面，上面一层画指针和点按反馈。
  *
  * * 画面按比例缩放到视图里（[content] 是画面在视图里的位置），可以双指放大 / 移动；
  * * 触摸交给 [Gestures]；外接鼠标、键盘直接对应远端的鼠标、键盘；
@@ -58,7 +62,11 @@ import kotlin.math.sign
  *   触摸都交给 [LayoutEditor]，不发给对方。
  */
 @SuppressLint("ViewConstructor")
-class RemoteView(context: Context, private val host: Host) : FrameLayout(context), TextureView.SurfaceTextureListener {
+class RemoteView(
+    context: Context,
+    private val host: Host,
+    val useSurfaceView: Boolean = false,
+) : FrameLayout(context), TextureView.SurfaceTextureListener, SurfaceHolder.Callback {
 
     interface Host {
         fun onSurface(surface: Surface?)
@@ -70,10 +78,13 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         val keyboard: KeyboardController
     }
 
-    private val texture = TextureView(context)
+    private val texture: TextureView? = if (useSurfaceView) null else TextureView(context)
+    private val surfaceView: SurfaceView? = if (useSurfaceView) SurfaceView(context) else null
     private val overlay = Overlay(context)
     private val gameLayer = GameLayer(context, this)
     private var surface: Surface? = null
+    /** 仅 TextureView 模式下由本视图创建 Surface，销毁时必须 release；SurfaceView 的 holder.surface 由系统管理 */
+    private var ownsSurface = false
 
     private var videoW = 0
     private var videoH = 0
@@ -196,8 +207,16 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     init {
         setBackgroundColor(Color.BLACK)
-        texture.surfaceTextureListener = this
-        addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        clipChildren = true
+        clipToPadding = true
+        if (surfaceView != null) {
+            surfaceView.holder.addCallback(this)
+            addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.TOP or Gravity.START))
+        } else {
+            val tv = checkNotNull(texture)
+            tv.surfaceTextureListener = this
+            addView(tv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
         addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(gameLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         isFocusable = true
@@ -207,22 +226,51 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     // ───────────────────────────── 画面 ─────────────────────────────
 
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-        surface = Surface(st)
-        host.onSurface(surface)
+        if (ownsSurface) surface?.release()
+        val s = Surface(st)
+        surface = s
+        ownsSurface = true
+        host.onSurface(s)
     }
 
     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
         host.onSurface(null)
-        surface?.release()
+        if (ownsSurface) surface?.release()
         surface = null
+        ownsSurface = false
         return true
     }
 
     override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
 
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        val s = holder.surface
+        if (s != null && s.isValid) {
+            surface = s
+            ownsSurface = false
+            host.onSurface(s)
+        }
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        val s = holder.surface
+        if (s != null && s.isValid && surface !== s) {
+            surface = s
+            ownsSurface = false
+            host.onSurface(s)
+        }
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        surface = null
+        ownsSurface = false
+        host.onSurface(null)
+    }
+
     fun setVideoSize(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
         if (w == videoW && h == videoH) return
         // 放大着、画面只是换了分辨率（放大之后向对方要了更清楚的画面，宽高比没变）：保持放大倍数和位置
         val keep = zoomed && scaleMode == ScaleMode.FIT && w > 0 && h > 0 && videoW > 0 && videoH > 0 &&
@@ -395,10 +443,27 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private fun apply() {
         if (width == 0 || height == 0) return
-        val m = Matrix()
-        m.setScale(content.width() / width, content.height() / height)
-        m.postTranslate(content.left, content.top)
-        texture.setTransform(m)
+        val tv = texture
+        if (tv != null) {
+            val m = Matrix()
+            m.setScale(content.width() / width, content.height() / height)
+            m.postTranslate(content.left, content.top)
+            tv.setTransform(m)
+        } else if (surfaceView != null && content.width() > 0f && content.height() > 0f) {
+            val lp = surfaceView.layoutParams as LayoutParams
+            val cl = content.left.roundToInt()
+            val ct = content.top.roundToInt()
+            val cw = content.width().roundToInt().coerceAtLeast(1)
+            val ch = content.height().roundToInt().coerceAtLeast(1)
+            if (lp.width != cw || lp.height != ch || lp.leftMargin != cl || lp.topMargin != ct || lp.gravity != (Gravity.TOP or Gravity.START)) {
+                lp.width = cw
+                lp.height = ch
+                lp.leftMargin = cl
+                lp.topMargin = ct
+                lp.gravity = Gravity.TOP or Gravity.START
+                surfaceView.layoutParams = lp
+            }
+        }
         overlay.invalidate()
         host.onZoom(zoomed, content.width(), content.height())
     }

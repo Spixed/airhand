@@ -146,11 +146,13 @@ internal class SettingsTabView(
 
     // 画面与显示控件
     private val orientationChips = linkedMapOf<OrientationMode, LensButton>()
+    private lateinit var autoRotateVirtualDisplaySwitch: SwitchRowRef
     private lateinit var showStatsSwitch: SwitchRowRef
 
     // 音频
     private lateinit var audioSwitch: SwitchRowRef
     private lateinit var avSyncSwitch: SwitchRowRef
+    private lateinit var useSurfaceViewSwitch: SwitchRowRef
 
     // 鼠标与触控
     private lateinit var touchRail: ChoiceRail
@@ -520,6 +522,14 @@ internal class SettingsTabView(
         }
         displayCol.addView(orientGrid)
         displayCol.addView(createDivider())
+        autoRotateVirtualDisplaySwitch = createSwitchRow(
+            ctx.getString(R.string.auto_rotate_virtual_display),
+            ctx.getString(R.string.auto_rotate_virtual_display_desc),
+        ) { v ->
+            app.updateSettings { it.copy(autoRotateVirtualDisplay = v) }
+        }
+        displayCol.addView(autoRotateVirtualDisplaySwitch.root)
+        displayCol.addView(createDivider())
         showStatsSwitch = createSwitchRow(ctx.getString(R.string.show_stats), ctx.getString(R.string.show_stats_desc)) { v ->
             app.updateSettings { it.copy(showStats = v) }
         }
@@ -603,6 +613,12 @@ internal class SettingsTabView(
             app.updateSettings { it.copy(avSync = v) }
         }
         advContent.addView(avSyncSwitch.root)
+        advContent.addView(createDivider())
+
+        useSurfaceViewSwitch = createSwitchRow(ctx.getString(R.string.use_surface_view), ctx.getString(R.string.use_surface_view_desc)) { v ->
+            app.updateSettings { it.copy(useSurfaceView = v) }
+        }
+        advContent.addView(useSurfaceViewSwitch.root)
         advContent.addView(createDivider())
 
         val wsBlock = createPercentSliderBlock(ctx.getString(R.string.wheel_speed), AppSettings.WHEEL_SPEED_MIN, AppSettings.WHEEL_SPEED_MAX, AppSettings.WHEEL_SPEED_STEP) { p ->
@@ -997,10 +1013,12 @@ internal class SettingsTabView(
         customSummaryTv.text = "$resLabel · ${defQ.fps}fps · $codecLabel"
 
         bindOrientationChips()
+        setSwitchChecked(autoRotateVirtualDisplaySwitch.row, s.autoRotateVirtualDisplay)
         setSwitchChecked(showStatsSwitch.row, s.showStats)
 
         setSwitchChecked(audioSwitch.row, s.audio)
         setSwitchChecked(avSyncSwitch.row, s.avSync)
+        setSwitchChecked(useSurfaceViewSwitch.row, s.useSurfaceView)
 
         val touchIdx = TouchMode.entries.indexOf(s.touchMode).coerceAtLeast(0)
         if (touchRail.selected() != touchIdx) touchRail.select(touchIdx, true)
