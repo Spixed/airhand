@@ -213,7 +213,7 @@ class GesturesTest {
         assertTrue(buttons().isEmpty())
     }
 
-    /** 双指滑动按屏幕密度 dp 归一化，且受 touchScrollPercent 和惯性开关控制 */
+    /** 双指滑动按屏幕密度 dp 归一化，且受 touchScrollPercent、WHEEL_STEP 和惯性开关控制 */
     @Test
     fun twoFingerScrollRespectsDensitySpeedAndFlingToggle() {
         val highDpi = Gestures(out, timers, slop = 10f, density = 3f)
@@ -222,15 +222,58 @@ class GesturesTest {
         highDpi.touchScrollFling = false
         highDpi.down(p(100f, 100f), 0)
         highDpi.pointerDown(p(200f, 100f, 1), listOf(p(100f, 100f), p(200f, 100f, 1)), 10)
+        // 60px / density(3) * 1.5 * 50% = 15 (< WHEEL_STEP 30，暂存余数不发小碎步)
         highDpi.move(listOf(p(100f, 160f), p(200f, 160f, 1)), 30)
-        highDpi.pointerUp(p(0f, 0f, 1), 1, 40)
-        highDpi.up(p(100f, 160f), 50)
+        assertEquals(0, log.filter { it.startsWith("wheel") }.sumOf { it.split(" ")[2].toInt() })
+        // 再滑 60px，累计 120px -> 30（正好 1 个 WHEEL_STEP）
+        highDpi.move(listOf(p(100f, 220f), p(200f, 220f, 1)), 50)
+        highDpi.pointerUp(p(0f, 0f, 1), 1, 60)
+        highDpi.up(p(100f, 220f), 70)
         val beforeFling = log.filter { it.startsWith("wheel") }.sumOf { it.split(" ")[2].toInt() }
-        // 60px / density(3) * 1.5 * 50% = 15
-        assertEquals(15, beforeFling)
+        assertEquals(Gestures.WHEEL_STEP, beforeFling)
         timers.advance(500L)
         val afterFling = log.filter { it.startsWith("wheel") }.sumOf { it.split(" ")[2].toInt() }
         assertEquals("fling disabled should stop immediately", beforeFling, afterFling)
+    }
+
+    /** 双指滚动每次发射均为 WHEEL_STEP 的整数倍，且多轮等幅度上下滚动（即使速度不同）严格归零无漂移 */
+    @Test
+    fun twoFingerScrollEmitsMultiplesOfWheelStepAndIsSymmetric() {
+        val g = Gestures(out, timers, slop = 10f, density = 3f)
+        g.mode = Gestures.Mode.TRACKPAD
+        g.touchScrollPercent = 100
+        g.touchScrollFling = false
+        var t = 0L
+        // 10 轮：向上慢速 12 步×10px（共 -120px），向下快速 3 步×40px（共 +120px）
+        repeat(10) {
+            g.down(p(200f, 500f), t)
+            g.pointerDown(p(400f, 500f, 1), listOf(p(200f, 500f), p(400f, 500f, 1)), t + 10)
+            t += 20
+            var y = 500f
+            repeat(12) {
+                y -= 10f
+                g.move(listOf(p(200f, y), p(400f, y, 1)), t)
+                t += 16
+            }
+            repeat(3) {
+                y += 40f
+                g.move(listOf(p(200f, y), p(400f, y, 1)), t)
+                t += 16
+            }
+            g.pointerUp(p(400f, y, 1), 1, t)
+            g.up(p(200f, y), t + 10)
+            t += 40
+        }
+        val events = log.filter { it.startsWith("wheel") }.map {
+            val parts = it.split(" ")
+            parts[1].toInt() to parts[2].toInt()
+        }
+        assertTrue("expected wheel events", events.isNotEmpty())
+        for ((dx, dy) in events) {
+            assertEquals("dx=$dx must be multiple of WHEEL_STEP", 0, dx % Gestures.WHEEL_STEP)
+            assertEquals("dy=$dy must be multiple of WHEEL_STEP", 0, dy % Gestures.WHEEL_STEP)
+        }
+        assertEquals("symmetric up/down scroll must not drift", 0, events.sumOf { it.second })
     }
 
     /** 双指滚动速度的上限正好到按 dp 换算之前的速度（每像素 3），再大也不超过 */

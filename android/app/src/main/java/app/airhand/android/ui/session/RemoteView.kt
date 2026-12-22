@@ -15,7 +15,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -45,7 +44,6 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.sign
 
 /**
@@ -80,6 +78,15 @@ class RemoteView(
 
     private val texture: TextureView? = if (useSurfaceView) null else TextureView(context)
     private val surfaceView: SurfaceView? = if (useSurfaceView) SurfaceView(context) else null
+    private val glRenderer: GlSurfaceRenderer? = if (useSurfaceView) {
+        GlSurfaceRenderer { s ->
+            surface = s
+            ownsSurface = false
+            host.onSurface(s)
+        }
+    } else {
+        null
+    }
     private val overlay = Overlay(context)
     private val gameLayer = GameLayer(context, this)
     private var surface: Surface? = null
@@ -211,7 +218,7 @@ class RemoteView(
         clipToPadding = true
         if (surfaceView != null) {
             surfaceView.holder.addCallback(this)
-            addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.TOP or Gravity.START))
+            addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         } else {
             val tv = checkNotNull(texture)
             tv.surfaceTextureListener = this
@@ -246,27 +253,15 @@ class RemoteView(
     override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        val s = holder.surface
-        if (s != null && s.isValid) {
-            surface = s
-            ownsSurface = false
-            host.onSurface(s)
-        }
+        glRenderer?.onSurfaceCreated(holder)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        val s = holder.surface
-        if (s != null && s.isValid && surface !== s) {
-            surface = s
-            ownsSurface = false
-            host.onSurface(s)
-        }
+        glRenderer?.onSurfaceChanged(holder, width, height)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        surface = null
-        ownsSurface = false
-        host.onSurface(null)
+        glRenderer?.onSurfaceDestroyed(holder)
     }
 
     fun setVideoSize(w: Int, h: Int) {
@@ -449,20 +444,10 @@ class RemoteView(
             m.setScale(content.width() / width, content.height() / height)
             m.postTranslate(content.left, content.top)
             tv.setTransform(m)
-        } else if (surfaceView != null && content.width() > 0f && content.height() > 0f) {
-            val lp = surfaceView.layoutParams as LayoutParams
-            val cl = content.left.roundToInt()
-            val ct = content.top.roundToInt()
-            val cw = content.width().roundToInt().coerceAtLeast(1)
-            val ch = content.height().roundToInt().coerceAtLeast(1)
-            if (lp.width != cw || lp.height != ch || lp.leftMargin != cl || lp.topMargin != ct || lp.gravity != (Gravity.TOP or Gravity.START)) {
-                lp.width = cw
-                lp.height = ch
-                lp.leftMargin = cl
-                lp.topMargin = ct
-                lp.gravity = Gravity.TOP or Gravity.START
-                surfaceView.layoutParams = lp
-            }
+            // TextureView.setTransform 不会自动触发重绘，远端静止降帧时补 invalidate 维持原生刷新率缩放
+            tv.invalidate()
+        } else {
+            glRenderer?.setContentRect(content.left, content.top, content.right, content.bottom, width, height)
         }
         overlay.invalidate()
         host.onZoom(zoomed, content.width(), content.height())
@@ -962,6 +947,7 @@ class RemoteView(
     override fun onDetachedFromWindow() {
         smooth.cancel()
         gestures.cancel()
+        glRenderer?.release()
         super.onDetachedFromWindow()
     }
 

@@ -406,12 +406,12 @@ class Gestures(
     }
 
     private fun flushWheel() {
-        val ix = wheelAccX.toInt()
-        val iy = wheelAccY.toInt()
-        if (ix != 0 || iy != 0) {
-            out.wheel(ix, iy)
-            wheelAccX -= ix
-            wheelAccY -= iy
+        val sx = (wheelAccX / WHEEL_STEP).toInt() * WHEEL_STEP
+        val sy = (wheelAccY / WHEEL_STEP).toInt() * WHEEL_STEP
+        if (sx != 0 || sy != 0) {
+            out.wheel(sx, sy)
+            wheelAccX -= sx
+            wheelAccY -= sy
         }
     }
 
@@ -588,6 +588,9 @@ class Gestures(
 
         /** 双指滚动：每 dp 多少滚轮单位（120 = 一格，约 80 dp 滑动一格），再乘 [touchScrollPercent] */
         const val WHEEL_PER_DP = 1.5f
+
+        /** 双指滚动每次发射的步进（Windows WHEEL_DELTA = 120 的 1/4），避免小增量在 Zed/Chromium/Electron 中单向漂移 */
+        const val WHEEL_STEP = 30
 
         /** 双指滚动最快：每像素 3（约 40 px 一格），按 dp 换算之前就是这么快 */
         const val WHEEL_PER_PX_MAX = 3f
