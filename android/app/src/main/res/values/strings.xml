@@ -714,4 +714,5 @@
     <string name="tips_edge_handle">Tap the thin edge bar to open the control drawer, swipe inward for the 3-sector quick menu, or long press to move it.</string>
     <string name="drawer_help_edge_title">Edge handle</string>
     <string name="drawer_help_edge_desc">Tap: drawer · Swipe inward: 3-sector menu · Long press: move</string>
+    <string name="osd_decode_stall">Dec %1$s · Loss %2$s</string>
 </resources>

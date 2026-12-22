@@ -29,49 +29,53 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * 紧凑 2 行纯实色 OSD 状态胶囊（完全穿透触摸，不拦截画布手势）。
+ * 紧凑左上角纯实色 OSD 状态胶囊（完全穿透触摸，不拦截画布手势）。
  * - 关（OFF）：隐藏
- * - 简（COMPACT）：1 行（延迟 / FPS / 码率）
- * - 详（DETAILED）：2 行（增加 路径 / 分辨率 / 编码格式 / 解码耗时 / 丢包卡顿率）
+ * - 简（COMPACT）：紧凑单行（如 `14ms · 60fps · 1.2M`）
+ * - 详（DETAILED）：收窄 3 行纵排（延迟/帧率/码率、分辨率/编码/路径、解码耗时/丢包率）
  */
 internal class StatsHudView(context: Context) : LinearLayout(context) {
     private val scheme = QingwanPalette.Dark
     private val line1 = TextView(context)
     private val line2 = TextView(context)
+    private val line3 = TextView(context)
 
     init {
         orientation = VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
+        gravity = Gravity.START
         isClickable = false
         isFocusable = false
-        val hp = NativeUi.dp(context, 10f)
+        val hp = NativeUi.dp(context, 9f)
         val vp = NativeUi.dp(context, 5f)
         setPadding(hp, vp, hp, vp)
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = NativeUi.dpf(context, 999f)
+            cornerRadius = NativeUi.dpf(context, 10f)
             setColor(0xE60E0F11.toInt())
             setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
         }
         line1.apply {
             setTextColor(scheme.textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             fontFeatureSettings = "tnum"
         }
-        line2.apply {
+        val secondaryStyle: TextView.() -> Unit = {
             setTextColor(scheme.textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             fontFeatureSettings = "tnum"
-            setPadding(0, NativeUi.dp(context, 1f), 0, 0)
+            setPadding(0, NativeUi.dp(context, 1.5f), 0, 0)
         }
+        line2.apply(secondaryStyle)
+        line3.apply(secondaryStyle)
         addView(line1, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(line2, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        addView(line3, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         visibility = GONE
     }
 
@@ -90,17 +94,21 @@ internal class StatsHudView(context: Context) : LinearLayout(context) {
         val none = "--"
         val rtt = stats?.rttMs?.let { "${it.roundToInt()}ms" } ?: none
         val fps = stats?.let { "%.0ffps".format(Locale.US, it.fps) } ?: none
-        val bitrate = stats?.kbps?.takeIf { it > 0f }?.let {
-            if (it >= 1000f) "%.1fMbps".format(Locale.US, it / 1000f) else "${it.roundToInt()}kbps"
-        } ?: none
 
         val bg = background as GradientDrawable
         if (mode == StatsMode.COMPACT) {
+            val bitrateShort = stats?.kbps?.takeIf { it > 0f }?.let {
+                if (it >= 1000f) "%.1fM".format(Locale.US, it / 1000f) else "${it.roundToInt()}k"
+            } ?: none
             bg.cornerRadius = NativeUi.dpf(context, 999f)
-            line1.text = "$rtt  ·  $fps  ·  $bitrate"
+            line1.text = "$rtt · $fps · $bitrateShort"
             line2.visibility = GONE
+            line3.visibility = GONE
         } else {
-            bg.cornerRadius = NativeUi.dpf(context, 12f)
+            bg.cornerRadius = NativeUi.dpf(context, 10f)
+            val bitrateFull = stats?.kbps?.takeIf { it > 0f }?.let {
+                if (it >= 1000f) "%.1fMbps".format(Locale.US, it / 1000f) else "${it.roundToInt()}kbps"
+            } ?: none
             val (w, h) = videoSize ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height } ?: (0 to 0)
             val path = stats?.takeIf { w > 0 }?.let {
                 context.getString(if (it.direct) R.string.hud_path_direct else R.string.hud_path_relayed)
@@ -109,9 +117,11 @@ internal class StatsHudView(context: Context) : LinearLayout(context) {
             val codec = (decoder?.codec ?: encoder?.codec)?.label ?: none
             val decodeMs = decoder?.decodeMs?.let { "%.1fms".format(Locale.US, it) } ?: none
             val stall = stats?.let { "%.1f%%".format(Locale.US, it.stallPct) } ?: none
-            line1.text = "$path  ·  $rtt  ·  $fps  ·  $bitrate"
-            line2.text = "$res  ·  $codec  ·  $decodeMs  ·  $stall"
+            line1.text = "$rtt · $fps · $bitrateFull"
+            line2.text = "$res · $codec · $path"
+            line3.text = context.getString(R.string.osd_decode_stall, decodeMs, stall)
             line2.visibility = VISIBLE
+            line3.visibility = VISIBLE
         }
         visibility = VISIBLE
     }

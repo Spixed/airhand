@@ -279,18 +279,18 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         )
         statusView = status
 
-        // 3. 顶部浮层栈（OSD 胶囊 + 仅观看横幅 + 提示胶囊，全部穿透触摸）
+        // 3. 左上角紧凑 OSD 胶囊（穿透触摸，避免遮挡画面中央）
+        val osd = StatsHudView(this)
+        statsHud = osd
+        root.addView(osd, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
+
+        // 3b. 顶部居中浮层栈（仅观看横幅 + 提示胶囊，全部穿透触摸）
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             isClickable = false
             isFocusable = false
         }
-        val osd = StatsHudView(this)
-        statsHud = osd
-        top.addView(osd, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = NativeUi.dp(this@SessionActivity, 6f)
-        })
         val watchPill = WatchOnlyPillView(this) {
             s.requestControlUpgrade()
             Toast.makeText(this, R.string.control_upgrade_requested, Toast.LENGTH_SHORT).show()
@@ -378,7 +378,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             onPositionChanged = { atEnd, yFrac ->
                 app.updateSettings { it.copy(edgeHandleAtEnd = atEnd, edgeHandleYFraction = yFrac) }
                 drawerView?.setSide(atEnd)
-                Toast.makeText(this, R.string.edge_handle_moved, Toast.LENGTH_SHORT).show()
             },
             isActionEnabled = { act -> isRadialActionEnabled(s, act) },
             onUnavailableAction = { act -> showUnavailableRadialHint(s, act) },
@@ -409,6 +408,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             onOpenMacroSheet = { openMacroManager(s) },
             currentGestureMode = { view.gestures.mode },
             isTrackpadMode = { resolveTrackpadMode(s) },
+            onOpenStateChanged = { refreshOverlayVisibility(s) },
         )
         drawerView = drawer
         root.addView(drawer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -676,8 +676,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
 
         // 贴边细线把手显隐
-        val showHandle = !covered && activeEditor == null && !macroSheetOpen && drawerView?.isOpen() != true
-        edgeMenu?.setHandleVisible(showHandle)
+        refreshOverlayVisibility(s)
         edgeMenu?.setSafeArea(safeLeft, safeTop, safeRight, safeBottom, keyboardInsetPx + navBarHeightPx)
 
         // OSD
@@ -736,6 +735,12 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     }
 
     private fun applySafeInsets() {
+        statsHud?.let { osd ->
+            val lp = osd.layoutParams as FrameLayout.LayoutParams
+            lp.leftMargin = safeLeft + NativeUi.dp(this, 10f)
+            lp.topMargin = safeTop + NativeUi.dp(this, 8f)
+            osd.layoutParams = lp
+        }
         topOverlay?.setPadding(safeLeft + NativeUi.dp(this, 12f), safeTop + NativeUi.dp(this, 8f), safeRight + NativeUi.dp(this, 12f), 0)
         zoomPill?.let { zp ->
             val lp = zp.layoutParams as FrameLayout.LayoutParams
@@ -747,9 +752,15 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         drawerView?.setSafeArea(safeLeft, safeTop, safeRight, safeBottom)
     }
 
+    private fun refreshOverlayVisibility(s: RemoteSession) {
+        val covered = statusView?.covering == true
+        val showHandle = !covered && activeEditor == null && !macroSheetOpen && drawerView?.isOpen() != true
+        edgeMenu?.setHandleVisible(showHandle)
+        edgeMenu?.setSafeArea(safeLeft, safeTop, safeRight, safeBottom, keyboardInsetPx + navBarHeightPx)
+    }
+
     private fun openDrawer() {
         drawerView?.open()
-        edgeMenu?.setHandleVisible(false)
     }
 
     private fun setPanelMode(next: KeyboardPanelMode) {

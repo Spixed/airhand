@@ -1,15 +1,12 @@
 package app.airhand.android.ui.session
 
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.ColorFilter
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.view.Choreographer
 import android.view.View
+import androidx.annotation.DrawableRes
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import app.airhand.android.R
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.SystemAction
@@ -120,45 +117,53 @@ internal class MotionSpring(
     }
 
     companion object {
-        private const val EPS = 0.001f
-        private const val VEL_EPS = 0.005f
+        private const val EPS = 0.002f
+        private const val VEL_EPS = 0.01f
     }
 }
 
-/** 远控会话专用纯矢量绘制图标（零 Blur、零位图缩放糊边、支持任意 tint）。 */
+/**
+ * 远控会话图标加载器：统一复用官方 Material Symbols Rounded 24dp VectorDrawable XML，
+ * 支持任意 `setTint` 动态着色，彻底移除手绘 Canvas 图标路径。
+ */
 internal object SessionIcons {
-    enum class Glyph {
-        EXIT,
-        KEYBOARD,
-        PC_KEYBOARD,
-        PRIVACY,
-        MOUSE,
-        TOUCH,
-        AUDIO_ON,
-        AUDIO_OFF,
-        ZOOM_RESET,
-        ROTATE,
-        REFRESH,
-        MEDIA,
-        CONTROLS,
-        SHORTCUTS,
-        MACRO,
-        HELP,
-        CLOSE,
-        LOCK,
-        BACK,
-        HOME,
-        RECENTS,
-        WARNING,
-        GRIP,
-        QUICK,
-        CHECK,
-        CLOUD_OFF,
+    enum class Glyph(@DrawableRes val resId: Int) {
+        EXIT(R.drawable.ic_power_exit),
+        KEYBOARD(R.drawable.ic_keyboard),
+        PC_KEYBOARD(R.drawable.ic_keyboard_pc),
+        PRIVACY(R.drawable.ic_privacy_shield),
+        MOUSE(R.drawable.ic_mouse),
+        TOUCH(R.drawable.ic_touch),
+        AUDIO_ON(R.drawable.ic_volume_on),
+        AUDIO_OFF(R.drawable.ic_volume_off),
+        ZOOM_RESET(R.drawable.ic_zoom_reset),
+        ROTATE(R.drawable.ic_rotate),
+        REFRESH(R.drawable.ic_refresh),
+        MEDIA(R.drawable.ic_tune_media),
+        CONTROLS(R.drawable.ic_sliders_controls),
+        SHORTCUTS(R.drawable.ic_bolt_shortcuts),
+        MACRO(R.drawable.ic_gamepad_macro),
+        HELP(R.drawable.ic_help_circle),
+        CLOSE(R.drawable.ic_close),
+        LOCK(R.drawable.ic_lock),
+        BACK(R.drawable.ic_chevron_back),
+        HOME(R.drawable.ic_nav_home),
+        RECENTS(R.drawable.ic_nav_recents),
+        WARNING(R.drawable.ic_warning),
+        GRIP(R.drawable.ic_drag_handle),
+        QUICK(R.drawable.ic_dashboard_quick),
+        CHECK(R.drawable.ic_check),
+        CLOUD_OFF(R.drawable.ic_cloud_off),
     }
 
     fun get(ctx: Context, glyph: Glyph, color: Int, dpSize: Float = 20f): Drawable {
+        val d = checkNotNull(ContextCompat.getDrawable(ctx, glyph.resId)) {
+            "Missing drawable for ${glyph.name}"
+        }.mutate()
         val px = NativeUi.dp(ctx, dpSize)
-        return GlyphDrawable(glyph, color, px)
+        d.setBounds(0, 0, px, px)
+        DrawableCompat.setTint(d, color)
+        return d
     }
 
     fun forRadial(ctx: Context, action: RadialAction, color: Int, dpSize: Float = 20f): Drawable {
@@ -173,230 +178,6 @@ internal object SessionIcons {
             RadialAction.RESET_ZOOM -> Glyph.ZOOM_RESET
         }
         return get(ctx, g, color, dpSize)
-    }
-
-    private class GlyphDrawable(
-        private val glyph: Glyph,
-        color: Int,
-        private val sizePx: Int,
-    ) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.FILL
-        }
-        private val path = Path()
-        private val rect = RectF()
-
-        init {
-            setBounds(0, 0, sizePx, sizePx)
-        }
-
-        override fun getIntrinsicWidth(): Int = sizePx
-        override fun getIntrinsicHeight(): Int = sizePx
-
-        override fun setAlpha(alpha: Int) {
-            paint.alpha = alpha
-            fillPaint.alpha = alpha
-        }
-
-        override fun setColorFilter(colorFilter: ColorFilter?) {
-            paint.colorFilter = colorFilter
-            fillPaint.colorFilter = colorFilter
-        }
-
-        override fun setTint(tintColor: Int) {
-            paint.color = tintColor
-            fillPaint.color = tintColor
-            invalidateSelf()
-        }
-
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-
-        override fun draw(canvas: Canvas) {
-            val b = bounds
-            val w = b.width().toFloat()
-            val h = b.height().toFloat()
-            if (w <= 0f || h <= 0f) return
-            val s = minOf(w, h) / 24f
-            canvas.save()
-            canvas.translate(b.left + (w - 24f * s) * 0.5f, b.top + (h - 24f * s) * 0.5f)
-            canvas.scale(s, s)
-            paint.strokeWidth = 2f
-            path.reset()
-            when (glyph) {
-                Glyph.EXIT -> {
-                    rect.set(5f, 5f, 19f, 19f)
-                    canvas.drawArc(rect, -55f, 290f, false, paint)
-                    canvas.drawLine(12f, 3f, 12f, 11f, paint)
-                }
-                Glyph.KEYBOARD -> {
-                    rect.set(2.5f, 6f, 21.5f, 18f)
-                    canvas.drawRoundRect(rect, 2.5f, 2.5f, paint)
-                    val xs = floatArrayOf(6.5f, 10f, 13.5f, 17f)
-                    for (x in xs) {
-                        canvas.drawCircle(x, 10f, 0.9f, fillPaint)
-                        if (x < 16f) canvas.drawCircle(x + 1.5f, 13f, 0.9f, fillPaint)
-                    }
-                    canvas.drawLine(8f, 15.5f, 16f, 15.5f, paint)
-                }
-                Glyph.PC_KEYBOARD -> {
-                    rect.set(2f, 5f, 22f, 19f)
-                    canvas.drawRoundRect(rect, 2.5f, 2.5f, paint)
-                    canvas.drawLine(5.5f, 9f, 8.5f, 9f, paint)
-                    canvas.drawLine(10.5f, 9f, 13.5f, 9f, paint)
-                    canvas.drawLine(15.5f, 9f, 18.5f, 9f, paint)
-                    canvas.drawLine(5.5f, 12.5f, 9.5f, 12.5f, paint)
-                    canvas.drawLine(12f, 12.5f, 18.5f, 12.5f, paint)
-                    canvas.drawLine(7f, 16f, 17f, 16f, paint)
-                }
-                Glyph.PRIVACY -> {
-                    path.moveTo(2.5f, 12f)
-                    path.quadTo(12f, 4.5f, 21.5f, 12f)
-                    path.quadTo(12f, 19.5f, 2.5f, 12f)
-                    canvas.drawPath(path, paint)
-                    canvas.drawCircle(12f, 12f, 2.6f, paint)
-                    canvas.drawLine(4.5f, 4.5f, 19.5f, 19.5f, paint)
-                }
-                Glyph.MOUSE -> {
-                    rect.set(6.5f, 3f, 17.5f, 21f)
-                    canvas.drawRoundRect(rect, 5.5f, 5.5f, paint)
-                    canvas.drawLine(12f, 7f, 12f, 10.5f, paint)
-                    canvas.drawLine(6.5f, 11.5f, 17.5f, 11.5f, paint)
-                }
-                Glyph.TOUCH -> {
-                    canvas.drawCircle(12f, 10f, 3.2f, paint)
-                    path.moveTo(12f, 10f)
-                    path.lineTo(12f, 20f)
-                    canvas.drawPath(path, paint)
-                    rect.set(6f, 4f, 18f, 16f)
-                    canvas.drawArc(rect, 195f, 150f, false, paint)
-                }
-                Glyph.AUDIO_ON -> {
-                    path.moveTo(4f, 9.5f); path.lineTo(8.5f, 9.5f); path.lineTo(13.5f, 5.5f)
-                    path.lineTo(13.5f, 18.5f); path.lineTo(8.5f, 14.5f); path.lineTo(4f, 14.5f); path.close()
-                    canvas.drawPath(path, paint)
-                    rect.set(14.5f, 8.5f, 18.5f, 15.5f)
-                    canvas.drawArc(rect, -55f, 110f, false, paint)
-                    rect.set(14.5f, 5.5f, 21.5f, 18.5f)
-                    canvas.drawArc(rect, -55f, 110f, false, paint)
-                }
-                Glyph.AUDIO_OFF -> {
-                    path.moveTo(4f, 9.5f); path.lineTo(8.5f, 9.5f); path.lineTo(13.5f, 5.5f)
-                    path.lineTo(13.5f, 18.5f); path.lineTo(8.5f, 14.5f); path.lineTo(4f, 14.5f); path.close()
-                    canvas.drawPath(path, paint)
-                    canvas.drawLine(16.5f, 9.5f, 21f, 14.5f, paint)
-                    canvas.drawLine(21f, 9.5f, 16.5f, 14.5f, paint)
-                }
-                Glyph.ZOOM_RESET -> {
-                    canvas.drawCircle(11f, 11f, 6f, paint)
-                    canvas.drawLine(15.5f, 15.5f, 20.5f, 20.5f, paint)
-                    canvas.drawLine(8.5f, 11f, 13.5f, 11f, paint)
-                }
-                Glyph.ROTATE -> {
-                    rect.set(4.5f, 4.5f, 19.5f, 19.5f)
-                    canvas.drawArc(rect, -110f, 280f, false, paint)
-                    path.moveTo(11f, 2.2f); path.lineTo(14.5f, 5f); path.lineTo(10.8f, 7.6f)
-                    canvas.drawPath(path, paint)
-                }
-                Glyph.REFRESH -> {
-                    rect.set(4.5f, 4.5f, 19.5f, 19.5f)
-                    canvas.drawArc(rect, 35f, 290f, false, paint)
-                    path.moveTo(16.5f, 4.5f); path.lineTo(20f, 8f); path.lineTo(15.2f, 9.2f)
-                    canvas.drawPath(path, paint)
-                }
-                Glyph.MEDIA -> {
-                    rect.set(3f, 5f, 21f, 17f)
-                    canvas.drawRoundRect(rect, 2.2f, 2.2f, paint)
-                    canvas.drawLine(9f, 20f, 15f, 20f, paint)
-                    canvas.drawLine(12f, 17f, 12f, 20f, paint)
-                }
-                Glyph.CONTROLS -> {
-                    canvas.drawLine(4f, 7f, 20f, 7f, paint)
-                    canvas.drawCircle(9f, 7f, 2.2f, fillPaint)
-                    canvas.drawLine(4f, 12f, 20f, 12f, paint)
-                    canvas.drawCircle(15f, 12f, 2.2f, fillPaint)
-                    canvas.drawLine(4f, 17f, 20f, 17f, paint)
-                    canvas.drawCircle(10f, 17f, 2.2f, fillPaint)
-                }
-                Glyph.SHORTCUTS -> {
-                    path.moveTo(13f, 3f); path.lineTo(5f, 13.5f); path.lineTo(11.5f, 13.5f)
-                    path.lineTo(10.5f, 21f); path.lineTo(19f, 10.5f); path.lineTo(12.5f, 10.5f); path.close()
-                    canvas.drawPath(path, paint)
-                }
-                Glyph.MACRO -> {
-                    rect.set(3f, 6.5f, 21f, 17.5f)
-                    canvas.drawRoundRect(rect, 5f, 5f, paint)
-                    canvas.drawLine(7f, 12f, 11f, 12f, paint)
-                    canvas.drawLine(9f, 10f, 9f, 14f, paint)
-                    canvas.drawCircle(15.5f, 11f, 1.1f, fillPaint)
-                    canvas.drawCircle(17.5f, 13f, 1.1f, fillPaint)
-                }
-                Glyph.HELP -> {
-                    canvas.drawCircle(12f, 12f, 9f, paint)
-                    rect.set(9.2f, 7.2f, 14.8f, 11.6f)
-                    canvas.drawArc(rect, 195f, 205f, false, paint)
-                    canvas.drawLine(12f, 11.6f, 12f, 13.6f, paint)
-                    canvas.drawCircle(12f, 16.6f, 1f, fillPaint)
-                }
-                Glyph.CLOSE -> {
-                    canvas.drawLine(6.5f, 6.5f, 17.5f, 17.5f, paint)
-                    canvas.drawLine(17.5f, 6.5f, 6.5f, 17.5f, paint)
-                }
-                Glyph.LOCK -> {
-                    rect.set(5.5f, 10.5f, 18.5f, 20f)
-                    canvas.drawRoundRect(rect, 2f, 2f, paint)
-                    rect.set(8f, 4.5f, 16f, 13.5f)
-                    canvas.drawArc(rect, 180f, 180f, false, paint)
-                }
-                Glyph.BACK -> {
-                    path.moveTo(15.5f, 5.5f); path.lineTo(8.5f, 12f); path.lineTo(15.5f, 18.5f)
-                    canvas.drawPath(path, paint)
-                }
-                Glyph.HOME -> {
-                    canvas.drawCircle(12f, 12f, 6.5f, paint)
-                }
-                Glyph.RECENTS -> {
-                    rect.set(6f, 6f, 18f, 18f)
-                    canvas.drawRoundRect(rect, 2.2f, 2.2f, paint)
-                }
-                Glyph.WARNING -> {
-                    path.moveTo(12f, 4f); path.lineTo(21f, 19.5f); path.lineTo(3f, 19.5f); path.close()
-                    canvas.drawPath(path, paint)
-                    canvas.drawLine(12f, 10f, 12f, 14f, paint)
-                    canvas.drawCircle(12f, 16.8f, 0.9f, fillPaint)
-                }
-                Glyph.GRIP -> {
-                    val ys = floatArrayOf(7.5f, 12f, 16.5f)
-                    for (y in ys) {
-                        canvas.drawCircle(9.5f, y, 1.3f, fillPaint)
-                        canvas.drawCircle(14.5f, y, 1.3f, fillPaint)
-                    }
-                }
-                Glyph.QUICK -> {
-                    rect.set(4f, 4f, 10.5f, 10.5f); canvas.drawRoundRect(rect, 2f, 2f, paint)
-                    rect.set(13.5f, 4f, 20f, 10.5f); canvas.drawRoundRect(rect, 2f, 2f, paint)
-                    rect.set(4f, 13.5f, 10.5f, 20f); canvas.drawRoundRect(rect, 2f, 2f, paint)
-                    rect.set(13.5f, 13.5f, 20f, 20f); canvas.drawRoundRect(rect, 2f, 2f, paint)
-                }
-                Glyph.CHECK -> {
-                    path.moveTo(5f, 12.5f); path.lineTo(10f, 17.5f); path.lineTo(19f, 7f)
-                    canvas.drawPath(path, paint)
-                }
-                Glyph.CLOUD_OFF -> {
-                    canvas.drawLine(4f, 4f, 20f, 20f, paint)
-                    rect.set(4f, 10f, 18.5f, 18f)
-                    canvas.drawArc(rect, -20f, 210f, false, paint)
-                }
-            }
-            canvas.restore()
-        }
     }
 }
 

@@ -638,6 +638,8 @@ class RemoteView(
         }
         private val ripples = ArrayList<Ripple>()
         private var lastCursorMoveMs = 0L
+        private var lastDrawMs = 0L
+        private var crosshairProgress = 0f
 
         fun notifyCursorMoved() {
             lastCursorMoveMs = SystemClock.uptimeMillis()
@@ -693,32 +695,21 @@ class RemoteView(
                 val x = content.left + gestures.cursorX * content.width()
                 val y = content.top + gestures.cursorY * content.height()
 
-                // 十字准星环：移动时平滑淡入（缩放 0.86 -> 1.0），停顿 ~600ms 后平滑淡出
+                // 十字准星环：独立平滑进度 crosshairProgress 连续逼近目标值，移动期间绝不归零闪烁
                 if (cursorFeedback) {
+                    val dtMs = if (lastDrawMs == 0L) 16f else (now - lastDrawMs).coerceIn(1L, 50L).toFloat()
+                    lastDrawMs = now
                     val isDragging = gestures.pressing || virtualButtonHeld || mouseButtons != 0
-                    val age = now - lastCursorMoveMs
-                    val visibleAlpha = when {
-                        isDragging -> 1f
-                        lastCursorMoveMs == 0L -> 0f
-                        age < CROSSHAIR_IN_MS -> {
-                            val t = (age / CROSSHAIR_IN_MS.toFloat()).coerceIn(0f, 1f)
-                            1f - (1f - t) * (1f - t) * (1f - t)
-                        }
-                        age < CROSSHAIR_HOLD_MS -> 1f
-                        age < CROSSHAIR_END_MS -> {
-                            val t = ((age - CROSSHAIR_HOLD_MS) / (CROSSHAIR_OUT_MS).toFloat()).coerceIn(0f, 1f)
-                            1f - t * t
-                        }
-                        else -> 0f
-                    }
-                    val ringScale = if (isDragging || lastCursorMoveMs == 0L) {
-                        1f
-                    } else {
-                        val t = (age / CROSSHAIR_IN_MS.toFloat()).coerceIn(0f, 1f)
-                        val e = 1f - (1f - t) * (1f - t) * (1f - t)
-                        0.86f + 0.14f * e
-                    }
-                    if (visibleAlpha > 0.01f) {
+                    val shouldShow = isDragging || (lastCursorMoveMs > 0L && now - lastCursorMoveMs < CROSSHAIR_IDLE_MS)
+                    val target = if (shouldShow) 1f else 0f
+                    val tau = if (target > crosshairProgress) 35f else 70f
+                    val step = 1f - kotlin.math.exp(-dtMs / tau)
+                    crosshairProgress = (crosshairProgress + (target - crosshairProgress) * step).coerceIn(0f, 1f)
+                    if (abs(target - crosshairProgress) < 0.005f) crosshairProgress = target
+
+                    val visibleAlpha = crosshairProgress
+                    val ringScale = 0.86f + 0.14f * crosshairProgress
+                    if (visibleAlpha > 0.005f) {
                         val outerR = 11f * density * ringScale
                         val innerR = 4f * density * ringScale
                         paint.style = Paint.Style.STROKE
@@ -736,8 +727,11 @@ class RemoteView(
                         canvas.drawLine(x + innerR, y, x + outerR, y, paint)
                         canvas.drawLine(x, y - outerR, x, y - innerR, paint)
                         canvas.drawLine(x, y + innerR, x, y + outerR, paint)
-                        if (isDragging || age < CROSSHAIR_END_MS) needsNextFrame = true
                     }
+                    if (shouldShow || crosshairProgress > 0.005f) needsNextFrame = true
+                } else {
+                    crosshairProgress = 0f
+                    lastDrawMs = 0L
                 }
 
                 val bmp: Bitmap? = cursor.bitmap
@@ -1146,10 +1140,7 @@ class RemoteView(
         const val MAX_ZOOM = 5f
         private const val RIPPLE_LEFT_COLOR = 0xFF3B82F6.toInt()
         private const val RIPPLE_RIGHT_COLOR = 0xFFFBBF24.toInt()
-        private const val CROSSHAIR_IN_MS = 120L
-        private const val CROSSHAIR_HOLD_MS = 600L
-        private const val CROSSHAIR_OUT_MS = 220L
-        private const val CROSSHAIR_END_MS = CROSSHAIR_HOLD_MS + CROSSHAIR_OUT_MS
+        private const val CROSSHAIR_IDLE_MS = 550L
         private val MOUSE_BUTTONS = listOf(
             MotionEvent.BUTTON_PRIMARY to Input.LEFT,
             MotionEvent.BUTTON_SECONDARY to Input.RIGHT,

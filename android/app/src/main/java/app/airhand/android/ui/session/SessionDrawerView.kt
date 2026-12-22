@@ -69,6 +69,7 @@ internal class SessionDrawerView(
     private val onOpenMacroSheet: () -> Unit,
     private val currentGestureMode: () -> Gestures.Mode,
     private val isTrackpadMode: () -> Boolean,
+    private val onOpenStateChanged: (Boolean) -> Unit = {},
 ) : FrameLayout(context) {
 
     enum class Tab { COMMON, MEDIA, CONTROLS, SHORTCUTS, HELP }
@@ -181,17 +182,21 @@ internal class SessionDrawerView(
                 }
                 railIcons[tab] = icon
                 inner.addView(icon, LinearLayout.LayoutParams(NativeUi.dp(context, 20f), NativeUi.dp(context, 20f)))
-                val label = NativeUi.makeText(context, context.getString(labelRes), 10f, scheme.textSecondary, bold = true, maxLines = 1)
-                label.setPadding(0, NativeUi.dp(context, 3f), 0, 0)
+                val label = NativeUi.makeText(context, context.getString(labelRes), 10.5f, scheme.textSecondary, bold = true, maxLines = 1).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(NativeUi.dp(context, 2f), NativeUi.dp(context, 3f), NativeUi.dp(context, 2f), 0)
+                }
                 railLabels[tab] = label
-                inner.addView(label)
+                inner.addView(label, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                })
                 addView(inner, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
                 setOnClickListener {
                     selectTab(tab)
                 }
             }
             railButtons[tab] = item
-            railCol.addView(item, LinearLayout.LayoutParams(NativeUi.dp(context, 60f), NativeUi.dp(context, 56f)).apply {
+            railCol.addView(item, LinearLayout.LayoutParams(NativeUi.dp(context, 64f), NativeUi.dp(context, 56f)).apply {
                 bottomMargin = NativeUi.dp(context, 4f)
             })
         }
@@ -338,6 +343,7 @@ internal class SessionDrawerView(
             width = drawerTargetWidth()
         }
         applySideLayout()
+        onOpenStateChanged(true)
         slideSpring.animateTo(1f)
     }
 
@@ -345,6 +351,7 @@ internal class SessionDrawerView(
         if (!isOpen && visibility == GONE) return
         isOpen = false
         isClickable = false
+        onOpenStateChanged(false)
         slideSpring.animateTo(0f)
     }
 
@@ -394,14 +401,14 @@ internal class SessionDrawerView(
             drawerCard.addView(NativeUi.makeDivider(context, scheme, 0f).apply {
                 layoutParams = LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT)
             })
-            drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 60f) + safeRight, LayoutParams.MATCH_PARENT))
+            drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 64f) + safeRight, LayoutParams.MATCH_PARENT))
         } else {
             lp.gravity = Gravity.START
             lp.leftMargin = 0
             lp.rightMargin = 0
             railCol.setPadding(safeLeft, safeTop + NativeUi.dp(context, 10f), 0, safeBottom + NativeUi.dp(context, 10f))
             mainCol.setPadding(0, safeTop, 0, safeBottom)
-            drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 60f) + safeLeft, LayoutParams.MATCH_PARENT))
+            drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 64f) + safeLeft, LayoutParams.MATCH_PARENT))
             drawerCard.addView(NativeUi.makeDivider(context, scheme, 0f).apply {
                 layoutParams = LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT)
             })
@@ -513,7 +520,9 @@ internal class SessionDrawerView(
         }
         val circle = FrameLayout(context).apply {
             val sz = NativeUi.dp(context, 40f)
-            layoutParams = LinearLayout.LayoutParams(sz, sz)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(if (danger) scheme.dangerSurface else scheme.surfaceTrack)
@@ -536,9 +545,12 @@ internal class SessionDrawerView(
             bold = danger,
             maxLines = 1,
         ).apply {
-            setPadding(0, NativeUi.dp(context, 4f), 0, 0)
+            gravity = Gravity.CENTER
         }
-        col.addView(tv)
+        col.addView(tv, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = NativeUi.dp(context, 4f)
+        })
         val wrap = FrameLayout(context).apply {
             addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }

@@ -54,6 +54,7 @@ internal class NativeKeyboardView(
 
     private val modButtons = HashMap<KeyboardController.Mod, TextView>()
     private val pcModButtons = HashMap<KeyboardController.Mod, TextView>()
+    private val pcKeyViews = ArrayList<Pair<TextView, KeyDef>>()
     private var comboModeBtn: TextView? = null
 
     private var mode: KeyboardPanelMode = KeyboardPanelMode.CLOSED
@@ -233,9 +234,25 @@ internal class NativeKeyboardView(
         modButtons.forEach { (mod, tv) ->
             styleModifierKey(tv, kb.state(mod))
         }
+        comboModeBtn?.let { stylePcModKey(it, comboMode) }
         pcModButtons.forEach { (mod, tv) ->
             val selected = comboMode && mod in comboMods
             stylePcModKey(tv, selected)
+        }
+        val shifted = (comboMode && KeyboardController.Mod.SHIFT in comboMods) ||
+            kb.state(KeyboardController.Mod.SHIFT) != KeyboardController.Sticky.OFF
+        for ((tv, def) in pcKeyViews) {
+            updatePcKeyText(tv, def, shifted)
+        }
+    }
+
+    private fun updatePcKeyText(tv: TextView, def: KeyDef, shifted: Boolean) {
+        val primary = if (shifted && def.shiftLabel != null) def.shiftLabel else def.label
+        tv.text = if (def.sub.isNotEmpty()) {
+            val secondary = if (shifted) def.label else def.sub
+            "$secondary\n$primary"
+        } else {
+            primary
         }
     }
 
@@ -305,6 +322,7 @@ internal class NativeKeyboardView(
     private fun rebuildPcKeys() {
         pcKeysHost.removeAllViews()
         pcModButtons.clear()
+        pcKeyViews.clear()
         val isMac = os == OsKind.MAC
         val metaLabel = if (isMac) "⌘" else "Win"
         val gap = NativeUi.dp(context, if (landscape) 3f else 4f)
@@ -388,7 +406,6 @@ internal class NativeKeyboardView(
     @SuppressLint("ClickableViewAccessibility")
     private fun makePcKey(def: KeyDef): TextView {
         val tv = TextView(context).apply {
-            text = if (def.sub.isNotEmpty()) "${def.sub}\n${def.label}" else def.label
             gravity = Gravity.CENTER
             setTextColor(scheme.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, if (def.sub.isNotEmpty()) 10f else if (def.label.length >= 4) 10.5f else 12.5f)
@@ -396,6 +413,12 @@ internal class NativeKeyboardView(
             setLineSpacing(0f, 0.9f)
             background = makeKeyBg(scheme.surfaceTrack, scheme.border)
             maxLines = if (def.sub.isNotEmpty()) 2 else 1
+        }
+        val shiftedNow = (comboMode && KeyboardController.Mod.SHIFT in comboMods) ||
+            kb.state(KeyboardController.Mod.SHIFT) != KeyboardController.Sticky.OFF
+        updatePcKeyText(tv, def, shiftedNow)
+        if (def.shiftLabel != null) {
+            pcKeyViews += tv to def
         }
         val fire = {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -496,27 +519,45 @@ internal class NativeKeyboardView(
         setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), stroke)
     }
 
-    private data class KeyDef(val code: String, val label: String, val sub: String = "", val weight: Float = 1f, val repeatable: Boolean = false)
+    private data class KeyDef(
+        val code: String,
+        val label: String,
+        val sub: String = "",
+        val weight: Float = 1f,
+        val repeatable: Boolean = false,
+        val shiftLabel: String? = null,
+    )
 
     companion object {
         private val PC_PAGE_1 = listOf(
-            (1..9).map { KeyDef("Digit$it", "$it") } + KeyDef("Digit0", "0"),
-            listOf("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P").map { KeyDef("Key$it", it) },
-            listOf("A", "S", "D", "F", "G", "H", "J", "K", "L").map { KeyDef("Key$it", it) } +
+            listOf(
+                KeyDef("Digit1", "1", shiftLabel = "!"),
+                KeyDef("Digit2", "2", shiftLabel = "@"),
+                KeyDef("Digit3", "3", shiftLabel = "#"),
+                KeyDef("Digit4", "4", shiftLabel = "$"),
+                KeyDef("Digit5", "5", shiftLabel = "%"),
+                KeyDef("Digit6", "6", shiftLabel = "^"),
+                KeyDef("Digit7", "7", shiftLabel = "&"),
+                KeyDef("Digit8", "8", shiftLabel = "*"),
+                KeyDef("Digit9", "9", shiftLabel = "("),
+                KeyDef("Digit0", "0", shiftLabel = ")"),
+            ),
+            listOf("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P").map { KeyDef("Key$it", it.lowercase(), shiftLabel = it) },
+            listOf("A", "S", "D", "F", "G", "H", "J", "K", "L").map { KeyDef("Key$it", it.lowercase(), shiftLabel = it) } +
                 KeyDef("Backspace", "⌫", weight = 1.35f, repeatable = true),
-            listOf("Z", "X", "C", "V", "B", "N", "M").map { KeyDef("Key$it", it) } +
+            listOf("Z", "X", "C", "V", "B", "N", "M").map { KeyDef("Key$it", it.lowercase(), shiftLabel = it) } +
                 listOf(KeyDef("Space", "Space", weight = 2.0f), KeyDef("Enter", "↵", weight = 1.45f)),
         )
         private val PC_PAGE_2 = listOf(
             listOf(
-                KeyDef("Minus", "-", "_"), KeyDef("Equal", "=", "+"), KeyDef("BracketLeft", "[", "{"),
-                KeyDef("BracketRight", "]", "}"), KeyDef("Backslash", "\\", "|"), KeyDef("Semicolon", ";", ":"),
-                KeyDef("Quote", "'", "\""), KeyDef("Comma", ",", "<"), KeyDef("Period", ".", ">"), KeyDef("Slash", "/", "?"),
+                KeyDef("Minus", "-", "_", shiftLabel = "_"), KeyDef("Equal", "=", "+", shiftLabel = "+"), KeyDef("BracketLeft", "[", "{", shiftLabel = "{"),
+                KeyDef("BracketRight", "]", "}", shiftLabel = "}"), KeyDef("Backslash", "\\", "|", shiftLabel = "|"), KeyDef("Semicolon", ";", ":", shiftLabel = ":"),
+                KeyDef("Quote", "'", "\"", shiftLabel = "\""), KeyDef("Comma", ",", "<", shiftLabel = "<"), KeyDef("Period", ".", ">", shiftLabel = ">"), KeyDef("Slash", "/", "?", shiftLabel = "?"),
             ),
             listOf(
                 KeyDef("F1", "F1"), KeyDef("F2", "F2"), KeyDef("F3", "F3"), KeyDef("F4", "F4"),
                 KeyDef("PrintScreen", "PrtSc"), KeyDef("ScrollLock", "ScrLK"), KeyDef("Pause", "Pause"),
-                KeyDef("Escape", "Esc"), KeyDef("Tab", "Tab"), KeyDef("Backquote", "`", "~"),
+                KeyDef("Escape", "Esc"), KeyDef("Tab", "Tab"), KeyDef("Backquote", "`", "~", shiftLabel = "~"),
             ),
             listOf(
                 KeyDef("F5", "F5"), KeyDef("F6", "F6"), KeyDef("F7", "F7"), KeyDef("F8", "F8"),

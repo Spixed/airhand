@@ -118,12 +118,20 @@ internal class EdgeRadialMenuView(
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        textSize = 11.5f * resources.displayMetrics.scaledDensity
+        textSize = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP,
+            11.5f,
+            resources.displayMetrics,
+        )
     }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        textSize = 12f * resources.displayMetrics.scaledDensity
+        textSize = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP,
+            12f,
+            resources.displayMetrics,
+        )
     }
 
     private val longPressRunnable = Runnable {
@@ -413,42 +421,14 @@ internal class EdgeRadialMenuView(
     override fun onDraw(canvas: Canvas) {
         if (!handleVisible) return
 
-        // 1. 若处于扇形菜单展开中，绘制半透明纯暗遮罩（无模糊）
-        if (radialProgress > 0.01f) {
+        // 1. 若处于扇形菜单展开或收起动画中，绘制半透明纯暗遮罩（无模糊）
+        if (radialProgress > 0.003f) {
             val alpha = (radialProgress.coerceIn(0f, 1f) * 115f).roundToInt()
             canvas.drawColor(Color.argb(alpha, 0, 0, 0))
             drawRadialArc(canvas)
         }
 
-        // 2. 长按拖拽定位时绘制屏幕中线参考虚线与提示胶囊
-        if (state == GestureState.REPOSITION) {
-            strokePaint.color = QingwanPalette.withAlpha(scheme.accent, 0.55f)
-            strokePaint.strokeWidth = NativeUi.dpf(context, 1.5f)
-            val midX = width * 0.5f
-            val step = NativeUi.dpf(context, 10f)
-            var yy = safeTop.toFloat()
-            while (yy < height - safeBottom) {
-                canvas.drawLine(midX, yy, midX, (yy + step * 0.55f).coerceAtMost((height - safeBottom).toFloat()), strokePaint)
-                yy += step
-            }
-            val hint = context.getString(R.string.edge_handle_drag_hint)
-            val tw = hintPaint.measureText(hint)
-            val pillW = tw + NativeUi.dpf(context, 28f)
-            val pillH = NativeUi.dpf(context, 32f)
-            val pillTop = safeTop + NativeUi.dpf(context, 28f)
-            val pillRect = RectF(midX - pillW * 0.5f, pillTop, midX + pillW * 0.5f, pillTop + pillH)
-            paint.style = Paint.Style.FILL
-            paint.color = 0xF01A1C1F.toInt()
-            canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, paint)
-            strokePaint.color = scheme.accent
-            strokePaint.strokeWidth = NativeUi.dpf(context, 1f)
-            canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, strokePaint)
-            hintPaint.color = scheme.textPrimary
-            val fm = hintPaint.fontMetrics
-            canvas.drawText(hint, midX, pillRect.centerY() - (fm.ascent + fm.descent) * 0.5f, hintPaint)
-        }
-
-        // 3. 贴边细线把手（6dp × 54dp 圆角实色条 + 细描边）
+        // 2. 贴边细线把手（6dp × 54dp 圆角实色条 + 细描边；调整位置时仅高亮变粗 + 震动反馈）
         val grow = handleActiveProgress * NativeUi.dpf(context, 1.5f)
         val drawRect = RectF(
             handleRect.left - grow * 0.6f,
@@ -475,6 +455,8 @@ internal class EdgeRadialMenuView(
 
     private fun drawRadialArc(canvas: Canvas) {
         val p = radialProgress.coerceIn(0f, 1.15f)
+        val vis = p.coerceIn(0f, 1f)
+        if (vis <= 0.003f) return
         val cx = originX
         val cy = originY
         val gapDeg = 3.2f
@@ -487,9 +469,9 @@ internal class EdgeRadialMenuView(
             val enabled = isActionEnabled(action)
             val isSelected = selectedSector == logicalIdx
             val boost = sectorBoost[logicalIdx]
-            val scaleFactor = (0.35f + 0.65f * p)
-            val rIn = (innerArcR + boost * 4f * density) * scaleFactor
-            val rOut = (outerArcR + boost * 10f * density) * scaleFactor
+            val rIn = (innerArcR + boost * 4f * density) * p
+            val rOut = (outerArcR + boost * 10f * density) * p
+            if (rOut < 1f) continue
 
             val startAngle = baseStart + i * SECTOR_SPAN_DEG + gapDeg * 0.5f
             val sweepAngle = SECTOR_SPAN_DEG - gapDeg
@@ -515,13 +497,13 @@ internal class EdgeRadialMenuView(
             }
 
             paint.style = Paint.Style.FILL
-            paint.color = fillColor
+            paint.color = QingwanPalette.withAlpha(fillColor, (Color.alpha(fillColor) / 255f) * vis)
             canvas.drawPath(sectorPath, paint)
-            strokePaint.color = borderColor
+            strokePaint.color = QingwanPalette.withAlpha(borderColor, (Color.alpha(borderColor) / 255f) * vis)
             strokePaint.strokeWidth = NativeUi.dpf(context, if (isSelected) 1.5f else 1f)
             canvas.drawPath(sectorPath, strokePaint)
 
-            // 绘制图标与文字标签
+            // 绘制图标与文字标签（无下限硬截断，随 progress 连续缩放淡出）
             val midRad = Math.toRadians((startAngle + sweepAngle * 0.5f).toDouble())
             val labelR = (rIn + rOut) * 0.5f
             val lx = cx + (cos(midRad) * labelR).toFloat()
@@ -532,47 +514,59 @@ internal class EdgeRadialMenuView(
                 action == RadialAction.EXIT_REMOTE -> 0xFFFCA5A5.toInt()
                 else -> scheme.textPrimary
             }
-            val iconSize = (NativeUi.dp(context, 20f) * (1f + boost * 0.14f) * p.coerceIn(0.4f, 1.05f)).roundToInt().coerceAtLeast(8)
-            val icon = SessionIcons.forRadial(context, action, fg, 20f)
-            val half = iconSize / 2
-            val iconCy = (ly - NativeUi.dpf(context, 8f) * p.coerceIn(0.4f, 1.05f)).roundToInt()
-            icon.setBounds(lx.roundToInt() - half, iconCy - half, lx.roundToInt() + half, iconCy + half)
-            icon.draw(canvas)
+            val iconSize = (NativeUi.dp(context, 20f) * (1f + boost * 0.14f) * p).roundToInt()
+            if (iconSize >= 2) {
+                val icon = SessionIcons.forRadial(context, action, fg, 20f)
+                icon.alpha = (vis * (if (enabled) 255 else 135)).roundToInt().coerceIn(0, 255)
+                val half = iconSize / 2
+                val iconCy = (ly - NativeUi.dpf(context, 8f) * p).roundToInt()
+                icon.setBounds(lx.roundToInt() - half, iconCy - half, lx.roundToInt() + half, iconCy + half)
+                icon.draw(canvas)
+            }
 
-            textPaint.color = fg
-            textPaint.alpha = ((p.coerceIn(0f, 1f)) * (if (enabled) 255 else 135)).roundToInt()
-            val shortLabel = shortRadialLabel(action)
-            val fm = textPaint.fontMetrics
-            canvas.drawText(
-                shortLabel,
-                lx,
-                ly + NativeUi.dpf(context, 14f) * p.coerceIn(0.4f, 1.05f) - (fm.ascent + fm.descent) * 0.5f,
-                textPaint,
-            )
+            if (vis > 0.05f) {
+                textPaint.color = fg
+                textPaint.alpha = (vis * (if (enabled) 255 else 135)).roundToInt().coerceIn(0, 255)
+                val shortLabel = shortRadialLabel(action)
+                val fm = textPaint.fontMetrics
+                canvas.drawText(
+                    shortLabel,
+                    lx,
+                    ly + NativeUi.dpf(context, 14f) * p - (fm.ascent + fm.descent) * 0.5f,
+                    textPaint,
+                )
+            }
         }
 
         // 原点取消环
-        val cr = cancelRadius * p.coerceIn(0.4f, 1.05f)
-        paint.style = Paint.Style.FILL
-        paint.color = if (selectedSector < 0) 0xF524272B.toInt() else 0xE60E0F11.toInt()
-        canvas.drawCircle(cx, cy, cr, paint)
-        strokePaint.color = if (selectedSector < 0) scheme.textPrimary else scheme.border
-        strokePaint.strokeWidth = NativeUi.dpf(context, 1.2f)
-        canvas.drawCircle(cx, cy, cr, strokePaint)
-        val closeIcon = SessionIcons.get(
-            context,
-            SessionIcons.Glyph.CLOSE,
-            if (selectedSector < 0) scheme.textPrimary else scheme.textSecondary,
-            15f,
-        )
-        val ch = (NativeUi.dp(context, 14f) * 0.5f).roundToInt()
-        closeIcon.setBounds(cx.roundToInt() - ch, cy.roundToInt() - ch, cx.roundToInt() + ch, cy.roundToInt() + ch)
-        closeIcon.draw(canvas)
+        val cr = cancelRadius * p
+        if (cr >= 1f) {
+            paint.style = Paint.Style.FILL
+            val cFill = if (selectedSector < 0) 0xF524272B.toInt() else 0xE60E0F11.toInt()
+            val cStroke = if (selectedSector < 0) scheme.textPrimary else scheme.border
+            paint.color = QingwanPalette.withAlpha(cFill, (Color.alpha(cFill) / 255f) * vis)
+            canvas.drawCircle(cx, cy, cr, paint)
+            strokePaint.color = QingwanPalette.withAlpha(cStroke, (Color.alpha(cStroke) / 255f) * vis)
+            strokePaint.strokeWidth = NativeUi.dpf(context, 1.2f)
+            canvas.drawCircle(cx, cy, cr, strokePaint)
+            val ch = (NativeUi.dp(context, 14f) * 0.5f * p).roundToInt()
+            if (ch >= 1) {
+                val closeIcon = SessionIcons.get(
+                    context,
+                    SessionIcons.Glyph.CLOSE,
+                    if (selectedSector < 0) scheme.textPrimary else scheme.textSecondary,
+                    15f,
+                )
+                closeIcon.alpha = (vis * 255f).roundToInt().coerceIn(0, 255)
+                closeIcon.setBounds(cx.roundToInt() - ch, cy.roundToInt() - ch, cx.roundToInt() + ch, cy.roundToInt() + ch)
+                closeIcon.draw(canvas)
+            }
+        }
 
-        if (selectedSector < 0 && lastTouchInArc) {
+        if (selectedSector < 0 && lastTouchInArc && vis > 0.05f) {
             val cancelTxt = context.getString(R.string.radial_cancel_hint)
             hintPaint.color = scheme.textSecondary
-            hintPaint.alpha = (p.coerceIn(0f, 1f) * 230f).roundToInt()
+            hintPaint.alpha = (vis * 230f).roundToInt().coerceIn(0, 255)
             val fm = hintPaint.fontMetrics
             canvas.drawText(cancelTxt, cx, cy + cr + NativeUi.dpf(context, 16f) - (fm.ascent + fm.descent) * 0.5f, hintPaint)
         }

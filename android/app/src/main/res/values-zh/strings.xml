@@ -658,7 +658,7 @@
     <string name="drawer_tab_common">常用</string>
     <string name="drawer_tab_media">影音</string>
     <string name="drawer_tab_controls">操作</string>
-    <string name="drawer_tab_shortcuts">快捷按键</string>
+    <string name="drawer_tab_shortcuts">按键</string>
     <string name="drawer_tab_help">帮助</string>
     <string name="drawer_exit_remote">退出</string>
     <string name="drawer_rotate">旋转</string>
@@ -707,4 +707,5 @@
     <string name="tips_edge_handle">单击贴边细线打开控制抽屉，向内滑动呼出 3 扇区快捷菜单，长按拖动调整位置。</string>
     <string name="drawer_help_edge_title">贴边细线把手</string>
     <string name="drawer_help_edge_desc">单击：抽屉 · 内滑：3 扇区菜单 · 长按：移动位置</string>
+    <string name="osd_decode_stall">解码 %1$s · 丢包 %2$s</string>
 </resources>
