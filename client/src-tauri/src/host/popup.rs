@@ -27,6 +27,10 @@ const POPUP_MARGIN: i32 = 8;
 
 static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
 static POPUP_SCALE_MILLI: AtomicU32 = AtomicU32::new(1000);
+static POPUP_LOGICAL_W: AtomicU32 = AtomicU32::new(POPUP_OUTER_WIDTH as u32);
+static POPUP_LOGICAL_H: AtomicU32 = AtomicU32::new(POPUP_OUTER_HEIGHT as u32);
+static LAST_PRIMARY_SCALE_MILLI: AtomicU32 = AtomicU32::new(1000);
+static LAST_PRIMARY_AREA: Mutex<Option<WorkArea>> = Mutex::new(None);
 pub static REMOTE_PASSTHROUGH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HIT_RECT: Mutex<Option<HitRect>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
@@ -183,6 +187,68 @@ pub fn popup_height_for(controller_count: usize) -> i32 {
     112 + rows * 124
 }
 
+fn scale_to_milli(scale: f64) -> u32 {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    (s * 1000.0).round() as u32
+}
+
+fn record_popup_logical_size(width: i32, height: i32) {
+    POPUP_LOGICAL_W.store(width.clamp(140, 560) as u32, Ordering::Release);
+    POPUP_LOGICAL_H.store(height.clamp(32, 760) as u32, Ordering::Release);
+}
+
+fn current_popup_logical_size() -> (i32, i32) {
+    (
+        POPUP_LOGICAL_W.load(Ordering::Acquire).clamp(140, 560) as i32,
+        POPUP_LOGICAL_H.load(Ordering::Acquire).clamp(32, 760) as i32,
+    )
+}
+
+/// 判定主显示器缩放比或工作区是否相对上次记录发生变化（用于防窥模式快开快关兜底重排）。
+pub fn should_resync_popup_geometry(
+    prev_scale_milli: u32,
+    cur_scale_milli: u32,
+    prev_area: Option<WorkArea>,
+    cur_area: WorkArea,
+) -> bool {
+    prev_scale_milli != cur_scale_milli || prev_area != Some(cur_area)
+}
+
+/// 根据停靠模式、最新逻辑尺寸、新缩放比与主工作区计算浮窗应重设的逻辑宽高与物理位置。
+pub fn resync_target(
+    dock: HostPopupDock,
+    logical_w: i32,
+    logical_h: i32,
+    scale_factor: f64,
+    area: WorkArea,
+) -> (f64, f64, i32, i32) {
+    let lw = logical_w.clamp(140, 560);
+    let lh = logical_h.clamp(32, 760);
+    let (px, py) = dock_position_scaled(dock, lw, lh, scale_factor, area);
+    (lw as f64, lh as f64, px, py)
+}
+
+fn resync_popup_geometry(window: &WebviewWindow, scale: f64, area: WorkArea) {
+    let safe_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let milli = scale_to_milli(safe_scale);
+    POPUP_SCALE_MILLI.store(milli, Ordering::Release);
+    LAST_PRIMARY_SCALE_MILLI.store(milli, Ordering::Release);
+    *LAST_PRIMARY_AREA.lock().unwrap() = Some(area);
+    let (lw, lh) = current_popup_logical_size();
+    let dock = crate::config::host_popup_dock();
+    let (target_w, target_h, px, py) = resync_target(dock, lw, lh, safe_scale, area);
+    let _ = window.set_size(LogicalSize::new(target_w, target_h));
+    let _ = window.set_position(PhysicalPosition::new(px, py));
+}
+
 /// 缩放浮窗时严格保持窗口右下角屏幕坐标不变，并做工作区边界 clamp。
 pub fn anchor_bottom_right_on_resize(
     old_x: i32,
@@ -255,6 +321,7 @@ pub fn resize_popup(app: &AppHandle, width: f64, height: f64) {
     }
     let w_logical = width.ceil().clamp(140.0, 560.0);
     let h_logical = height.ceil().clamp(32.0, 760.0);
+    record_popup_logical_size(w_logical as i32, h_logical as i32);
     let app_h = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = app_h.get_webview_window(HOST_POPUP_LABEL) {
@@ -376,12 +443,24 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
     let w = POPUP_OUTER_WIDTH;
 
     if let Some(w_existing) = app.get_webview_window(HOST_POPUP_LABEL) {
+        let cur_scale = w_existing
+            .scale_factor()
+            .ok()
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or_else(|| primary_scale_factor(app));
+        let cur_milli = scale_to_milli(cur_scale);
+        let prev_milli = LAST_PRIMARY_SCALE_MILLI.load(Ordering::Acquire);
+        let prev_area = *LAST_PRIMARY_AREA.lock().unwrap();
+        if should_resync_popup_geometry(prev_milli, cur_milli, prev_area, area) {
+            resync_popup_geometry(&w_existing, cur_scale, area);
+        }
         apply_protection(&w_existing, area, false);
         let _ = w_existing.show();
         return Some(w_existing);
     }
 
     let scale = primary_scale_factor(app);
+    record_popup_logical_size(w, h);
     let dock = crate::config::host_popup_dock();
     let (dx, dy) = dock_position_scaled(dock, w, h, scale, area);
     let lx = dx as f64 / scale;
@@ -420,7 +499,10 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
         .ok()
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(scale);
-    POPUP_SCALE_MILLI.store((actual_scale * 1000.0).round() as u32, Ordering::Release);
+    let actual_milli = scale_to_milli(actual_scale);
+    POPUP_SCALE_MILLI.store(actual_milli, Ordering::Release);
+    LAST_PRIMARY_SCALE_MILLI.store(actual_milli, Ordering::Release);
+    *LAST_PRIMARY_AREA.lock().unwrap() = Some(area);
     let (px, py) = dock_position_scaled(dock, w, h, actual_scale, area);
     let _ = window.set_size(LogicalSize::new(w as f64, h as f64));
     let _ = window.set_position(PhysicalPosition::new(px, py));
@@ -435,12 +517,15 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
 
     // 不在 WindowEvent::Moved 中调用 SetWindowPos / set_position，允许用户在主工作区内自由拖动；
     // 若拖出主工作区边界，由定时巡检（guard_tick）将其轻轻拉回工作区内。
+    let app_evt = app.clone();
+    let win_evt = window.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event
             && scale_factor.is_finite()
             && *scale_factor > 0.0
         {
-            POPUP_SCALE_MILLI.store((*scale_factor * 1000.0).round() as u32, Ordering::Release);
+            let area = primary_work_area(&app_evt);
+            resync_popup_geometry(&win_evt, *scale_factor, area);
         }
     });
 
@@ -449,6 +534,9 @@ fn ensure_popup(app: &AppHandle, count: usize) -> Option<WebviewWindow> {
 
 fn close_popup(app: &AppHandle) {
     POPUP_HWND.store(0, Ordering::Release);
+    POPUP_LOGICAL_W.store(POPUP_OUTER_WIDTH as u32, Ordering::Release);
+    POPUP_LOGICAL_H.store(POPUP_OUTER_HEIGHT as u32, Ordering::Release);
+    *LAST_PRIMARY_AREA.lock().unwrap() = None;
     REMOTE_PASSTHROUGH_ACTIVE.store(false, Ordering::Release);
     *HIT_RECT.lock().unwrap() = None;
     #[cfg(target_os = "macos")]
@@ -504,6 +592,13 @@ pub fn start(app: AppHandle, hub: StatusHub) {
                             let _ = app.run_on_main_thread(move || {
                                 if let Some(w) = app_g.get_webview_window(HOST_POPUP_LABEL) {
                                     let area = primary_work_area(&app_g);
+                                    let cur_scale = primary_scale_factor(&app_g);
+                                    let cur_milli = scale_to_milli(cur_scale);
+                                    let prev_milli = LAST_PRIMARY_SCALE_MILLI.load(Ordering::Acquire);
+                                    let prev_area = *LAST_PRIMARY_AREA.lock().unwrap();
+                                    if should_resync_popup_geometry(prev_milli, cur_milli, prev_area, area) {
+                                        resync_popup_geometry(&w, cur_scale, area);
+                                    }
                                     apply_protection(&w, area, true);
                                 }
                             });
@@ -782,5 +877,67 @@ mod tests {
         assert!(should_popup_be_transparent(false, true, false, true, true));
         assert!(should_popup_be_transparent(false, false, false, true, false));
         assert!(should_popup_be_transparent(true, true, false, true, false));
+    }
+
+    #[test]
+    fn popup_resyncs_geometry_on_scale_or_work_area_change() {
+        let area_1080 = WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let area_4k = WorkArea {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2080,
+        };
+        assert!(!should_resync_popup_geometry(
+            1000,
+            1000,
+            Some(area_1080),
+            area_1080
+        ));
+        assert!(should_resync_popup_geometry(
+            1000,
+            1500,
+            Some(area_1080),
+            area_1080
+        ));
+        assert!(should_resync_popup_geometry(
+            1000,
+            1000,
+            Some(area_1080),
+            area_4k
+        ));
+        assert!(should_resync_popup_geometry(1000, 1000, None, area_1080));
+
+        // 模拟防窥切换 DPI 从 1.0 -> 1.5 -> 1.0：按最新逻辑尺寸重算物理位置并始终贴边完整可见
+        let (lw, lh, px_15, py_15) =
+            resync_target(HostPopupDock::BottomRight, 376, 440, 1.5, area_4k);
+        assert_eq!((lw, lh), (376.0, 440.0));
+        assert_eq!(
+            (px_15, py_15),
+            (
+                3840 - (376.0_f64 * 1.5).round() as i32 - (POPUP_MARGIN as f64 * 1.5).round() as i32,
+                2080 - (440.0_f64 * 1.5).round() as i32 - (POPUP_MARGIN as f64 * 1.5).round() as i32
+            )
+        );
+        let (lw2, lh2, px_10, py_10) =
+            resync_target(HostPopupDock::BottomRight, 376, 200, 1.0, area_1080);
+        assert_eq!((lw2, lh2), (376.0, 200.0));
+        assert_eq!(
+            (px_10, py_10),
+            (1920 - 376 - POPUP_MARGIN, 1040 - 200 - POPUP_MARGIN)
+        );
+
+        // 底部居中模式也保持在主工作区内
+        let (_, _, cx, cy) =
+            resync_target(HostPopupDock::BottomCenter, 376, 200, 1.25, area_1080);
+        let phys_w = (376.0_f64 * 1.25).round() as i32;
+        let phys_h = (200.0_f64 * 1.25).round() as i32;
+        assert!(cx >= area_1080.left && cx + phys_w <= area_1080.right);
+        assert!(cy >= area_1080.top && cy + phys_h <= area_1080.bottom);
     }
 }

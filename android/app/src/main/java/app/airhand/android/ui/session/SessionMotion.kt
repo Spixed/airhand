@@ -176,6 +176,7 @@ internal object SessionIcons {
             RadialAction.PC_KEYBOARD -> Glyph.PC_KEYBOARD
             RadialAction.TOGGLE_AUDIO -> Glyph.AUDIO_ON
             RadialAction.RESET_ZOOM -> Glyph.ZOOM_RESET
+            RadialAction.MIDDLE_CLICK -> Glyph.MOUSE
         }
         return get(ctx, g, color, dpSize)
     }
@@ -195,6 +196,7 @@ internal object SessionLabels {
             RadialAction.PC_KEYBOARD -> R.string.radial_action_pc_keyboard
             RadialAction.TOGGLE_AUDIO -> R.string.radial_action_toggle_audio
             RadialAction.RESET_ZOOM -> R.string.radial_action_reset_zoom
+            RadialAction.MIDDLE_CLICK -> R.string.radial_action_middle_click
         },
     )
 
@@ -257,6 +259,7 @@ internal object SessionLabels {
             R.string.g_tap to R.string.g_left_click,
             R.string.g_long_press to R.string.g_drag,
             R.string.g_two_tap to R.string.g_right_click,
+            R.string.g_two_long_press to R.string.g_middle_click,
             R.string.g_two_slide to R.string.g_scroll,
             R.string.g_pinch to R.string.g_zoom,
             R.string.g_three_tap to R.string.g_keyboard,
@@ -267,6 +270,7 @@ internal object SessionLabels {
             R.string.g_two_slide to R.string.g_scroll,
             R.string.g_pinch to R.string.g_zoom_pan,
             R.string.g_two_tap to R.string.g_right_click,
+            R.string.g_two_long_press to R.string.g_middle_click,
             R.string.g_three_tap to R.string.g_keyboard,
         )
         Gestures.Mode.PASSTHROUGH -> listOf(

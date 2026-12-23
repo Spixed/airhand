@@ -16,13 +16,13 @@ import kotlin.math.min
  * * 单指滑动 = 移动指针（慢速精细、快速加速）
  * * 单击 = 左键单击；双击 = 双击
  * * 单指长按（350ms）= 按住左键拖动（选文字、拖窗口）
- * * 双指点击 = 唯一右键；双指拖动 = 滚动（速度、松手后的惯性见 [touchScrollPercent]、[touchScrollFling]）
+ * * 双指点击 = 唯一右键；双指原地长按（350ms）= 按住鼠标中键（松手中键点击，震动后拖动为中键拖拽）；双指拖动 = 滚动（速度、松手后的惯性见 [touchScrollPercent]、[touchScrollFling]）
  * * 双指捏合 = 放大画面（放大后画面跟着指针走）
  *
  * **触屏**（电脑也可以选）：点哪里就是哪里
  * * 单击 = 在那里单击
  * * 单指拖动 = 按住左键拖动
- * * 双指拖动 = 滚动；双指捏合 = 放大 / 移动画面；双指点击 = 唯一右键
+ * * 双指拖动 = 滚动；双指捏合 = 放大 / 移动画面；双指点击 = 唯一右键；双指原地长按（350ms）= 鼠标中键 / 中键拖拽
  *
  * **多点触摸**（被控端是手机，能接收触摸）：每个手指原样传过去，双指缩放、多指手势都作用在对方手机上
  *
@@ -112,16 +112,19 @@ class Gestures(
                 moveOnlyGesture = true
                 timers.cancel(longTimer)
                 longTimer = null
+                timers.cancel(twoLongTimer)
+                twoLongTimer = null
                 timers.cancel(downTimer)
                 downTimer = null
                 pendingDown = false
                 dragging = false
+                endMiddleDrag()
             }
         }
 
-    /** 按着左键拖动着（触屏拖动、触控板的单指长按拖动） */
+    /** 按着左键或中键拖动着（触屏拖动、触控板的单指长按拖动、双指长按中键拖拽） */
     val pressing: Boolean
-        get() = dragging
+        get() = dragging || middleDragging
 
     /** 远端指针（归一化） */
     var cursorX = 0.5f
@@ -169,6 +172,9 @@ class Gestures(
     private var twoLastCy = 0f
     private var twoKind = 0 // 0 未定 1 滚动 2 缩放
     private var twoMoved = false
+    private var twoLongTimer: Any? = null
+    private var twoLongFired = false
+    private var middleDragging = false
     private var maxFingers = 0
     private var wheelAccX = 0f
     private var wheelAccY = 0f
@@ -283,6 +289,8 @@ class Gestures(
         longTimer = null
         maxFingers = max(maxFingers, ps.size)
         if (ps.size >= 3) {
+            timers.cancel(twoLongTimer)
+            twoLongTimer = null
             endDrag()
             kind = Kind.MANY
             return
@@ -301,9 +309,31 @@ class Gestures(
             twoLastCx = cx; twoLastCy = cy; twoLastSpan = span
             twoKind = if (mode == Mode.PASSTHROUGH) 2 else 0
             twoMoved = moved
+            twoLongFired = false
+            middleDragging = false
             wheelAccX = 0f; wheelAccY = 0f
             velX = 0f; velY = 0f
+            timers.cancel(twoLongTimer)
+            twoLongTimer = if (!moved && !moveOnlyGesture && !virtualButtonHeld && mode != Mode.PASSTHROUGH) {
+                timers.after(LONG_PRESS_MS) { onTwoFingerLongPress() }
+            } else {
+                null
+            }
         }
+    }
+
+    private fun onTwoFingerLongPress() {
+        twoLongTimer = null
+        if (kind != Kind.TWO || twoMoved || twoKind != 0 || maxFingers != 2 || moveOnlyGesture || virtualButtonHeld) return
+        if (mode == Mode.PASSTHROUGH || mode == Mode.MULTITOUCH) return
+        twoLongFired = true
+        out.haptic()
+        if (mode == Mode.TOUCH && !relative) {
+            out.toRemote(twoStartCx, twoStartCy)?.let { setCursor(it.first, it.second) }
+            out.move(cursorX, cursorY)
+        }
+        out.button(MIDDLE, true)
+        middleDragging = true
     }
 
     fun move(ps: List<P>, t: Long) {
@@ -396,20 +426,60 @@ class Gestures(
 
     private fun moveTwo(ps: List<P>, t: Long) {
         val (cx, cy, span) = centroid(ps)
+        val dx = cx - twoLastCx
+        val dy = cy - twoLastCy
+        val dt = max(1L, t - lastT)
+        if (middleDragging) {
+            twoMoved = true
+            when (mode) {
+                Mode.TRACKPAD -> {
+                    val (w, h) = out.contentSize()
+                    if (w > 0 && h > 0) {
+                        val speed = hypot(dx, dy) / dt
+                        val gain = accel(speed)
+                        if (relative) {
+                            val g = lookGain ?: gain
+                            out.delta(dx / w * g, dy / h * g)
+                        } else {
+                            setCursor(cursorX + dx / w * gain, cursorY + dy / h * gain)
+                            out.move(cursorX, cursorY)
+                            out.follow()
+                        }
+                    }
+                }
+                Mode.TOUCH -> {
+                    if (relative) {
+                        val (w, h) = out.contentSize()
+                        val g = lookGain ?: 1f
+                        if (w > 0 && h > 0) out.delta(dx / w * g, dy / h * g)
+                    } else {
+                        out.toRemote(cx, cy)?.let {
+                            setCursor(it.first, it.second)
+                            out.move(cursorX, cursorY)
+                        }
+                    }
+                }
+                Mode.PASSTHROUGH, Mode.MULTITOUCH -> {}
+            }
+            twoLastCx = cx; twoLastCy = cy; twoLastSpan = span
+            lastT = t
+            return
+        }
         var enteredScroll = false
         if (twoKind == 0) {
             if (abs(span - twoStartSpan) > slop * 2.5f) {
+                timers.cancel(twoLongTimer)
+                twoLongTimer = null
                 twoKind = 2
                 twoMoved = true
             } else if (hypot(cx - twoStartCx, cy - twoStartCy) > slop) {
+                timers.cancel(twoLongTimer)
+                twoLongTimer = null
                 twoKind = 1
                 twoMoved = true
                 enteredScroll = true
             }
         }
-        val dx = cx - twoLastCx
-        val dy = cy - twoLastCy
-        val dt = max(1L, t - lastT)
         when (twoKind) {
             1 -> {
                 // 自然滚动：内容跟着手指走。手指往下 = 往上滚（滚轮为正）。
@@ -450,6 +520,14 @@ class Gestures(
             return
         }
         if (kind == Kind.TWO && remaining == 1) {
+            timers.cancel(twoLongTimer)
+            twoLongTimer = null
+            if (middleDragging || twoLongFired) {
+                endMiddleDrag()
+                twoLongFired = false
+                kind = Kind.DONE
+                return
+            }
             val tap = !twoMoved && maxFingers == 2 && t - twoStartT < TWO_TAP_MS
             if (tap && !moveOnlyGesture && !virtualButtonHeld) {
                 out.haptic()
@@ -478,6 +556,10 @@ class Gestures(
         }
         timers.cancel(longTimer)
         longTimer = null
+        timers.cancel(twoLongTimer)
+        twoLongTimer = null
+        if (middleDragging) endMiddleDrag()
+        twoLongFired = false
         if (kind == Kind.ONE) {
             if (p.x != lastX || p.y != lastY) moveOne(p, t)
             if (!moveOnlyGesture && !virtualButtonHeld) {
@@ -531,8 +613,11 @@ class Gestures(
         moveOnlyGesture = false
         for (id in touchIds.keys.toList()) touchUp(P(id, touchPos[id]?.first ?: 0f, touchPos[id]?.second ?: 0f), CANCEL)
         timers.cancel(longTimer)
+        timers.cancel(twoLongTimer)
+        twoLongTimer = null
         timers.cancel(downTimer)
         pendingDown = false
+        twoLongFired = false
         endDrag()
         kind = Kind.NONE
     }
@@ -557,6 +642,14 @@ class Gestures(
         if (dragging) {
             out.button(LEFT, false)
             dragging = false
+        }
+        endMiddleDrag()
+    }
+
+    private fun endMiddleDrag() {
+        if (middleDragging) {
+            out.button(MIDDLE, false)
+            middleDragging = false
         }
     }
 
@@ -603,6 +696,7 @@ class Gestures(
         // 和输入事件里的名字一样（Input，JSON 里是 camelCase）
         const val LEFT = Input.LEFT
         const val RIGHT = Input.RIGHT
+        const val MIDDLE = Input.MIDDLE
         const val DOWN = Input.DOWN
         const val MOVE = Input.MOVE
         const val UP = Input.UP

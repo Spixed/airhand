@@ -2,20 +2,28 @@ package app.airhand.android.ui.session
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
@@ -25,6 +33,7 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
+import app.airhand.android.core.ShortcutItem
 import app.airhand.android.core.SystemAction
 import app.airhand.android.data.OrientationMode
 import app.airhand.android.data.RadialAction
@@ -45,6 +54,7 @@ import dev.spixed.motion.LensButton
 import dev.spixed.motion.Level
 import dev.spixed.motion.OptionRow
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -82,7 +92,7 @@ internal class SessionDrawerView(
     private val drawerCard = LinearLayout(context)
     private val railCol = LinearLayout(context)
     private val mainCol = LinearLayout(context)
-    private val contentScroll = ScrollView(context)
+    private val contentScroll = DrawerScrollView(context)
     private val contentHost = LinearLayout(context)
 
     // 顶部状态元素
@@ -370,10 +380,80 @@ internal class SessionDrawerView(
         rebuildContent()
     }
 
+    /** 纵向滚动优先容器：防止 LensButton / ChoiceRail 抢占纵向滑动，同时保留横向 SeekBar 拖动。 */
+    private class DrawerScrollView(context: Context) : ScrollView(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        private var downX = 0f
+        private var downY = 0f
+        private var touchOnSeekBar = false
+        private var seekBarHorizontalLock = false
+        private val locBuf = IntArray(2)
+
+        override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+            // 仅在明确横向拖动 SeekBar 时锁定不拦截；普通按钮按压态允许父容器随时接管纵向翻页
+            if (disallowIntercept && !seekBarHorizontalLock) {
+                return
+            }
+            super.requestDisallowInterceptTouchEvent(disallowIntercept)
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x
+                    downY = ev.y
+                    touchOnSeekBar = isTouchInsideSeekBar(this, ev.rawX, ev.rawY)
+                    seekBarHorizontalLock = false
+                    return super.onInterceptTouchEvent(ev)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(ev.x - downX)
+                    val dy = abs(ev.y - downY)
+                    if (touchOnSeekBar && !seekBarHorizontalLock && dx > touchSlop && dx > dy) {
+                        seekBarHorizontalLock = true
+                        super.requestDisallowInterceptTouchEvent(true)
+                        return false
+                    }
+                    if (seekBarHorizontalLock) {
+                        return false
+                    }
+                    if (dy > touchSlop && dy > dx * 1.15f) {
+                        // 强制接管滚动并让下层按钮收到 ACTION_CANCEL 释放按压态
+                        super.onInterceptTouchEvent(ev)
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    touchOnSeekBar = false
+                    seekBarHorizontalLock = false
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        private fun isTouchInsideSeekBar(view: View, rawX: Float, rawY: Float): Boolean {
+            if (view.visibility != View.VISIBLE) return false
+            if (view is SeekBar) {
+                view.getLocationOnScreen(locBuf)
+                val l = locBuf[0].toFloat()
+                val t = locBuf[1].toFloat()
+                return rawX >= l && rawX <= l + view.width && rawY >= t && rawY <= t + view.height
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    if (isTouchInsideSeekBar(view.getChildAt(i), rawX, rawY)) return true
+                }
+            }
+            return false
+        }
+    }
+
     private fun drawerTargetWidth(): Int {
         val screenW = resources.displayMetrics.widthPixels
-        val desired = NativeUi.dp(context, 344f)
-        val maxW = (screenW - NativeUi.dp(context, 28f)).coerceAtLeast(NativeUi.dp(context, 260f))
+        val isPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val desired = if (isPortrait) NativeUi.dp(context, 376f) else NativeUi.dp(context, 344f)
+        val margin = NativeUi.dp(context, if (isPortrait) 20f else 28f)
+        val maxW = (screenW - margin).coerceAtLeast(NativeUi.dp(context, 260f))
         drawerWidthPx = desired.coerceAtMost(maxW)
         return drawerWidthPx
     }
@@ -960,15 +1040,112 @@ internal class SessionDrawerView(
                 })
                 contentHost.addView(macCard)
             }
-            addLabel(ctx.getString(R.string.menu_shortcuts))
-            val flow = NativeUi.ChipFlowLayout(ctx, 8f, 8f)
-            SessionLabels.combos(os).forEach { combo ->
-                flow.addView(NativeUi.makeChipButton(ctx, ctx.getString(combo.labelRes), scheme, theme, selected = false) {
-                    onSendCombo(combo.codes)
-                    close()
-                })
+            // 唯一快捷键区块：直接读写 Settings.shortcuts（含默认常用项），与输入法横条 100% 互通
+            val customHeader = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(NativeUi.dp(ctx, 2f), NativeUi.dp(ctx, 12f), 0, NativeUi.dp(ctx, 6f))
             }
-            contentHost.addView(flow)
+            customHeader.addView(
+                NativeUi.makeText(ctx, ctx.getString(R.string.menu_shortcuts), 12f, scheme.accent, bold = true),
+                LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f),
+            )
+            val restoreBtn = TextView(ctx).apply {
+                text = ctx.getString(R.string.shortcuts_restore_defaults)
+                setTextColor(scheme.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setPadding(NativeUi.dp(ctx, 8f), NativeUi.dp(ctx, 5f), NativeUi.dp(ctx, 8f), NativeUi.dp(ctx, 5f))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    app.updateSettings { it.copy(shortcuts = ShortcutItem.DEFAULTS) }
+                    Toast.makeText(ctx, R.string.shortcuts_restored, Toast.LENGTH_SHORT).show()
+                    rebuildContent()
+                }
+            }
+            customHeader.addView(restoreBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = NativeUi.dp(ctx, 4f)
+            })
+            val addBtn = TextView(ctx).apply {
+                text = ctx.getString(R.string.shortcuts_add_short_plus)
+                setTextColor(scheme.onAccent)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setPadding(NativeUi.dp(ctx, 10f), NativeUi.dp(ctx, 5f), NativeUi.dp(ctx, 10f), NativeUi.dp(ctx, 5f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = NativeUi.dpf(ctx, 999f)
+                    setColor(scheme.accent)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showShortcutDialog(os, null, -1) }
+            }
+            customHeader.addView(addBtn)
+            contentHost.addView(customHeader)
+
+            val customList = app.settings.value.shortcuts
+            val customCard = makeSectionCard()
+            if (customList.isEmpty()) {
+                customCard.addView(
+                    NativeUi.makeText(ctx, ctx.getString(R.string.shortcuts_empty_hint), 12f, scheme.textSecondary).apply {
+                        setPadding(NativeUi.dp(ctx, 4f), NativeUi.dp(ctx, 8f), NativeUi.dp(ctx, 4f), NativeUi.dp(ctx, 8f))
+                    },
+                )
+            } else {
+                customList.forEachIndexed { idx, item ->
+                    if (idx > 0) customCard.addView(NativeUi.makeDivider(ctx, scheme, 0f))
+                    val row = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(NativeUi.dp(ctx, 4f), NativeUi.dp(ctx, 6f), 0, NativeUi.dp(ctx, 6f))
+                    }
+                    val mainArea = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        isClickable = true
+                        isFocusable = true
+                        setPadding(0, NativeUi.dp(ctx, 4f), NativeUi.dp(ctx, 8f), NativeUi.dp(ctx, 4f))
+                        addView(NativeUi.makeText(ctx, item.label, 13.5f, scheme.textPrimary, bold = true, maxLines = 1))
+                        val comboSummary = item.keys.joinToString(" + ") { shortcutKeyName(it, os) }
+                        val desc = if (item.subtitle.isNotBlank() && item.subtitle != item.label) {
+                            "${item.subtitle} · $comboSummary"
+                        } else {
+                            comboSummary
+                        }
+                        addView(
+                            NativeUi.makeText(ctx, desc, 11f, scheme.textSecondary, mono = true, maxLines = 1).apply {
+                                setPadding(0, NativeUi.dp(ctx, 2f), 0, 0)
+                            },
+                        )
+                        setOnClickListener {
+                            onSendCombo(item.keys)
+                            close()
+                        }
+                        setOnLongClickListener {
+                            showShortcutActionsModal(os, item, idx)
+                            true
+                        }
+                    }
+                    row.addView(mainArea, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+
+                    val editBtn = FrameLayout(ctx).apply {
+                        val sz = NativeUi.dp(ctx, 36f)
+                        layoutParams = LinearLayout.LayoutParams(sz, sz)
+                        isClickable = true
+                        isFocusable = true
+                        contentDescription = ctx.getString(R.string.shortcuts_edit_title)
+                        val icon = checkNotNull(ContextCompat.getDrawable(ctx, R.drawable.ic_edit)).mutate()
+                        DrawableCompat.setTint(icon, scheme.textSecondary)
+                        val iconView = View(ctx).apply { background = icon }
+                        addView(iconView, FrameLayout.LayoutParams(NativeUi.dp(ctx, 18f), NativeUi.dp(ctx, 18f), Gravity.CENTER))
+                        setOnClickListener { showShortcutDialog(os, item, idx) }
+                    }
+                    row.addView(editBtn)
+                    customCard.addView(row)
+                }
+            }
+            contentHost.addView(customCard)
 
             // 屏幕快捷宏按键（无缝挂接现有 GamePage + GameEditor）
             if (os != OsKind.ANDROID && os != OsKind.IOS) {
@@ -1190,5 +1367,554 @@ internal class SessionDrawerView(
         }
         wrap.addView(slider, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         return wrap
+    }
+
+    /** 长按快捷键项弹出原生操作卡片（编辑 / 置顶 / 删除）。 */
+    private fun showShortcutActionsModal(os: OsKind, item: ShortcutItem, index: Int) {
+        val ctx = rootHost.context
+        val overlay = FrameLayout(ctx).apply {
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+        val scrim = View(ctx).apply {
+            setBackgroundColor(0x99000000.toInt())
+            alpha = 0f
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = NativeUi.dp(ctx, 18f)
+            setPadding(p, p, p, p)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = NativeUi.dpf(ctx, 18f)
+                setColor(scheme.surface)
+                setStroke(NativeUi.dp(ctx, 1f).coerceAtLeast(1), scheme.border)
+            }
+            isClickable = true
+            alpha = 0f
+            scaleX = 0.94f
+            scaleY = 0.94f
+        }
+        var closing = false
+        var removed = false
+        val spring = MotionSpring(overlay, MotionPresets.EXPAND_SPEC, 0f) { v ->
+            val clamped = v.coerceIn(0f, 1f)
+            scrim.alpha = clamped
+            card.alpha = clamped
+            val s = 0.94f + 0.06f * v
+            card.scaleX = s
+            card.scaleY = s
+            if (closing && v <= 0.01f && !removed) {
+                removed = true
+                (overlay.parent as? ViewGroup)?.removeView(overlay)
+            }
+        }
+        fun dismiss() {
+            if (closing || removed) return
+            closing = true
+            spring.animateTo(0f)
+        }
+        overlay.setOnClickListener { dismiss() }
+        overlay.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                dismiss()
+                true
+            } else {
+                false
+            }
+        }
+
+        card.addView(NativeUi.makeText(ctx, item.label, 16f, scheme.textPrimary, bold = true))
+        val summary = item.keys.joinToString(" + ") { shortcutKeyName(it, os) }
+        card.addView(
+            NativeUi.makeText(ctx, summary, 11.5f, scheme.textSecondary, mono = true).apply {
+                setPadding(0, NativeUi.dp(ctx, 2f), 0, NativeUi.dp(ctx, 14f))
+            },
+        )
+        card.addView(
+            NativeUi.makeButton(ctx, ctx.getString(R.string.shortcuts_edit_short), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
+                dismiss()
+                showShortcutDialog(os, item, index)
+            },
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = NativeUi.dp(ctx, 8f)
+            },
+        )
+        if (index > 0) {
+            card.addView(
+                NativeUi.makeButton(ctx, ctx.getString(R.string.shortcuts_pin_top), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
+                    app.updateSettings { cur ->
+                        val list = cur.shortcuts.toMutableList()
+                        val idx = list.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: index
+                        if (idx in list.indices && idx > 0) {
+                            val picked = list.removeAt(idx)
+                            list.add(0, picked)
+                        }
+                        cur.copy(shortcuts = list)
+                    }
+                    Toast.makeText(ctx, R.string.shortcuts_pinned, Toast.LENGTH_SHORT).show()
+                    dismiss()
+                    rebuildContent()
+                },
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = NativeUi.dp(ctx, 8f)
+                },
+            )
+        }
+        card.addView(
+            NativeUi.makeButton(ctx, ctx.getString(R.string.delete), scheme, theme, NativeUi.ButtonStyle.DANGER) {
+                app.updateSettings { cur ->
+                    val next = cur.shortcuts.toMutableList()
+                    val removeIdx = next.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: index
+                    if (removeIdx in next.indices) next.removeAt(removeIdx)
+                    cur.copy(shortcuts = next)
+                }
+                Toast.makeText(ctx, R.string.shortcuts_deleted, Toast.LENGTH_SHORT).show()
+                dismiss()
+                rebuildContent()
+            },
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = NativeUi.dp(ctx, 8f)
+            },
+        )
+        card.addView(
+            NativeUi.makeButton(ctx, ctx.getString(R.string.cancel), scheme, theme, NativeUi.ButtonStyle.GHOST) {
+                dismiss()
+            },
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+
+        val maxW = minOf(
+            NativeUi.dp(ctx, 320f),
+            (ctx.resources.displayMetrics.widthPixels - NativeUi.dp(ctx, 48f)).coerceAtLeast(NativeUi.dp(ctx, 240f)),
+        )
+        overlay.addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        overlay.addView(card, LayoutParams(maxW, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        rootHost.addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        overlay.requestFocus()
+        overlay.post { spring.animateTo(1f) }
+    }
+
+    /** 原生新建 / 编辑自定义快捷键模态卡片（复用 MotionSpring 弹簧弹出，无返回箭头）。 */
+    private fun showShortcutDialog(os: OsKind, existing: ShortcutItem?, existingIndex: Int) {
+        val ctx = rootHost.context
+        val isMac = os == OsKind.MAC
+        val modOptions = listOf(
+            "ControlLeft" to "Ctrl",
+            "ShiftLeft" to "Shift",
+            "AltLeft" to "Alt",
+            "MetaLeft" to if (isMac) "⌘" else "Win",
+        )
+        val modSet = LinkedHashSet<String>()
+        var primaryKey: String? = null
+        if (existing != null) {
+            for (k in existing.keys) {
+                when (k) {
+                    "ControlLeft", "ControlRight" -> modSet.add("ControlLeft")
+                    "ShiftLeft", "ShiftRight" -> modSet.add("ShiftLeft")
+                    "AltLeft", "AltRight" -> modSet.add("AltLeft")
+                    "MetaLeft", "MetaRight" -> modSet.add("MetaLeft")
+                    else -> if (primaryKey == null) primaryKey = k
+                }
+            }
+        } else {
+            modSet.add("ControlLeft")
+        }
+
+        val overlay = FrameLayout(ctx).apply {
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+        val scrim = View(ctx).apply {
+            setBackgroundColor(0x99000000.toInt())
+            alpha = 0f
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = NativeUi.dp(ctx, 20f)
+            setPadding(p, p, p, p)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = NativeUi.dpf(ctx, 18f)
+                setColor(scheme.surface)
+                setStroke(NativeUi.dp(ctx, 1f).coerceAtLeast(1), scheme.border)
+            }
+            isClickable = true
+            isFocusable = true
+            alpha = 0f
+            scaleX = 0.94f
+            scaleY = 0.94f
+            translationY = NativeUi.dpf(ctx, 16f)
+        }
+        var closing = false
+        var removed = false
+        val spring = MotionSpring(overlay, MotionPresets.EXPAND_SPEC, 0f) { v ->
+            val clamped = v.coerceIn(0f, 1f)
+            scrim.alpha = clamped
+            card.alpha = clamped
+            val s = 0.94f + 0.06f * v
+            card.scaleX = s
+            card.scaleY = s
+            card.translationY = NativeUi.dpf(ctx, 16f) * (1f - v)
+            if (closing && v <= 0.01f && !removed) {
+                removed = true
+                (overlay.parent as? ViewGroup)?.removeView(overlay)
+            }
+        }
+        fun dismiss() {
+            if (closing || removed) return
+            closing = true
+            spring.animateTo(0f)
+        }
+        overlay.setOnClickListener { dismiss() }
+        overlay.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                dismiss()
+                true
+            } else {
+                false
+            }
+        }
+
+        val innerCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        innerCol.addView(
+            NativeUi.makeText(
+                ctx,
+                ctx.getString(if (existing == null) R.string.shortcuts_new_title else R.string.shortcuts_edit_title),
+                17f,
+                scheme.textPrimary,
+                bold = true,
+            ),
+        )
+
+        // 名称输入框
+        val nameInput = EditText(ctx).apply {
+            setText(existing?.label.orEmpty())
+            hint = ctx.getString(R.string.shortcuts_name_optional_hint)
+            setTextColor(scheme.textPrimary)
+            setHintTextColor(QingwanPalette.withAlpha(scheme.textSecondary, 0.72f))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            setPadding(NativeUi.dp(ctx, 12f), NativeUi.dp(ctx, 10f), NativeUi.dp(ctx, 12f), NativeUi.dp(ctx, 10f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = NativeUi.dpf(ctx, 10f)
+                setColor(scheme.surfaceRaised)
+                setStroke(NativeUi.dp(ctx, 1f).coerceAtLeast(1), scheme.border)
+            }
+        }
+        innerCol.addView(nameInput, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = NativeUi.dp(ctx, 14f)
+        })
+
+        // 预览文本
+        val previewTv = NativeUi.makeText(ctx, "", 12f, scheme.accent, bold = true, mono = true)
+        fun updatePreview() {
+            val keys = modOptions.map { it.first }.filter { it in modSet } + listOfNotNull(primaryKey)
+            val txt = if (keys.isEmpty()) ctx.getString(R.string.shortcuts_primary_key_none) else keys.joinToString(" + ") { shortcutKeyName(it, os) }
+            previewTv.text = ctx.getString(R.string.shortcuts_preview_label, txt)
+        }
+
+        // 修饰键勾选（Ctrl / Shift / Alt / Win）
+        innerCol.addView(
+            NativeUi.makeText(ctx, ctx.getString(R.string.shortcuts_modifiers_label), 12f, scheme.textSecondary, bold = true).apply {
+                setPadding(0, NativeUi.dp(ctx, 14f), 0, NativeUi.dp(ctx, 6f))
+            },
+        )
+        val modFlow = NativeUi.ChipFlowLayout(ctx, 8f, 8f)
+        val modChips = HashMap<String, LensButton>()
+        for ((code, label) in modOptions) {
+            lateinit var chip: LensButton
+            chip = NativeUi.makeChipButton(ctx, label, scheme, theme, selected = code in modSet) {
+                if (!modSet.add(code)) modSet.remove(code)
+                NativeUi.styleChipButton(chip, code in modSet, scheme, theme)
+                updatePreview()
+            }
+            modChips[code] = chip
+            modFlow.addView(chip)
+        }
+        innerCol.addView(modFlow)
+
+        // 主键选择行
+        innerCol.addView(
+            NativeUi.makeText(ctx, ctx.getString(R.string.shortcuts_primary_key_label), 12f, scheme.textSecondary, bold = true).apply {
+                setPadding(0, NativeUi.dp(ctx, 14f), 0, NativeUi.dp(ctx, 6f))
+            },
+        )
+        val primaryKeyValueTv = NativeUi.makeText(ctx, "", 13.5f, scheme.textPrimary, bold = true, mono = true)
+        fun updatePrimaryLabel() {
+            primaryKeyValueTv.text = primaryKey?.let { shortcutKeyName(it, os) } ?: ctx.getString(R.string.shortcuts_primary_key_none)
+        }
+        updatePrimaryLabel()
+        updatePreview()
+
+        val primaryKeyRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(NativeUi.dp(ctx, 12f), NativeUi.dp(ctx, 11f), NativeUi.dp(ctx, 12f), NativeUi.dp(ctx, 11f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = NativeUi.dpf(ctx, 10f)
+                setColor(scheme.surfaceRaised)
+                setStroke(NativeUi.dp(ctx, 1f).coerceAtLeast(1), scheme.border)
+            }
+            addView(primaryKeyValueTv, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            val chev = checkNotNull(ContextCompat.getDrawable(ctx, R.drawable.ic_chevron_down)).mutate()
+            DrawableCompat.setTint(chev, scheme.textSecondary)
+            addView(View(ctx).apply { background = chev }, LinearLayout.LayoutParams(NativeUi.dp(ctx, 18f), NativeUi.dp(ctx, 18f)))
+            setOnClickListener {
+                showPrimaryKeyPicker(os, primaryKey) { picked ->
+                    primaryKey = picked
+                    updatePrimaryLabel()
+                    updatePreview()
+                }
+            }
+        }
+        innerCol.addView(primaryKeyRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        innerCol.addView(previewTv, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = NativeUi.dp(ctx, 12f)
+            bottomMargin = NativeUi.dp(ctx, 16f)
+        })
+
+        // 按钮行
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        if (existing != null) {
+            val delBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.delete), scheme, theme, NativeUi.ButtonStyle.DANGER) {
+                app.updateSettings { cur ->
+                    val next = cur.shortcuts.toMutableList()
+                    val removeIdx = next.indexOfFirst { it.id == existing.id }.takeIf { it >= 0 } ?: existingIndex
+                    if (removeIdx in next.indices) next.removeAt(removeIdx)
+                    cur.copy(shortcuts = next)
+                }
+                Toast.makeText(ctx, R.string.shortcuts_deleted, Toast.LENGTH_SHORT).show()
+                dismiss()
+                rebuildContent()
+            }
+            btnRow.addView(delBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = NativeUi.dp(ctx, 8f)
+            })
+        }
+        val cancelBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.cancel), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
+            dismiss()
+        }
+        val saveBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.save), scheme, theme, NativeUi.ButtonStyle.PRIMARY) {
+            val keys = (modOptions.map { it.first }.filter { it in modSet } + listOfNotNull(primaryKey)).distinct().take(ShortcutItem.MAX_KEYS)
+            if (keys.isEmpty()) {
+                Toast.makeText(ctx, R.string.shortcuts_need_key, Toast.LENGTH_SHORT).show()
+                return@makeButton
+            }
+            val rawName = nameInput.text?.toString()?.trim().orEmpty().take(24)
+            val label = rawName.ifEmpty { keys.joinToString("+") { shortcutKeyName(it, os) } }
+            val updated = ShortcutItem(
+                id = existing?.id ?: "custom_${System.currentTimeMillis()}",
+                label = label,
+                keys = keys,
+                subtitle = existing?.takeIf { it.label == label }?.subtitle.orEmpty(),
+            )
+            app.updateSettings { cur ->
+                val list = cur.shortcuts.toMutableList()
+                if (existing != null) {
+                    val idx = list.indexOfFirst { it.id == existing.id }.takeIf { it >= 0 } ?: existingIndex
+                    if (idx in list.indices) list[idx] = updated else list.add(updated)
+                } else {
+                    list.add(updated)
+                }
+                cur.copy(shortcuts = list)
+            }
+            Toast.makeText(ctx, R.string.shortcuts_saved, Toast.LENGTH_SHORT).show()
+            dismiss()
+            rebuildContent()
+        }
+        btnRow.addView(cancelBtn, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = NativeUi.dp(ctx, 8f)
+        })
+        btnRow.addView(saveBtn, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        innerCol.addView(btnRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        val scrollWrap = ScrollView(ctx).apply {
+            isVerticalScrollBarEnabled = false
+            addView(innerCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        card.addView(scrollWrap, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        val maxW = minOf(
+            NativeUi.dp(ctx, 400f),
+            (ctx.resources.displayMetrics.widthPixels - NativeUi.dp(ctx, 40f)).coerceAtLeast(NativeUi.dp(ctx, 270f)),
+        )
+        overlay.addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        overlay.addView(card, LayoutParams(maxW, LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+            val m = NativeUi.dp(ctx, 20f)
+            setMargins(m, m, m, m)
+        })
+        rootHost.addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        overlay.requestFocus()
+        overlay.post { spring.animateTo(1f) }
+    }
+
+    /** 原生主键选择弹窗（分组网格，无返回箭头）。 */
+    private fun showPrimaryKeyPicker(os: OsKind, current: String?, onPicked: (String?) -> Unit) {
+        val ctx = rootHost.context
+        val overlay = FrameLayout(ctx).apply {
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+        val scrim = View(ctx).apply {
+            setBackgroundColor(0x99000000.toInt())
+            alpha = 0f
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = NativeUi.dp(ctx, 18f)
+            setPadding(p, p, p, p)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = NativeUi.dpf(ctx, 18f)
+                setColor(scheme.surface)
+                setStroke(NativeUi.dp(ctx, 1f).coerceAtLeast(1), scheme.border)
+            }
+            isClickable = true
+            alpha = 0f
+            scaleX = 0.94f
+            scaleY = 0.94f
+        }
+        var closing = false
+        var removed = false
+        val spring = MotionSpring(overlay, MotionPresets.EXPAND_SPEC, 0f) { v ->
+            val clamped = v.coerceIn(0f, 1f)
+            scrim.alpha = clamped
+            card.alpha = clamped
+            val s = 0.94f + 0.06f * v
+            card.scaleX = s
+            card.scaleY = s
+            if (closing && v <= 0.01f && !removed) {
+                removed = true
+                (overlay.parent as? ViewGroup)?.removeView(overlay)
+            }
+        }
+        fun dismiss() {
+            if (closing || removed) return
+            closing = true
+            spring.animateTo(0f)
+        }
+        overlay.setOnClickListener { dismiss() }
+        overlay.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                dismiss()
+                true
+            } else {
+                false
+            }
+        }
+
+        card.addView(
+            NativeUi.makeText(ctx, ctx.getString(R.string.shortcuts_pick_key_title), 16f, scheme.textPrimary, bold = true).apply {
+                setPadding(0, 0, 0, NativeUi.dp(ctx, 10f))
+            },
+        )
+        val scroll = ScrollView(ctx)
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+
+        val noneFlow = NativeUi.ChipFlowLayout(ctx, 6f, 6f)
+        noneFlow.addView(NativeUi.makeChipButton(ctx, ctx.getString(R.string.shortcuts_primary_key_none), scheme, theme, selected = current == null) {
+            onPicked(null)
+            dismiss()
+        })
+        body.addView(noneFlow)
+
+        for ((groupLabel, codes) in SHORTCUT_KEY_GROUPS) {
+            body.addView(
+                NativeUi.makeText(ctx, groupLabel, 11.5f, scheme.accent, bold = true).apply {
+                    setPadding(0, NativeUi.dp(ctx, 12f), 0, NativeUi.dp(ctx, 6f))
+                },
+            )
+            val flow = NativeUi.ChipFlowLayout(ctx, 6f, 6f)
+            for (code in codes) {
+                flow.addView(NativeUi.makeChipButton(ctx, shortcutKeyName(code, os), scheme, theme, selected = code == current) {
+                    onPicked(code)
+                    dismiss()
+                })
+            }
+            body.addView(flow)
+        }
+        scroll.addView(body)
+        val maxH = (ctx.resources.displayMetrics.heightPixels * 0.56f).roundToInt().coerceAtLeast(NativeUi.dp(ctx, 220f))
+        card.addView(scroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, maxH))
+
+        card.addView(
+            NativeUi.makeButton(ctx, ctx.getString(R.string.cancel), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
+                dismiss()
+            },
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = NativeUi.dp(ctx, 12f)
+            },
+        )
+
+        val maxW = minOf(
+            NativeUi.dp(ctx, 420f),
+            (ctx.resources.displayMetrics.widthPixels - NativeUi.dp(ctx, 36f)).coerceAtLeast(NativeUi.dp(ctx, 260f)),
+        )
+        overlay.addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        overlay.addView(card, LayoutParams(maxW, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        rootHost.addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        overlay.requestFocus()
+        overlay.post { spring.animateTo(1f) }
+    }
+
+    private fun shortcutKeyName(code: String, os: OsKind): String = when (code) {
+        "ControlLeft", "ControlRight" -> "Ctrl"
+        "ShiftLeft", "ShiftRight" -> "Shift"
+        "AltLeft", "AltRight" -> "Alt"
+        "MetaLeft", "MetaRight" -> if (os == OsKind.MAC) "⌘" else "Win"
+        "Escape" -> "Esc"
+        "CapsLock" -> "Caps Lock"
+        "PrintScreen" -> "PrtSc"
+        "ScrollLock" -> "ScrLK"
+        "Backspace" -> "Backspace"
+        "Delete" -> "Del"
+        "Insert" -> "Ins"
+        "PageUp" -> "PgUp"
+        "PageDown" -> "PgDn"
+        "Backquote" -> "`"
+        "Minus" -> "-"
+        "Equal" -> "="
+        "BracketLeft" -> "["
+        "BracketRight" -> "]"
+        "Backslash" -> "\\"
+        "Semicolon" -> ";"
+        "Quote" -> "'"
+        "Comma" -> ","
+        "Period" -> "."
+        "Slash" -> "/"
+        "ArrowUp" -> "↑"
+        "ArrowDown" -> "↓"
+        "ArrowLeft" -> "←"
+        "ArrowRight" -> "→"
+        else -> when {
+            code.startsWith("Key") -> code.removePrefix("Key")
+            code.startsWith("Digit") -> code.removePrefix("Digit")
+            code.startsWith("Numpad") -> "Num" + code.removePrefix("Numpad")
+            else -> code
+        }
+    }
+
+    companion object {
+        private val SHORTCUT_KEY_GROUPS = listOf(
+            "Common" to listOf("Escape", "Tab", "Enter", "Space", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "CapsLock", "PrintScreen", "Pause"),
+            "Arrows" to listOf("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"),
+            "Letters" to ('A'..'Z').map { "Key$it" },
+            "Digits" to ('0'..'9').map { "Digit$it" },
+            "F1–F12" to (1..12).map { "F$it" },
+            "Symbols" to listOf("Backquote", "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Comma", "Period", "Slash"),
+        )
     }
 }

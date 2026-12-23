@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import app.airhand.android.R
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
+import app.airhand.android.ui.session.MotionSpring
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
 import dev.spixed.motion.ChoiceRail
@@ -469,6 +470,152 @@ internal object NativeUi {
         }
     }
 
+    /** 纯原生模态确认弹窗句柄（无左上角返回箭头，复用 MotionSpring 弹簧弹出 + 暗遮罩）。 */
+    class ConfirmSheet internal constructor(
+        private val rootHost: FrameLayout,
+        dark: Boolean,
+        title: String,
+        body: String,
+        confirmLabel: String,
+        destructive: Boolean,
+        onConfirm: () -> Unit,
+    ) {
+        private val ctx = rootHost.context
+        private val scheme = QingwanPalette.resolve(dark)
+        private val theme = MotionPresets.componentThemeFor(dark)
+        private val closedCallbacks = ArrayList<Runnable>()
+        private var closing = false
+        private var removed = false
+        private var progress = 0f
+
+        private val overlay = FrameLayout(ctx).apply {
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnClickListener { dismiss() }
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
+                    dismiss()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        private val scrim = View(ctx).apply {
+            setBackgroundColor(QingwanPalette.withAlpha(0xFF000000.toInt(), if (dark) 0.56f else 0.34f))
+            alpha = 0f
+            isClickable = false
+        }
+        private val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val padH = dp(ctx, 22f)
+            val padV = dp(ctx, 20f)
+            setPadding(padH, padV, padH, padV)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpf(ctx, 18f)
+                setColor(scheme.surface)
+                setStroke(dp(ctx, 1f).coerceAtLeast(1), scheme.border)
+            }
+            isClickable = true
+            isFocusable = true
+            alpha = 0f
+            scaleX = 0.94f
+            scaleY = 0.94f
+            translationY = dpf(ctx, 16f)
+        }
+        private val spring = MotionSpring(overlay, MotionPresets.EXPAND_SPEC, 0f) { v ->
+            progress = v.coerceIn(0f, 1.04f)
+            val clamped = progress.coerceIn(0f, 1f)
+            scrim.alpha = clamped
+            card.alpha = clamped
+            val scale = 0.94f + 0.06f * progress
+            card.scaleX = scale
+            card.scaleY = scale
+            card.translationY = dpf(ctx, 16f) * (1f - progress)
+            if (closing && progress <= 0.01f) {
+                finishRemove()
+            }
+        }
+
+        init {
+            overlay.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+            card.addView(
+                makeText(ctx, title, 17f, scheme.textPrimary, bold = true),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+            card.addView(
+                makeText(ctx, body, 14f, scheme.textSecondary).apply {
+                    setPadding(0, dp(ctx, 10f), 0, dp(ctx, 22f))
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+            val buttons = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            val cancelBtn = makeButton(ctx, ctx.getString(R.string.cancel), scheme, theme, ButtonStyle.SECONDARY) {
+                dismiss()
+            }
+            val confirmBtn = makeButton(
+                ctx,
+                confirmLabel,
+                scheme,
+                theme,
+                if (destructive) ButtonStyle.DANGER else ButtonStyle.PRIMARY,
+            ) {
+                dismiss()
+                onConfirm()
+            }
+            buttons.addView(cancelBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(ctx, 10f)
+            })
+            buttons.addView(confirmBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            card.addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            val maxCardW = minOf(
+                dp(ctx, 380f),
+                (ctx.resources.displayMetrics.widthPixels - dp(ctx, 48f)).coerceAtLeast(dp(ctx, 260f)),
+            )
+            overlay.addView(card, FrameLayout.LayoutParams(maxCardW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+                val m = dp(ctx, 24f)
+                setMargins(m, m, m, m)
+            })
+        }
+
+        fun show() {
+            if (overlay.parent == null) {
+                rootHost.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            overlay.requestFocus()
+            overlay.post { spring.animateTo(1f) }
+        }
+
+        fun dismiss() {
+            if (closing || removed) return
+            closing = true
+            spring.animateTo(0f)
+        }
+
+        fun onClosed(action: Runnable) {
+            if (removed) action.run() else closedCallbacks += action
+        }
+
+        fun onClosed(action: () -> Unit) = onClosed(Runnable { action() })
+
+        private fun finishRemove() {
+            if (removed) return
+            removed = true
+            spring.stop()
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
+            val callbacks = closedCallbacks.toList()
+            closedCallbacks.clear()
+            callbacks.forEach { it.run() }
+        }
+    }
+
     fun showConfirmSheet(
         rootHost: FrameLayout,
         dark: Boolean,
@@ -477,40 +624,8 @@ internal object NativeUi {
         confirmLabel: String,
         destructive: Boolean = false,
         onConfirm: () -> Unit,
-    ): FormSheet {
-        val ctx = rootHost.context
-        val scheme = QingwanPalette.resolve(dark)
-        val theme = MotionPresets.componentThemeFor(dark)
-        val sheet = FormSheet(rootHost, theme, title, scheme.surface, scheme.textPrimary, scheme.accent)
-        sheet.fitContent(true)
-
-        val content = sheet.content()
-        val bodyView = makeText(ctx, body, 14f, scheme.textSecondary)
-        bodyView.setPadding(0, dp(ctx, 8f), 0, dp(ctx, 20f))
-        content.addView(bodyView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        val buttons = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-        }
-        val cancelBtn = makeButton(ctx, ctx.getString(R.string.cancel), scheme, theme, ButtonStyle.SECONDARY) {
-            sheet.dismiss()
-        }
-        val confirmBtn = makeButton(
-            ctx,
-            confirmLabel,
-            scheme,
-            theme,
-            if (destructive) ButtonStyle.DANGER else ButtonStyle.PRIMARY,
-        ) {
-            sheet.dismiss()
-            onConfirm()
-        }
-        buttons.addView(cancelBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(ctx, 10f)
-        })
-        buttons.addView(confirmBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        content.addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    ): ConfirmSheet {
+        val sheet = ConfirmSheet(rootHost, dark, title, body, confirmLabel, destructive, onConfirm)
         sheet.show()
         return sheet
     }

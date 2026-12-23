@@ -106,7 +106,8 @@ enum class RadialAction(val id: String) {
     TOGGLE_TOUCH_MODE("toggle_touch_mode"),
     PC_KEYBOARD("pc_keyboard"),
     TOGGLE_AUDIO("toggle_audio"),
-    RESET_ZOOM("reset_zoom");
+    RESET_ZOOM("reset_zoom"),
+    MIDDLE_CLICK("middle_click");
 
     companion object {
         fun of(id: String?, fallback: RadialAction) = entries.firstOrNull { it.id == id } ?: fallback

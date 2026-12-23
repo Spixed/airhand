@@ -88,7 +88,6 @@ import app.airhand.android.host.SessionKeepAliveService
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.phone.NativeUi
 import app.airhand.android.ui.theme.AirhandTheme
-import dev.spixed.motion.FormSheet
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -126,7 +125,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private var statusView: SessionStatusView? = null
     private var tipsHost: FrameLayout? = null
     private var gameComposeOverlay: ComposeView? = null
-    private var confirmExitSheet: FormSheet? = null
+    private var confirmExitSheet: NativeUi.ConfirmSheet? = null
 
     // 手机端会话 UI 状态
     private var panelMode: KeyboardPanelMode = KeyboardPanelMode.CLOSED
@@ -568,6 +567,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             down = st.radialDown,
         )
         drawerView?.setSide(st.edgeHandleAtEnd)
+        keyboardView?.setShortcuts(st.shortcuts)
         updateOsdAndHeader(s)
     }
 
@@ -693,7 +693,13 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                     host.removeAllViews()
                     host.addView(
                         GestureTipsOverlay(this, view.gestures.mode) {
+                            val showEdgeTipAfter = EDGE_HANDLE_TIP !in app.settings.value.tipsSeen
                             app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
+                            if (showEdgeTipAfter) {
+                                edgeMenu?.showEdgeTip {
+                                    app.updateSettings { it.copy(tipsSeen = it.tipsSeen + EDGE_HANDLE_TIP) }
+                                }
+                            }
                         },
                         FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
                     )
@@ -785,7 +791,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private fun isRadialActionEnabled(s: RemoteSession, action: RadialAction): Boolean = when (action) {
         RadialAction.EXIT_REMOTE -> true
         RadialAction.TOGGLE_AUDIO -> true
-        RadialAction.KEYBOARD, RadialAction.PC_KEYBOARD, RadialAction.VIRTUAL_MOUSE, RadialAction.TOGGLE_TOUCH_MODE ->
+        RadialAction.KEYBOARD, RadialAction.PC_KEYBOARD, RadialAction.VIRTUAL_MOUSE, RadialAction.TOGGLE_TOUCH_MODE, RadialAction.MIDDLE_CLICK ->
             s.canControl.value
         RadialAction.PRIVACY_MODE -> s.canControl.value && s.privacyState.value?.usable == true
         RadialAction.RESET_ZOOM -> view.zoomed
@@ -831,6 +837,14 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             }
             RadialAction.RESET_ZOOM -> {
                 view.fit()
+            }
+            RadialAction.MIDDLE_CLICK -> {
+                if (s.canControl.value) {
+                    view.triggerVirtualMiddleClickRipple()
+                    s.input(listOf(Input.button(Input.MIDDLE, true), Input.button(Input.MIDDLE, false)), true)
+                } else {
+                    showUnavailableRadialHint(s, action)
+                }
             }
         }
     }
@@ -1065,6 +1079,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     companion object {
         private const val PRIVACY_NOTICE = "privacy"
+        private const val EDGE_HANDLE_TIP = "edge_handle_tip"
         private const val HOST_BLUR_DEBOUNCE_MS = 400L
     }
 }

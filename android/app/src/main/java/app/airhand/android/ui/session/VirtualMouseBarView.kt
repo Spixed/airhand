@@ -9,12 +9,14 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.LinearLayout
 import android.widget.TextView
 import app.airhand.android.R
 import app.airhand.android.controller.Input
 import app.airhand.android.ui.phone.NativeUi
 import app.airhand.android.ui.theme.QingwanPalette
+import kotlin.math.hypot
 
 /**
  * 可选底部虚拟鼠标胶囊（默认关闭，纯实色、零模糊、支持自由拖动定位）。
@@ -212,27 +214,50 @@ internal class VirtualMouseBarView(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupScrollStrip(strip: TextView) {
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        var startX = 0f
+        var startY = 0f
         var lastY = 0f
-        strip.setOnTouchListener { v, e ->
+        var moved = false
+        strip.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    startX = e.rawX
+                    startY = e.rawY
                     lastY = e.rawY
+                    moved = false
                     wheelAcc = 0f
                     styleChip(strip, true)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (!moved && hypot(e.rawX - startX, e.rawY - startY) >= touchSlop) {
+                        moved = true
+                    }
                     val dy = e.rawY - lastY
                     lastY = e.rawY
-                    wheelAcc += dy / density.coerceAtLeast(1f) * 2.2f
-                    val step = (wheelAcc / Gestures.WHEEL_STEP).toInt() * Gestures.WHEEL_STEP
-                    if (step != 0) {
-                        wheelAcc -= step
-                        remoteView.emitWheel(0, step)
+                    if (moved) {
+                        wheelAcc += dy / density.coerceAtLeast(1f) * 2.2f
+                        val step = (wheelAcc / Gestures.WHEEL_STEP).toInt() * Gestures.WHEEL_STEP
+                        if (step != 0) {
+                            wheelAcc -= step
+                            remoteView.emitWheel(0, step)
+                        }
                     }
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
+                    styleChip(strip, false)
+                    wheelAcc = 0f
+                    if (!moved) {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        remoteView.triggerVirtualMiddleClickRipple()
+                        onButton(Input.MIDDLE, true)
+                        onButton(Input.MIDDLE, false)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
                     styleChip(strip, false)
                     wheelAcc = 0f
                     true

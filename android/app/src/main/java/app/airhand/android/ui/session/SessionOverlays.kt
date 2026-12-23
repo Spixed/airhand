@@ -29,7 +29,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * 紧凑左上角纯实色 OSD 状态胶囊（完全穿透触摸，不拦截画布手势）。
+ * 紧凑左上角半透明 OSD 状态胶囊（完全穿透触摸，不拦截画布手势）。
  * - 关（OFF）：隐藏
  * - 简（COMPACT）：紧凑单行（如 `14ms · 60fps · 1.2M`）
  * - 详（DETAILED）：收窄 3 行纵排（延迟/帧率/码率、分辨率/编码/路径、解码耗时/丢包率）
@@ -45,31 +45,31 @@ internal class StatsHudView(context: Context) : LinearLayout(context) {
         gravity = Gravity.START
         isClickable = false
         isFocusable = false
-        val hp = NativeUi.dp(context, 9f)
-        val vp = NativeUi.dp(context, 5f)
+        val hp = NativeUi.dp(context, 7.5f)
+        val vp = NativeUi.dp(context, 3.5f)
         setPadding(hp, vp, hp, vp)
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = NativeUi.dpf(context, 10f)
-            setColor(0xE60E0F11.toInt())
-            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+            cornerRadius = NativeUi.dpf(context, 8f)
+            setColor(0x590E0F11.toInt())
+            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), 0x1FFFFFFF.toInt())
         }
         line1.apply {
-            setTextColor(scheme.textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(0xCCFFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             fontFeatureSettings = "tnum"
         }
         val secondaryStyle: TextView.() -> Unit = {
-            setTextColor(scheme.textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextColor(0x99FFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             fontFeatureSettings = "tnum"
-            setPadding(0, NativeUi.dp(context, 1.5f), 0, 0)
+            setPadding(0, NativeUi.dp(context, 1f), 0, 0)
         }
         line2.apply(secondaryStyle)
         line3.apply(secondaryStyle)
@@ -507,6 +507,18 @@ internal class GestureTipsOverlay(
             listWrap.addView(row)
         }
         card.addView(listWrap)
+        card.addView(NativeUi.makeDivider(context, scheme, 0f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                NativeUi.dp(context, 1f).coerceAtLeast(1),
+            ).apply {
+                topMargin = NativeUi.dp(context, 2f)
+                bottomMargin = NativeUi.dp(context, 10f)
+            }
+        })
+        card.addView(
+            NativeUi.makeText(context, context.getString(R.string.drawer_help_edge_title), 13.5f, scheme.textPrimary, bold = true),
+        )
         card.addView(
             NativeUi.makeText(context, context.getString(R.string.tips_edge_handle), 12f, scheme.textSecondary).apply {
                 setPadding(0, NativeUi.dp(context, 4f), 0, NativeUi.dp(context, 14f))

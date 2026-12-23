@@ -574,6 +574,7 @@
     <string name="g_long_press">单指长按</string>
     <string name="g_tap_then_drag">点一下再按住拖</string>
     <string name="g_two_tap">双指点击</string>
+    <string name="g_two_long_press">双指长按</string>
     <string name="g_two_slide">双指拖动</string>
     <string name="g_pinch">双指捏合</string>
     <string name="g_three_tap">三指点击</string>
@@ -582,6 +583,7 @@
     <string name="g_move_pointer">移动指针</string>
     <string name="g_left_click">左键单击（快速点两下 = 双击）</string>
     <string name="g_right_click">右键</string>
+    <string name="g_middle_click">鼠标中键（震动后可拖动中键拖拽）</string>
     <string name="g_click_there">在手指处单击</string>
     <string name="g_right_click_there">在手指处右键</string>
     <string name="g_drag">按住左键拖动（选文字、拖窗口）</string>
@@ -679,6 +681,7 @@
     <string name="radial_action_pc_keyboard">PC 键盘</string>
     <string name="radial_action_toggle_audio">静音/取消静音</string>
     <string name="radial_action_reset_zoom">复位缩放</string>
+    <string name="radial_action_middle_click">鼠标中键</string>
     <string name="radial_unavailable_view_only">仅观看模式下不可用</string>
     <string name="radial_unavailable_privacy">当前宿主机不支持防窥屏</string>
     <string name="radial_unavailable_zoom">当前画面未缩放</string>
@@ -692,7 +695,7 @@
     <string name="cursor_feedback">指针视觉反馈</string>
     <string name="cursor_feedback_desc">移动时显示十字准星环，点击时播放扩散波纹</string>
     <string name="virtual_mouse_bar">底部虚拟鼠标栏</string>
-    <string name="virtual_mouse_bar_desc">显示可拖动的悬浮胶囊（左键、拖拽锁、右键与滚轮条）</string>
+    <string name="virtual_mouse_bar_desc">显示可拖动的悬浮胶囊（左键、拖拽锁、右键与滚轮条，轻点滚轮条触发中键）</string>
     <string name="vmouse_left">左键</string>
     <string name="vmouse_drag_lock">拖拽锁</string>
     <string name="vmouse_right">右键</string>
@@ -708,4 +711,26 @@
     <string name="drawer_help_edge_title">贴边细线把手</string>
     <string name="drawer_help_edge_desc">单击：抽屉 · 内滑：3 扇区菜单 · 长按：移动位置</string>
     <string name="osd_decode_stall">解码 %1$s · 丢包 %2$s</string>
+    <string name="edge_handle_tip_bubble">单击开抽屉 · 内滑扇形盘</string>
+    <string name="shortcuts_custom_section">自定义快捷键</string>
+    <string name="shortcuts_add_new">+ 新建快捷键</string>
+    <string name="shortcuts_add_short_plus">+ 新建</string>
+    <string name="shortcuts_pin_top">置顶</string>
+    <string name="shortcuts_pinned">已置顶</string>
+    <string name="shortcuts_restored">已恢复默认快捷键</string>
+    <string name="shortcuts_new_title">新建快捷键</string>
+    <string name="shortcuts_edit_title">编辑快捷键</string>
+    <string name="shortcuts_name_optional_hint">名称（留空自动生成）</string>
+    <string name="shortcuts_modifiers_label">修饰键</string>
+    <string name="shortcuts_primary_key_label">主键</string>
+    <string name="shortcuts_primary_key_none">无</string>
+    <string name="shortcuts_pick_key_title">选择主键</string>
+    <string name="shortcuts_preview_label">组合预览：%1$s</string>
+    <string name="shortcuts_empty_hint">暂无自定义快捷键，点击“+ 新建快捷键”添加。</string>
+    <string name="shortcuts_need_key">请至少选择一个修饰键或主键</string>
+    <string name="shortcuts_saved">已保存快捷键</string>
+    <string name="shortcuts_deleted">已删除快捷键</string>
+    <string name="shortcuts_restore_defaults">恢复默认</string>
+    <string name="kb_page_fn_sym">Fn / 符号</string>
+    <string name="kb_page_abc_123">ABC / 123</string>
 </resources>

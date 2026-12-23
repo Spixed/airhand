@@ -75,7 +75,7 @@ class GesturesTest {
     }
 
     private fun p(x: Float, y: Float, id: Int = 0) = Gestures.P(id, x, y)
-    private fun buttons() = log.filter { it.startsWith("left") || it.startsWith("right") }
+    private fun buttons() = log.filter { it.startsWith("left") || it.startsWith("right") || it.startsWith("middle") }
 
     @Before
     fun setUp() {
@@ -558,5 +558,106 @@ class GesturesTest {
         assertTrue("expected wheel events: $log", log.any { it.startsWith("wheel ") })
         assertTrue("must not move cursor while scrolling: $log", log.none { it.startsWith("move ") || it.startsWith("delta ") })
         assertTrue("must not emit buttons: $log", buttons().isEmpty())
+    }
+
+    @Test
+    fun twoFingerLongPressClicksMiddleButton() {
+        var haptics = 0
+        val trackOut = object : Gestures.Out by out {
+            override fun haptic() { haptics++ }
+        }
+        val tg = Gestures(trackOut, timers, slop = 10f)
+        tg.mode = Gestures.Mode.TRACKPAD
+        tg.down(p(200f, 200f), 0)
+        tg.pointerDown(p(320f, 200f, 1), listOf(p(200f, 200f), p(320f, 200f, 1)), 20)
+        timers.advance(Gestures.LONG_PRESS_MS - 10)
+        assertTrue("must not fire early: $log", buttons().isEmpty())
+        timers.advance(10)
+        assertEquals(1, haptics)
+        assertEquals(listOf("middle down"), buttons())
+        assertTrue(tg.pressing)
+        tg.pointerUp(p(320f, 200f, 1), 1, 420)
+        tg.up(p(200f, 200f), 430)
+        assertEquals(listOf("middle down", "middle up"), buttons())
+        assertFalse(tg.pressing)
+    }
+
+    @Test
+    fun twoFingerLongPressThenDragHoldsMiddleButtonAndMovesCursor() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.setCursor(0.5f, 0.5f)
+        g.down(p(200f, 200f), 0)
+        g.pointerDown(p(320f, 200f, 1), listOf(p(200f, 200f), p(320f, 200f, 1)), 20)
+        timers.advance(Gestures.LONG_PRESS_MS)
+        assertEquals(listOf("middle down"), buttons())
+        g.move(listOf(p(260f, 200f), p(380f, 200f, 1)), 400)
+        g.move(listOf(p(320f, 220f), p(440f, 220f, 1)), 450)
+        assertTrue("middle drag must move cursor: $log", log.any { it.startsWith("move ") })
+        assertTrue("middle drag must not scroll or zoom: $log", log.none { it.startsWith("wheel ") || it == "zoom" })
+        g.pointerUp(p(440f, 220f, 1), 1, 500)
+        g.up(p(320f, 220f), 510)
+        assertEquals(listOf("middle down", "middle up"), buttons())
+        assertFalse(g.pressing)
+    }
+
+    @Test
+    fun twoFingerLongPressInTouchModeClicksAndDragsMiddleButton() {
+        g.mode = Gestures.Mode.TOUCH
+        g.down(p(200f, 200f), 0)
+        g.pointerDown(p(400f, 200f, 1), listOf(p(200f, 200f), p(400f, 200f, 1)), 10)
+        timers.advance(Gestures.LONG_PRESS_MS)
+        assertEquals(listOf("middle down"), buttons())
+        g.move(listOf(p(300f, 250f), p(500f, 250f, 1)), 420)
+        assertTrue("touch middle drag must move to centroid: $log", log.contains("move 0.40 0.50"))
+        assertTrue("touch middle drag must not scroll: $log", log.none { it.startsWith("wheel ") })
+        g.pointerUp(p(500f, 250f, 1), 1, 460)
+        g.up(p(300f, 250f), 470)
+        assertEquals(listOf("middle down", "middle up"), buttons())
+    }
+
+    @Test
+    fun twoFingerScrollOrThreeFingerTapCancelsMiddleLongPress() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.down(p(200f, 200f), 0)
+        g.pointerDown(p(320f, 200f, 1), listOf(p(200f, 200f), p(320f, 200f, 1)), 10)
+        g.move(listOf(p(200f, 260f), p(320f, 260f, 1)), 50)
+        timers.advance(Gestures.LONG_PRESS_MS + 100)
+        g.pointerUp(p(320f, 260f, 1), 1, 500)
+        g.up(p(200f, 260f), 510)
+        assertTrue("scroll before 350ms must cancel middle click: $log", buttons().isEmpty())
+        assertTrue("expected wheel events: $log", log.any { it.startsWith("wheel ") })
+
+        log.clear()
+        g.down(p(100f, 100f), 600)
+        g.pointerDown(p(200f, 100f, 1), listOf(p(100f, 100f), p(200f, 100f, 1)), 610)
+        g.pointerDown(p(300f, 100f, 2), listOf(p(100f, 100f), p(200f, 100f, 1), p(300f, 100f, 2)), 620)
+        timers.advance(Gestures.LONG_PRESS_MS + 100)
+        g.pointerUp(p(300f, 100f, 2), 2, 700)
+        g.pointerUp(p(200f, 100f, 1), 1, 710)
+        g.up(p(100f, 100f), 720)
+        assertEquals(listOf("keyboard"), log.filter { it == "keyboard" })
+        assertTrue("3-finger gesture must not trigger middle click: $log", buttons().isEmpty())
+    }
+
+    @Test
+    fun twoFingerLongPressDisabledInPassthroughAndWhileVirtualHeld() {
+        g.mode = Gestures.Mode.PASSTHROUGH
+        g.down(p(200f, 200f), 0)
+        g.pointerDown(p(320f, 200f, 1), listOf(p(200f, 200f), p(320f, 200f, 1)), 10)
+        timers.advance(Gestures.LONG_PRESS_MS + 100)
+        g.pointerUp(p(320f, 200f, 1), 1, 500)
+        g.up(p(200f, 200f), 510)
+        assertTrue("passthrough must not trigger middle click: $log", buttons().isEmpty())
+
+        log.clear()
+        g.mode = Gestures.Mode.TRACKPAD
+        g.virtualButtonHeld = true
+        g.down(p(200f, 200f), 600)
+        g.pointerDown(p(320f, 200f, 1), listOf(p(200f, 200f), p(320f, 200f, 1)), 610)
+        timers.advance(Gestures.LONG_PRESS_MS + 100)
+        g.pointerUp(p(320f, 200f, 1), 1, 1100)
+        g.up(p(200f, 200f), 1110)
+        g.virtualButtonHeld = false
+        assertTrue("virtualButtonHeld must block middle click: $log", buttons().isEmpty())
     }
 }

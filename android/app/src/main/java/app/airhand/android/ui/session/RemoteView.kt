@@ -144,14 +144,20 @@ class RemoteView(
 
         override fun button(button: String, down: Boolean) {
             if (!canControl) return
-            if (down && (button == Input.LEFT || button == Input.RIGHT) && this@RemoteView.trackpadRippleEnabled) {
-                overlay.rippleAtCursor(button == Input.RIGHT)
+            if (down) {
+                when {
+                    button == Input.MIDDLE -> overlay.rippleAtCursor(RIPPLE_MIDDLE_COLOR)
+                    (button == Input.LEFT || button == Input.RIGHT) && this@RemoteView.trackpadRippleEnabled ->
+                        overlay.rippleAtCursor(if (button == Input.RIGHT) RIPPLE_RIGHT_COLOR else RIPPLE_LEFT_COLOR)
+                }
             }
             host.onInput(listOf(Input.button(button, down)), true)
         }
 
         override fun wheel(dx: Int, dy: Int) {
-            if (canControl) host.onInput(listOf(Input.wheel(dx, dy)), false)
+            if (!canControl) return
+            if (dy != 0) overlay.notifyScroll(dy)
+            host.onInput(listOf(Input.wheel(dx, dy)), false)
         }
         override fun zoom(factor: Float, fx: Float, fy: Float) = zoomBy(factor, fx, fy)
         override fun pan(dx: Float, dy: Float) = panBy(dx, dy)
@@ -161,7 +167,7 @@ class RemoteView(
         }
 
         override fun ripple(x: Float, y: Float) {
-            if (canControl) overlay.ripple(x, y, rightButton = false)
+            if (canControl) overlay.ripple(x, y, RIPPLE_LEFT_COLOR)
         }
 
         override fun toggleKeyboard() {
@@ -508,11 +514,18 @@ class RemoteView(
     }
 
     fun triggerVirtualClickRipple(rightButton: Boolean) {
-        if (canControl) overlay.rippleAtCursor(rightButton)
+        if (canControl) overlay.rippleAtCursor(if (rightButton) RIPPLE_RIGHT_COLOR else RIPPLE_LEFT_COLOR)
+    }
+
+    fun triggerVirtualMiddleClickRipple() {
+        if (canControl) overlay.rippleAtCursor(RIPPLE_MIDDLE_COLOR)
     }
 
     fun emitWheel(dx: Int, dy: Int) {
-        if (canControl && (dx != 0 || dy != 0)) host.onInput(listOf(Input.wheel(dx, dy)), true)
+        if (canControl && (dx != 0 || dy != 0)) {
+            if (dy != 0) overlay.notifyScroll(dy)
+            host.onInput(listOf(Input.wheel(dx, dy)), true)
+        }
     }
 
     private var cursor = CursorState()
@@ -637,51 +650,81 @@ class RemoteView(
             lineTo(6.9f, 12.2f); lineTo(12.4f, 12.2f); close()
         }
         private val ripples = ArrayList<Ripple>()
+        private val scrollTriPath = Path()
         private var lastCursorMoveMs = 0L
         private var lastDrawMs = 0L
         private var crosshairProgress = 0f
+        // 滚轮滚动方向提示：-1 向上（高亮上箭头），+1 向下（高亮下箭头），0 未滚动
+        private var scrollDir = 0
+        private var lastScrollMs = 0L
+        private var scrollIndicatorProgress = 0f
 
         fun notifyCursorMoved() {
             lastCursorMoveMs = SystemClock.uptimeMillis()
             if (cursorFeedback) invalidate()
         }
 
-        fun ripple(x: Float, y: Float, rightButton: Boolean = false) {
+        fun notifyScroll(dy: Int) {
+            if (dy == 0) return
+            // 协议约定 dy > 0 为向上滚动，dy < 0 为向下滚动
+            scrollDir = if (dy > 0) -1 else 1
+            lastScrollMs = SystemClock.uptimeMillis()
+            if (cursorFeedback) invalidate()
+        }
+
+        fun ripple(x: Float, y: Float, color: Int = RIPPLE_LEFT_COLOR) {
             if (!cursorFeedback) return
-            ripples += Ripple(x, y, SystemClock.uptimeMillis(), rightButton)
+            ripples += Ripple(x, y, SystemClock.uptimeMillis(), color)
             invalidate()
         }
 
-        fun rippleAtCursor(rightButton: Boolean = false) {
+        fun rippleAtCursor(color: Int = RIPPLE_LEFT_COLOR) {
             if (!cursorFeedback || content.width() <= 0f || content.height() <= 0f) return
             val cx = content.left + gestures.cursorX * content.width()
             val cy = content.top + gestures.cursorY * content.height()
-            ripple(cx, cy, rightButton)
+            ripple(cx, cy, color)
         }
 
         override fun onDraw(canvas: Canvas) {
             val now = SystemClock.uptimeMillis()
             var needsNextFrame = false
 
-            // 点击扩散波纹：340ms 立方缓出，半径 8dp -> 34dp，线宽 2dp，透明度 0.7 -> 0
-            // 左键强调色 #3B82F6，右键琥珀色 #FBBF24
+            // 点击扩散波纹：360ms 立方缓出，半径 8dp -> 34dp，线宽 2.4dp，起始透明度 0.95 -> 0
+            // 叠加同色低透明实心脉冲填充（0.22 -> 0），在纯黑/纯白背景下都清晰醒目
+            // 左键亮晴空蓝 #60A5FA（单圈），右键亮琥珀金 #FCD34D（双圈），中键亮翠绿 #34D399（单圈）
             if (cursorFeedback && ripples.isNotEmpty()) {
                 val it = ripples.iterator()
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 2f * density
                 while (it.hasNext()) {
                     val rp = it.next()
-                    val k = (now - rp.startMs) / 340f
+                    val k = (now - rp.startMs) / RIPPLE_DURATION_MS
                     if (k >= 1f) {
                         it.remove()
                         continue
                     }
                     val inv = 1f - k
                     val eased = 1f - inv * inv * inv
+                    val fade = 1f - eased
                     val radius = (8f + 26f * eased) * density
-                    paint.color = if (rp.rightButton) RIPPLE_RIGHT_COLOR else RIPPLE_LEFT_COLOR
-                    paint.alpha = ((1f - eased) * 0.7f * 255f).toInt().coerceIn(0, 255)
+
+                    // 同色实心脉冲填充
+                    paint.style = Paint.Style.FILL
+                    paint.color = rp.color
+                    paint.alpha = (fade * 0.22f * 255f).toInt().coerceIn(0, 255)
                     canvas.drawCircle(rp.x, rp.y, radius, paint)
+
+                    // 主外圈描边
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 2.4f * density
+                    paint.color = rp.color
+                    paint.alpha = (fade * 0.95f * 255f).toInt().coerceIn(0, 255)
+                    canvas.drawCircle(rp.x, rp.y, radius, paint)
+
+                    // 右键额外绘制内圈形成双圈扩散，色彩 + 形状双重区分
+                    if (rp.color == RIPPLE_RIGHT_COLOR) {
+                        paint.strokeWidth = 1.8f * density
+                        paint.alpha = (fade * 0.80f * 255f).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(rp.x, rp.y, radius * 0.62f, paint)
+                    }
                 }
                 if (ripples.isNotEmpty()) needsNextFrame = true
             } else if (!cursorFeedback && ripples.isNotEmpty()) {
@@ -695,12 +738,13 @@ class RemoteView(
                 val x = content.left + gestures.cursorX * content.width()
                 val y = content.top + gestures.cursorY * content.height()
 
-                // 十字准星环：独立平滑进度 crosshairProgress 连续逼近目标值，移动期间绝不归零闪烁
+                // 十字准星环 + 滚轮方向指示箭头：独立平滑进度连续逼近目标值
                 if (cursorFeedback) {
                     val dtMs = if (lastDrawMs == 0L) 16f else (now - lastDrawMs).coerceIn(1L, 50L).toFloat()
                     lastDrawMs = now
                     val isDragging = gestures.pressing || virtualButtonHeld || mouseButtons != 0
-                    val shouldShow = isDragging || (lastCursorMoveMs > 0L && now - lastCursorMoveMs < CROSSHAIR_IDLE_MS)
+                    val isScrolling = lastScrollMs > 0L && now - lastScrollMs < SCROLL_INDICATOR_IDLE_MS
+                    val shouldShow = isDragging || isScrolling || (lastCursorMoveMs > 0L && now - lastCursorMoveMs < CROSSHAIR_IDLE_MS)
                     val target = if (shouldShow) 1f else 0f
                     val tau = if (target > crosshairProgress) 35f else 70f
                     val step = 1f - kotlin.math.exp(-dtMs / tau)
@@ -709,8 +753,8 @@ class RemoteView(
 
                     val visibleAlpha = crosshairProgress
                     val ringScale = 0.86f + 0.14f * crosshairProgress
+                    val outerR = 11f * density * ringScale
                     if (visibleAlpha > 0.005f) {
-                        val outerR = 11f * density * ringScale
                         val innerR = 4f * density * ringScale
                         paint.style = Paint.Style.STROKE
                         paint.strokeCap = Paint.Cap.ROUND
@@ -728,9 +772,57 @@ class RemoteView(
                         canvas.drawLine(x, y - outerR, x, y - innerR, paint)
                         canvas.drawLine(x, y + innerR, x, y + outerR, paint)
                     }
-                    if (shouldShow || crosshairProgress > 0.005f) needsNextFrame = true
+
+                    // 滚轮滚动方向实心三角（▲ / ▼）：贴圆环外缘约 4dp，宽 8dp、高 5dp，停滚 350ms 后随准星环平滑淡出
+                    val scrollActive = scrollDir != 0 && isScrolling
+                    val sTarget = if (scrollActive) 1f else 0f
+                    val sTau = if (sTarget > scrollIndicatorProgress) 32f else 80f
+                    val sStep = 1f - kotlin.math.exp(-dtMs / sTau)
+                    scrollIndicatorProgress = (scrollIndicatorProgress + (sTarget - scrollIndicatorProgress) * sStep).coerceIn(0f, 1f)
+                    if (abs(sTarget - scrollIndicatorProgress) < 0.005f) {
+                        scrollIndicatorProgress = sTarget
+                        if (!scrollActive) scrollDir = 0
+                    }
+                    if (scrollIndicatorProgress > 0.005f) {
+                        val offset = outerR + 4f * density
+                        val halfW = 4f * density
+                        val triH = 5f * density
+                        paint.style = Paint.Style.FILL_AND_STROKE
+                        paint.strokeWidth = 0.9f * density
+                        paint.strokeJoin = Paint.Join.ROUND
+                        paint.strokeCap = Paint.Cap.ROUND
+
+                        // 上箭头 ▲
+                        val upActive = scrollDir == -1
+                        paint.color = if (upActive) RIPPLE_LEFT_COLOR else Color.WHITE
+                        paint.alpha = (scrollIndicatorProgress * (if (upActive) 0.95f else 0.40f) * 255f).toInt().coerceIn(0, 255)
+                        scrollTriPath.reset()
+                        scrollTriPath.moveTo(x, y - offset - triH)
+                        scrollTriPath.lineTo(x - halfW, y - offset)
+                        scrollTriPath.lineTo(x + halfW, y - offset)
+                        scrollTriPath.close()
+                        canvas.drawPath(scrollTriPath, paint)
+
+                        // 下箭头 ▼
+                        val downActive = scrollDir == 1
+                        paint.color = if (downActive) RIPPLE_LEFT_COLOR else Color.WHITE
+                        paint.alpha = (scrollIndicatorProgress * (if (downActive) 0.95f else 0.40f) * 255f).toInt().coerceIn(0, 255)
+                        scrollTriPath.reset()
+                        scrollTriPath.moveTo(x, y + offset + triH)
+                        scrollTriPath.lineTo(x - halfW, y + offset)
+                        scrollTriPath.lineTo(x + halfW, y + offset)
+                        scrollTriPath.close()
+                        canvas.drawPath(scrollTriPath, paint)
+                    }
+
+                    if (shouldShow || crosshairProgress > 0.005f || scrollActive || scrollIndicatorProgress > 0.005f) {
+                        needsNextFrame = true
+                    }
                 } else {
                     crosshairProgress = 0f
+                    scrollIndicatorProgress = 0f
+                    scrollDir = 0
+                    lastScrollMs = 0L
                     lastDrawMs = 0L
                 }
 
@@ -764,7 +856,7 @@ class RemoteView(
         }
     }
 
-    private data class Ripple(val x: Float, val y: Float, val startMs: Long, val rightButton: Boolean)
+    private data class Ripple(val x: Float, val y: Float, val startMs: Long, val color: Int)
 
     // ───────────────────────────── 触摸 / 鼠标 ─────────────────────────────
 
@@ -1014,8 +1106,12 @@ class RemoteView(
             if (changed and bit != 0) {
                 val isDown = now and bit != 0
                 events += Input.button(name, isDown)
-                if (isDown && (bit == MotionEvent.BUTTON_PRIMARY || bit == MotionEvent.BUTTON_SECONDARY)) {
-                    overlay.rippleAtCursor(bit == MotionEvent.BUTTON_SECONDARY)
+                if (isDown) {
+                    when (bit) {
+                        MotionEvent.BUTTON_PRIMARY -> overlay.rippleAtCursor(RIPPLE_LEFT_COLOR)
+                        MotionEvent.BUTTON_SECONDARY -> overlay.rippleAtCursor(RIPPLE_RIGHT_COLOR)
+                        MotionEvent.BUTTON_TERTIARY -> overlay.rippleAtCursor(RIPPLE_MIDDLE_COLOR)
+                    }
                 }
             }
         }
@@ -1138,9 +1234,12 @@ class RemoteView(
 
     companion object {
         const val MAX_ZOOM = 5f
-        private const val RIPPLE_LEFT_COLOR = 0xFF3B82F6.toInt()
-        private const val RIPPLE_RIGHT_COLOR = 0xFFFBBF24.toInt()
+        private const val RIPPLE_LEFT_COLOR = 0xFF60A5FA.toInt()
+        private const val RIPPLE_RIGHT_COLOR = 0xFFFCD34D.toInt()
+        private const val RIPPLE_MIDDLE_COLOR = 0xFF34D399.toInt()
+        private const val RIPPLE_DURATION_MS = 360f
         private const val CROSSHAIR_IDLE_MS = 550L
+        private const val SCROLL_INDICATOR_IDLE_MS = 350L
         private val MOUSE_BUTTONS = listOf(
             MotionEvent.BUTTON_PRIMARY to Input.LEFT,
             MotionEvent.BUTTON_SECONDARY to Input.RIGHT,

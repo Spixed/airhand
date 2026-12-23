@@ -97,6 +97,30 @@ internal class EdgeRadialMenuView(
     private var radialProgress = 0f
     private var handleActiveProgress = 0f
     private val sectorBoost = FloatArray(3)
+    private var tipVisible = false
+    private var tipAlpha = 0f
+    private var onTipDismissed: (() -> Unit)? = null
+    private val tipPath = Path()
+    private val tipRect = RectF()
+    private val tipSpring = MotionSpring(this, MotionPresets.REVEAL_SPEC, 0f) { v ->
+        tipAlpha = v.coerceIn(0f, 1f)
+        if (!tipVisible && tipAlpha <= 0.01f) {
+            tipAlpha = 0f
+        }
+        invalidate()
+    }
+    private val tipAutoHideRunnable = Runnable {
+        dismissEdgeTip()
+    }
+    private val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.LEFT
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textSize = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP,
+            11.5f,
+            resources.displayMetrics,
+        )
+    }
     private val radialSpring = MotionSpring(this, MotionPresets.EXPAND_SPEC, 0f) { v ->
         radialProgress = v.coerceIn(0f, 1.15f)
         invalidate()
@@ -184,11 +208,36 @@ internal class EdgeRadialMenuView(
         handleVisible = visible
         if (!visible) {
             cancelActiveGesture()
+            dismissEdgeTip()
             ViewCompat.setSystemGestureExclusionRects(this, emptyList())
         } else {
             updateHandleGeometry()
         }
         invalidate()
+    }
+
+    /** 在贴边细线内侧展示一次性引导气泡，4 秒自动淡出或触碰立即消失 */
+    fun showEdgeTip(onDismissed: () -> Unit) {
+        if (tipVisible || !handleVisible) return
+        tipVisible = true
+        onTipDismissed = onDismissed
+        handler.removeCallbacks(tipAutoHideRunnable)
+        tipSpring.animateTo(1f)
+        handler.postDelayed(tipAutoHideRunnable, EDGE_TIP_DURATION_MS)
+        invalidate()
+    }
+
+    fun dismissEdgeTip() {
+        if (!tipVisible && tipAlpha <= 0f) return
+        handler.removeCallbacks(tipAutoHideRunnable)
+        val wasVisible = tipVisible
+        tipVisible = false
+        tipSpring.animateTo(0f)
+        if (wasVisible) {
+            val cb = onTipDismissed
+            onTipDismissed = null
+            cb?.invoke()
+        }
     }
 
     fun isRadialOpen(): Boolean = state == GestureState.RADIAL || radialProgress > 0.02f
@@ -246,12 +295,16 @@ internal class EdgeRadialMenuView(
 
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(longPressRunnable)
+        handler.removeCallbacks(tipAutoHideRunnable)
         super.onDetachedFromWindow()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!handleVisible) return false
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && tipVisible) {
+            dismissEdgeTip()
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (!hitRect.contains(e.x.roundToInt(), e.y.roundToInt())) {
@@ -451,6 +504,68 @@ internal class EdgeRadialMenuView(
         }
         strokePaint.strokeWidth = NativeUi.dpf(context, 1f).coerceAtLeast(1f)
         canvas.drawRoundRect(drawRect, r, r, strokePaint)
+
+        // 3. 一次性贴边指向引导气泡
+        if (tipAlpha > 0.005f) {
+            drawEdgeTipBubble(canvas, tipAlpha)
+        }
+    }
+
+    private fun drawEdgeTipBubble(canvas: Canvas, alphaFrac: Float) {
+        val label = context.getString(R.string.edge_handle_tip_bubble)
+        val padH = 11f * density
+        val padV = 7f * density
+        val textW = tipPaint.measureText(label)
+        val fm = tipPaint.fontMetrics
+        val textH = fm.descent - fm.ascent
+        val bubbleW = textW + padH * 2f
+        val bubbleH = textH + padV * 2f
+        val arrowLen = 6f * density
+        val arrowHalf = 5f * density
+        val gap = 8f * density
+        val cy = handleRect.centerY().coerceIn(
+            safeTop + bubbleH * 0.5f + 8f * density,
+            (height - safeBottom - bottomExtraInset - bubbleH * 0.5f - 8f * density).coerceAtLeast(safeTop + bubbleH * 0.5f + 8f * density),
+        )
+        val top = cy - bubbleH * 0.5f
+        val bottom = cy + bubbleH * 0.5f
+        val left: Float
+        val right: Float
+        if (atEnd) {
+            right = handleRect.left - gap - arrowLen
+            left = (right - bubbleW).coerceAtLeast(safeLeft + 8f * density)
+        } else {
+            left = handleRect.right + gap + arrowLen
+            right = (left + bubbleW).coerceAtMost(width - safeRight - 8f * density)
+        }
+        tipRect.set(left, top, right, bottom)
+        val cr = 10f * density
+
+        // 实色深炭灰气泡 + 强调色细描边 + 指向细线的小三角
+        paint.style = Paint.Style.FILL
+        paint.color = QingwanPalette.withAlpha(0xF51A1C1F.toInt(), alphaFrac * 0.96f)
+        canvas.drawRoundRect(tipRect, cr, cr, paint)
+        strokePaint.color = QingwanPalette.withAlpha(scheme.accent, alphaFrac * 0.9f)
+        strokePaint.strokeWidth = NativeUi.dpf(context, 1.2f)
+        canvas.drawRoundRect(tipRect, cr, cr, strokePaint)
+
+        tipPath.reset()
+        if (atEnd) {
+            tipPath.moveTo(right, cy - arrowHalf)
+            tipPath.lineTo(right + arrowLen, cy)
+            tipPath.lineTo(right, cy + arrowHalf)
+        } else {
+            tipPath.moveTo(left, cy - arrowHalf)
+            tipPath.lineTo(left - arrowLen, cy)
+            tipPath.lineTo(left, cy + arrowHalf)
+        }
+        tipPath.close()
+        paint.color = QingwanPalette.withAlpha(scheme.accent, alphaFrac * 0.95f)
+        canvas.drawPath(tipPath, paint)
+
+        tipPaint.color = scheme.textPrimary
+        tipPaint.alpha = (alphaFrac * 255f).roundToInt().coerceIn(0, 255)
+        canvas.drawText(label, left + padH, cy - (fm.ascent + fm.descent) * 0.5f, tipPaint)
     }
 
     private fun drawRadialArc(canvas: Canvas) {
@@ -579,6 +694,7 @@ internal class EdgeRadialMenuView(
 
     companion object {
         private const val LONG_PRESS_MS = 280L
+        private const val EDGE_TIP_DURATION_MS = 4000L
         private const val MIN_Y_FRAC = 0.08f
         private const val MAX_Y_FRAC = 0.92f
         private const val TOTAL_ARC_DEG = 145f

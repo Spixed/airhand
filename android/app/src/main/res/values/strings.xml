@@ -581,6 +581,7 @@
     <string name="g_long_press">One-finger long press</string>
     <string name="g_tap_then_drag">Tap, then hold and drag</string>
     <string name="g_two_tap">Two-finger tap</string>
+    <string name="g_two_long_press">Two-finger long press</string>
     <string name="g_two_slide">Two-finger drag</string>
     <string name="g_pinch">Pinch</string>
     <string name="g_three_tap">Three-finger tap</string>
@@ -589,6 +590,7 @@
     <string name="g_move_pointer">Move the pointer</string>
     <string name="g_left_click">Click (tap twice to double-click)</string>
     <string name="g_right_click">Right-click</string>
+    <string name="g_middle_click">Middle-click (hold and drag to middle-drag)</string>
     <string name="g_click_there">Click under your finger</string>
     <string name="g_right_click_there">Right-click under your finger</string>
     <string name="g_drag">Drag with the left button (select text, move windows)</string>
@@ -686,6 +688,7 @@
     <string name="radial_action_pc_keyboard">PC keyboard</string>
     <string name="radial_action_toggle_audio">Toggle audio</string>
     <string name="radial_action_reset_zoom">Reset zoom</string>
+    <string name="radial_action_middle_click">Middle-click</string>
     <string name="radial_unavailable_view_only">Unavailable in view-only mode</string>
     <string name="radial_unavailable_privacy">Privacy mode isn\'t available on this host</string>
     <string name="radial_unavailable_zoom">View isn\'t zoomed</string>
@@ -699,7 +702,7 @@
     <string name="cursor_feedback">Cursor visual feedback</string>
     <string name="cursor_feedback_desc">Show a subtle crosshair ring while moving and a ripple ring on clicks</string>
     <string name="virtual_mouse_bar">Bottom virtual mouse bar</string>
-    <string name="virtual_mouse_bar_desc">Show a draggable floating pill with Left, Drag Lock, Right, and a scroll strip</string>
+    <string name="virtual_mouse_bar_desc">Show a draggable floating pill with Left, Drag Lock, Right, and a scroll strip (tap strip for middle-click)</string>
     <string name="vmouse_left">Left</string>
     <string name="vmouse_drag_lock">Drag lock</string>
     <string name="vmouse_right">Right</string>
@@ -715,4 +718,26 @@
     <string name="drawer_help_edge_title">Edge handle</string>
     <string name="drawer_help_edge_desc">Tap: drawer · Swipe inward: 3-sector menu · Long press: move</string>
     <string name="osd_decode_stall">Dec %1$s · Loss %2$s</string>
+    <string name="edge_handle_tip_bubble">Tap for menu · Swipe in for quick arc</string>
+    <string name="shortcuts_custom_section">Custom shortcuts</string>
+    <string name="shortcuts_add_new">+ New shortcut</string>
+    <string name="shortcuts_add_short_plus">+ New</string>
+    <string name="shortcuts_pin_top">Pin to top</string>
+    <string name="shortcuts_pinned">Pinned to top</string>
+    <string name="shortcuts_restored">Default shortcuts restored</string>
+    <string name="shortcuts_new_title">New shortcut</string>
+    <string name="shortcuts_edit_title">Edit shortcut</string>
+    <string name="shortcuts_name_optional_hint">Name (auto-filled if empty)</string>
+    <string name="shortcuts_modifiers_label">Modifiers</string>
+    <string name="shortcuts_primary_key_label">Primary key</string>
+    <string name="shortcuts_primary_key_none">None</string>
+    <string name="shortcuts_pick_key_title">Choose primary key</string>
+    <string name="shortcuts_preview_label">Preview: %1$s</string>
+    <string name="shortcuts_empty_hint">No custom shortcuts yet. Tap “+ New shortcut” to add one.</string>
+    <string name="shortcuts_need_key">Select at least one modifier or primary key</string>
+    <string name="shortcuts_saved">Shortcut saved</string>
+    <string name="shortcuts_deleted">Shortcut deleted</string>
+    <string name="shortcuts_restore_defaults">Restore defaults</string>
+    <string name="kb_page_fn_sym">Fn / Sym</string>
+    <string name="kb_page_abc_123">ABC / 123</string>
 </resources>
