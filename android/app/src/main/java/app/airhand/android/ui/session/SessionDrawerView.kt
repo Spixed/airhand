@@ -2,16 +2,19 @@ package app.airhand.android.ui.session
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -85,13 +88,19 @@ internal class SessionDrawerView(
     enum class Tab { COMMON, MEDIA, CONTROLS, SHORTCUTS, HELP }
 
     private val app = AirhandApp.instance
-    private val scheme = QingwanPalette.Dark
-    private val theme = MotionPresets.darkComponentTheme
+    private var scheme = QingwanPalette.Dark
+    private var theme = MotionPresets.darkComponentTheme
 
     private val scrim = View(context)
     private val drawerCard = LinearLayout(context)
     private val railCol = LinearLayout(context)
+    private val railCloseBtn = FrameLayout(context)
+    private val railCloseIcon = View(context)
+    private val railCloseDivider = View(context)
     private val mainCol = LinearLayout(context)
+    private val header = LinearLayout(context)
+    private val headerDivider = View(context)
+    private val sideDivider = View(context)
     private val contentScroll = DrawerScrollView(context)
     private val contentHost = LinearLayout(context)
 
@@ -99,10 +108,34 @@ internal class SessionDrawerView(
     private val deviceTitleTv = TextView(context)
     private val latencyBadgeTv = TextView(context)
     private val safetyTv = TextView(context)
+    private val quickActionRefs = ArrayList<QuickActionRef>()
     private val quickAudioBtn: FrameLayout
     private val quickPrivacyBtn: FrameLayout
     private var quickAudioIcon: View? = null
     private var quickPrivacyIcon: View? = null
+
+    private data class QuickActionRef(
+        val glyph: SessionIcons.Glyph,
+        val danger: Boolean,
+        val circle: FrameLayout,
+        val icon: View,
+        val label: TextView,
+    )
+
+    // 外滑收起手势状态
+    private val dragTouchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val dismissVelocityPx = maxOf(
+        ViewConfiguration.get(context).scaledMinimumFlingVelocity * 6f,
+        NativeUi.dpf(context, 500f),
+    )
+    private var velocityTracker: VelocityTracker? = null
+    private var dragDownX = 0f
+    private var dragDownY = 0f
+    private var dragAnchorX = 0f
+    private var dragStartProgress = 1f
+    private var dragActive = false
+    private var dragBlockedByControl = false
+    private val hitLocBuf = IntArray(2)
 
     private val railButtons = HashMap<Tab, FrameLayout>()
     private val railIcons = HashMap<Tab, View>()
@@ -135,7 +168,7 @@ internal class SessionDrawerView(
         isFocusable = false
 
         scrim.apply {
-            setBackgroundColor(0x99000000.toInt())
+            setBackgroundColor(QingwanPalette.withAlpha(0xFF000000.toInt(), if (scheme.dark) 0.60f else 0.25f))
             alpha = 0f
             setOnClickListener { close() }
         }
@@ -145,21 +178,28 @@ internal class SessionDrawerView(
             orientation = LinearLayout.HORIZONTAL
             isClickable = true
             isFocusable = true
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(scheme.surface)
-                setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
-            }
         }
 
-        // 纵向 60dp 图标 Rail
+        // 纵向 64dp 图标 Rail（顶部收起按钮 + 细分割线 + 5 个分类 Tab）
         railCol.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(scheme.background)
             val vp = NativeUi.dp(context, 10f)
             setPadding(0, vp, 0, vp)
         }
+        railCloseBtn.apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = context.getString(R.string.drawer_close_menu)
+            addView(railCloseIcon, LayoutParams(NativeUi.dp(context, 22f), NativeUi.dp(context, 22f), Gravity.CENTER))
+            setOnClickListener { close() }
+        }
+        railCol.addView(railCloseBtn, LinearLayout.LayoutParams(NativeUi.dp(context, 44f), NativeUi.dp(context, 44f)).apply {
+            bottomMargin = NativeUi.dp(context, 6f)
+        })
+        railCol.addView(railCloseDivider, LinearLayout.LayoutParams(NativeUi.dp(context, 32f), NativeUi.dp(context, 1f).coerceAtLeast(1)).apply {
+            bottomMargin = NativeUi.dp(context, 8f)
+        })
         val tabDefs = listOf(
             Triple(Tab.COMMON, SessionIcons.Glyph.QUICK, R.string.drawer_tab_common),
             Triple(Tab.MEDIA, SessionIcons.Glyph.MEDIA, R.string.drawer_tab_media),
@@ -214,12 +254,11 @@ internal class SessionDrawerView(
         // 右/左主内容栏（固定头部 + 可滚动主体）
         mainCol.orientation = LinearLayout.VERTICAL
 
-        // 顶部设备名 + 延迟胶囊 + 关闭按钮
-        val header = LinearLayout(context).apply {
+        // 顶部设备名 + 延迟胶囊
+        header.apply {
             orientation = LinearLayout.VERTICAL
             val hp = NativeUi.dp(context, 14f)
             setPadding(hp, NativeUi.dp(context, 12f), hp, NativeUi.dp(context, 10f))
-            setBackgroundColor(scheme.surface)
         }
         val titleRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -303,7 +342,7 @@ internal class SessionDrawerView(
         }
         header.addView(quickRow)
         mainCol.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        mainCol.addView(NativeUi.makeDivider(context, scheme, 0f))
+        mainCol.addView(headerDivider, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, NativeUi.dp(context, 1f).coerceAtLeast(1)))
 
         contentHost.apply {
             orientation = LinearLayout.VERTICAL
@@ -318,8 +357,79 @@ internal class SessionDrawerView(
         mainCol.addView(contentScroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         addView(drawerCard, LayoutParams(drawerTargetWidth(), LayoutParams.MATCH_PARENT))
+        applyTheme(true)
         applySideLayout()
+    }
+
+    fun applyTheme(dark: Boolean) {
+        scheme = QingwanPalette.resolve(dark)
+        theme = MotionPresets.componentThemeFor(dark)
+        scrim.setBackgroundColor(QingwanPalette.withAlpha(0xFF000000.toInt(), if (dark) 0.60f else 0.25f))
+        drawerCard.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(scheme.surface)
+            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+        }
+        railCol.setBackgroundColor(scheme.background)
+        railCloseDivider.setBackgroundColor(scheme.border)
+        header.setBackgroundColor(scheme.surface)
+        headerDivider.setBackgroundColor(scheme.border)
+        sideDivider.setBackgroundColor(scheme.border)
+        deviceTitleTv.setTextColor(scheme.textPrimary)
+        safetyTv.setTextColor(scheme.textSecondary)
+        latencyBadgeTv.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = NativeUi.dpf(context, 999f)
+            setColor(scheme.surfaceTrack)
+            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+        }
+        updateRailCloseButton()
         updateRailHighlight()
+        refreshQuickActionStyles()
+        refreshHeader()
+        if (isOpen) rebuildContent()
+    }
+
+    private fun updateRailCloseButton() {
+        val iconRes = if (atEnd) R.drawable.ic_chevron_right else R.drawable.ic_chevron_left
+        val d = checkNotNull(ContextCompat.getDrawable(context, iconRes)).mutate()
+        DrawableCompat.setTint(d, scheme.textPrimary)
+        railCloseIcon.background = d
+        val mask = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = NativeUi.dpf(context, 12f)
+            setColor(Color.WHITE)
+        }
+        val base = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = NativeUi.dpf(context, 12f)
+            setColor(Color.TRANSPARENT)
+        }
+        railCloseBtn.background = RippleDrawable(
+            ColorStateList.valueOf(QingwanPalette.withAlpha(scheme.accent, if (scheme.dark) 0.24f else 0.16f)),
+            base,
+            mask,
+        )
+    }
+
+    private fun refreshQuickActionStyles() {
+        for (ref in quickActionRefs) {
+            ref.circle.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (ref.danger) scheme.dangerSurface else scheme.surfaceTrack)
+                setStroke(
+                    NativeUi.dp(context, 1f).coerceAtLeast(1),
+                    if (ref.danger) QingwanPalette.withAlpha(scheme.danger, 0.55f) else scheme.border,
+                )
+            }
+            ref.icon.background = SessionIcons.get(
+                context,
+                ref.glyph,
+                if (ref.danger) scheme.danger else scheme.textPrimary,
+                18f,
+            )
+            ref.label.setTextColor(if (ref.danger) scheme.danger else scheme.textSecondary)
+        }
     }
 
     fun isOpen(): Boolean = isOpen
@@ -357,12 +467,132 @@ internal class SessionDrawerView(
         slideSpring.animateTo(1f)
     }
 
-    fun close() {
+    fun close(initialVelocity: Float? = null) {
         if (!isOpen && visibility == GONE) return
         isOpen = false
         isClickable = false
         onOpenStateChanged(false)
-        slideSpring.animateTo(0f)
+        slideSpring.animateTo(0f, initialVelocity)
+    }
+
+    override fun onDetachedFromWindow() {
+        recycleVelocityTracker()
+        super.onDetachedFromWindow()
+    }
+
+    private fun ensureVelocityTracker(): VelocityTracker =
+        velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+    }
+
+    private fun isPointInView(view: View, rawX: Float, rawY: Float): Boolean {
+        view.getLocationOnScreen(hitLocBuf)
+        val l = hitLocBuf[0].toFloat()
+        val t = hitLocBuf[1].toFloat()
+        return rawX >= l && rawX <= l + view.width && rawY >= t && rawY <= t + view.height
+    }
+
+    private fun isTouchInsideHorizontalControl(view: View, rawX: Float, rawY: Float): Boolean {
+        if (view.visibility != View.VISIBLE) return false
+        if (view is SeekBar || view is ChoiceRail) {
+            return isPointInView(view, rawX, rawY)
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                if (isTouchInsideHorizontalControl(view.getChildAt(i), rawX, rawY)) return true
+            }
+        }
+        return false
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (!isOpen) return super.onInterceptTouchEvent(ev)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragActive = false
+                if (!isPointInView(drawerCard, ev.rawX, ev.rawY)) {
+                    dragBlockedByControl = true
+                    return false
+                }
+                dragBlockedByControl = isTouchInsideHorizontalControl(drawerCard, ev.rawX, ev.rawY)
+                dragDownX = ev.rawX
+                dragDownY = ev.rawY
+                if (!dragBlockedByControl) {
+                    val vt = ensureVelocityTracker()
+                    vt.clear()
+                    vt.addMovement(ev)
+                }
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (dragBlockedByControl) return false
+                ensureVelocityTracker().addMovement(ev)
+                val dx = ev.rawX - dragDownX
+                val dy = ev.rawY - dragDownY
+                val outwardDx = if (atEnd) dx else -dx
+                if (outwardDx > dragTouchSlop && abs(dx) > abs(dy) * 1.25f) {
+                    dragActive = true
+                    dragAnchorX = ev.rawX
+                    dragStartProgress = slideProgress.coerceIn(0f, 1f)
+                    slideSpring.stop()
+                    return true
+                }
+                return false
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragActive = false
+                dragBlockedByControl = false
+                recycleVelocityTracker()
+            }
+        }
+        return false
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (!dragActive) return super.onTouchEvent(ev)
+        ensureVelocityTracker().addMovement(ev)
+        val w = (drawerCard.width.takeIf { it > 0 } ?: drawerWidthPx).toFloat().coerceAtLeast(1f)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val outwardDx = if (atEnd) ev.rawX - dragAnchorX else dragAnchorX - ev.rawX
+                slideProgress = (dragStartProgress - outwardDx / w).coerceIn(0f, 1f)
+                applySlideTransform()
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val vt = ensureVelocityTracker()
+                vt.computeCurrentVelocity(1000)
+                val vx = vt.xVelocity
+                val outwardVelocityPx = if (atEnd) vx else -vx
+                val totalOutward = if (atEnd) ev.rawX - dragDownX else dragDownX - ev.rawX
+                val progressVelocity = -outwardVelocityPx / w
+                dragActive = false
+                dragBlockedByControl = false
+                recycleVelocityTracker()
+                if (totalOutward > w * 0.25f || outwardVelocityPx > dismissVelocityPx) {
+                    close(initialVelocity = progressVelocity)
+                } else {
+                    slideSpring.animateTo(1f, progressVelocity)
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                dragActive = false
+                dragBlockedByControl = false
+                recycleVelocityTracker()
+                if (isOpen) {
+                    slideSpring.animateTo(1f)
+                } else {
+                    slideSpring.animateTo(0f)
+                }
+                return true
+            }
+        }
+        return true
     }
 
     fun refreshLive() {
@@ -471,6 +701,7 @@ internal class SessionDrawerView(
     private fun applySideLayout() {
         drawerCard.removeAllViews()
         val lp = drawerCard.layoutParams as LayoutParams
+        sideDivider.setBackgroundColor(scheme.border)
         if (atEnd) {
             lp.gravity = Gravity.END
             lp.rightMargin = 0
@@ -478,9 +709,7 @@ internal class SessionDrawerView(
             mainCol.setPadding(0, safeTop, 0, safeBottom)
             railCol.setPadding(0, safeTop + NativeUi.dp(context, 10f), safeRight, safeBottom + NativeUi.dp(context, 10f))
             drawerCard.addView(mainCol, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-            drawerCard.addView(NativeUi.makeDivider(context, scheme, 0f).apply {
-                layoutParams = LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT)
-            })
+            drawerCard.addView(sideDivider, LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT))
             drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 64f) + safeRight, LayoutParams.MATCH_PARENT))
         } else {
             lp.gravity = Gravity.START
@@ -489,12 +718,11 @@ internal class SessionDrawerView(
             railCol.setPadding(safeLeft, safeTop + NativeUi.dp(context, 10f), 0, safeBottom + NativeUi.dp(context, 10f))
             mainCol.setPadding(0, safeTop, 0, safeBottom)
             drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 64f) + safeLeft, LayoutParams.MATCH_PARENT))
-            drawerCard.addView(NativeUi.makeDivider(context, scheme, 0f).apply {
-                layoutParams = LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT)
-            })
+            drawerCard.addView(sideDivider, LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT))
             drawerCard.addView(mainCol, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         }
         drawerCard.layoutParams = lp
+        updateRailCloseButton()
     }
 
     private fun applySlideTransform() {
@@ -521,7 +749,14 @@ internal class SessionDrawerView(
                 cornerRadius = NativeUi.dpf(context, 12f)
                 setColor(bgColor)
             }
-            railIndicators[tab]?.visibility = if (selected) VISIBLE else INVISIBLE
+            railIndicators[tab]?.apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = NativeUi.dpf(context, 3f)
+                    setColor(scheme.accent)
+                }
+                visibility = if (selected) VISIBLE else INVISIBLE
+            }
             railIcons[tab]?.background?.mutate()?.setTint(if (selected) scheme.accent else scheme.textSecondary)
             railLabels[tab]?.setTextColor(if (selected) scheme.accent else scheme.textSecondary)
         }
@@ -634,6 +869,7 @@ internal class SessionDrawerView(
         val wrap = FrameLayout(context).apply {
             addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
+        quickActionRefs += QuickActionRef(glyph, danger, circle, icon, tv)
         return wrap to icon
     }
 
@@ -657,7 +893,7 @@ internal class SessionDrawerView(
             val banner = WatchOnlyPillView(ctx) {
                 session.requestControlUpgrade()
                 Toast.makeText(ctx, R.string.control_upgrade_requested, Toast.LENGTH_SHORT).show()
-            }
+            }.apply { applyTheme(scheme.dark) }
             contentHost.addView(banner, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = NativeUi.dp(ctx, 10f)
             })
@@ -1378,7 +1614,7 @@ internal class SessionDrawerView(
             isFocusableInTouchMode = true
         }
         val scrim = View(ctx).apply {
-            setBackgroundColor(0x99000000.toInt())
+            setBackgroundColor(QingwanPalette.withAlpha(0xFF000000.toInt(), if (scheme.dark) 0.60f else 0.28f))
             alpha = 0f
         }
         val card = LinearLayout(ctx).apply {
@@ -1528,7 +1764,7 @@ internal class SessionDrawerView(
             isFocusableInTouchMode = true
         }
         val scrim = View(ctx).apply {
-            setBackgroundColor(0x99000000.toInt())
+            setBackgroundColor(QingwanPalette.withAlpha(0xFF000000.toInt(), if (scheme.dark) 0.60f else 0.28f))
             alpha = 0f
         }
         val card = LinearLayout(ctx).apply {
@@ -1769,7 +2005,7 @@ internal class SessionDrawerView(
             isFocusableInTouchMode = true
         }
         val scrim = View(ctx).apply {
-            setBackgroundColor(0x99000000.toInt())
+            setBackgroundColor(QingwanPalette.withAlpha(0xFF000000.toInt(), if (scheme.dark) 0.60f else 0.28f))
             alpha = 0f
         }
         val card = LinearLayout(ctx).apply {

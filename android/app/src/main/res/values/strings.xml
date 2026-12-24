@@ -674,6 +674,7 @@
     <string name="drawer_audio">Audio</string>
     <string name="drawer_privacy">Privacy</string>
     <string name="drawer_reconnect">Reconnect</string>
+    <string name="drawer_close_menu">Close menu</string>
     <string name="drawer_quick_actions">Quick actions</string>
     <string name="drawer_radial_section">Edge handle radial menu</string>
     <string name="drawer_radial_desc">Swipe inward from the thin edge handle to open this 3-sector quick arc. Tap to open the drawer; long press to move it.</string>

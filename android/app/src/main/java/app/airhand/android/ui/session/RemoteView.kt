@@ -37,6 +37,7 @@ import app.airhand.android.controller.CursorState
 import app.airhand.android.controller.HardwareKeyFilter
 import app.airhand.android.controller.Input
 import app.airhand.android.data.GameLayout
+import app.airhand.android.ui.theme.QingwanPalette
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.data.WheelMode
@@ -148,7 +149,7 @@ class RemoteView(
                 when {
                     button == Input.MIDDLE -> overlay.rippleAtCursor(RIPPLE_MIDDLE_COLOR)
                     (button == Input.LEFT || button == Input.RIGHT) && this@RemoteView.trackpadRippleEnabled ->
-                        overlay.rippleAtCursor(if (button == Input.RIGHT) RIPPLE_RIGHT_COLOR else RIPPLE_LEFT_COLOR)
+                        overlay.rippleAtCursor(if (button == Input.RIGHT) RIPPLE_RIGHT_COLOR else accentColor)
                 }
             }
             host.onInput(listOf(Input.button(button, down)), true)
@@ -167,7 +168,7 @@ class RemoteView(
         }
 
         override fun ripple(x: Float, y: Float) {
-            if (canControl) overlay.ripple(x, y, RIPPLE_LEFT_COLOR)
+            if (canControl) overlay.ripple(x, y, accentColor)
         }
 
         override fun toggleKeyboard() {
@@ -513,8 +514,17 @@ class RemoteView(
         overlay.invalidate()
     }
 
+    /** 主题强调色（浅色「晴湾」与深色主题同步），用于拖拽态十字准星与左键点击波纹。 */
+    var accentColor: Int = QingwanPalette.Dark.accent
+        set(value) {
+            if (field != value) {
+                field = value
+                overlay.invalidate()
+            }
+        }
+
     fun triggerVirtualClickRipple(rightButton: Boolean) {
-        if (canControl) overlay.rippleAtCursor(if (rightButton) RIPPLE_RIGHT_COLOR else RIPPLE_LEFT_COLOR)
+        if (canControl) overlay.rippleAtCursor(if (rightButton) RIPPLE_RIGHT_COLOR else accentColor)
     }
 
     fun triggerVirtualMiddleClickRipple() {
@@ -672,13 +682,13 @@ class RemoteView(
             if (cursorFeedback) invalidate()
         }
 
-        fun ripple(x: Float, y: Float, color: Int = RIPPLE_LEFT_COLOR) {
+        fun ripple(x: Float, y: Float, color: Int = accentColor) {
             if (!cursorFeedback) return
             ripples += Ripple(x, y, SystemClock.uptimeMillis(), color)
             invalidate()
         }
 
-        fun rippleAtCursor(color: Int = RIPPLE_LEFT_COLOR) {
+        fun rippleAtCursor(color: Int = accentColor) {
             if (!cursorFeedback || content.width() <= 0f || content.height() <= 0f) return
             val cx = content.left + gestures.cursorX * content.width()
             val cy = content.top + gestures.cursorY * content.height()
@@ -689,9 +699,9 @@ class RemoteView(
             val now = SystemClock.uptimeMillis()
             var needsNextFrame = false
 
-            // 点击扩散波纹：360ms 立方缓出，半径 8dp -> 34dp，线宽 2.4dp，起始透明度 0.95 -> 0
-            // 叠加同色低透明实心脉冲填充（0.22 -> 0），在纯黑/纯白背景下都清晰醒目
-            // 左键亮晴空蓝 #60A5FA（单圈），右键亮琥珀金 #FCD34D（双圈），中键亮翠绿 #34D399（单圈）
+            // 点击扩散波纹：360ms 立方缓出，半径 8dp -> 34dp
+            // 左键：亮白反差外廓（4.4dp）+ 当前主题 accentColor 主环（2.4dp）+ 脉冲填充 + 前 160ms 中心实心白微点
+            // 右键（琥珀金双圈）与中键（翠绿单圈）：先叠 3.8dp 半透明暗廓（0x66000000）托底
             if (cursorFeedback && ripples.isNotEmpty()) {
                 val it = ripples.iterator()
                 while (it.hasNext()) {
@@ -705,25 +715,69 @@ class RemoteView(
                     val eased = 1f - inv * inv * inv
                     val fade = 1f - eased
                     val radius = (8f + 26f * eased) * density
+                    val isLeft = rp.color != RIPPLE_RIGHT_COLOR && rp.color != RIPPLE_MIDDLE_COLOR
 
-                    // 同色实心脉冲填充
-                    paint.style = Paint.Style.FILL
-                    paint.color = rp.color
-                    paint.alpha = (fade * 0.22f * 255f).toInt().coerceIn(0, 255)
-                    canvas.drawCircle(rp.x, rp.y, radius, paint)
+                    if (isLeft) {
+                        // 1. 圆内低透明脉冲填充（0.20 -> 0）
+                        paint.style = Paint.Style.FILL
+                        paint.color = rp.color
+                        paint.alpha = (fade * 0.20f * 255f).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(rp.x, rp.y, radius, paint)
 
-                    // 主外圈描边
-                    paint.style = Paint.Style.STROKE
-                    paint.strokeWidth = 2.4f * density
-                    paint.color = rp.color
-                    paint.alpha = (fade * 0.95f * 255f).toInt().coerceIn(0, 255)
-                    canvas.drawCircle(rp.x, rp.y, radius, paint)
+                        // 2. 亮白反差外廓环（线宽 4.4dp，alpha 0.75 -> 0）
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = 4.4f * density
+                        paint.color = Color.WHITE
+                        paint.alpha = (fade * 0.75f * 255f).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(rp.x, rp.y, radius, paint)
 
-                    // 右键额外绘制内圈形成双圈扩散，色彩 + 形状双重区分
-                    if (rp.color == RIPPLE_RIGHT_COLOR) {
-                        paint.strokeWidth = 1.8f * density
-                        paint.alpha = (fade * 0.80f * 255f).toInt().coerceIn(0, 255)
-                        canvas.drawCircle(rp.x, rp.y, radius * 0.62f, paint)
+                        // 3. 原主题色主环（线宽 2.4dp，alpha 0.98 -> 0）
+                        paint.strokeWidth = 2.4f * density
+                        paint.color = rp.color
+                        paint.alpha = (fade * 0.98f * 255f).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(rp.x, rp.y, radius, paint)
+
+                        // 4. 中心定位微点（前 160ms 由 3.5dp 收缩淡出至 0dp）
+                        val dotK = (now - rp.startMs) / RIPPLE_DOT_DURATION_MS
+                        if (dotK < 1f) {
+                            val dotFade = 1f - dotK
+                            paint.style = Paint.Style.FILL
+                            paint.color = Color.WHITE
+                            paint.alpha = (dotFade * 255f).toInt().coerceIn(0, 255)
+                            canvas.drawCircle(rp.x, rp.y, 3.5f * density * dotFade, paint)
+                        }
+                    } else {
+                        // 同色实心脉冲填充
+                        paint.style = Paint.Style.FILL
+                        paint.color = rp.color
+                        paint.alpha = (fade * 0.22f * 255f).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(rp.x, rp.y, radius, paint)
+
+                        // 半透明暗廓托底（3.8dp，0x66000000）
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = 3.8f * density
+                        paint.color = 0x66000000
+                        paint.alpha = (0x66 * fade).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(rp.x, rp.y, radius, paint)
+
+                        // 主外圈描边
+                        paint.strokeWidth = 2.4f * density
+                        paint.color = rp.color
+                        paint.alpha = (fade * 0.95f * 255f).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(rp.x, rp.y, radius, paint)
+
+                        // 右键额外绘制内圈形成双圈扩散（同样加暗廓托底）
+                        if (rp.color == RIPPLE_RIGHT_COLOR) {
+                            paint.strokeWidth = 3.2f * density
+                            paint.color = 0x66000000
+                            paint.alpha = (0x66 * fade).toInt().coerceIn(0, 255)
+                            canvas.drawCircle(rp.x, rp.y, radius * 0.62f, paint)
+
+                            paint.strokeWidth = 1.8f * density
+                            paint.color = rp.color
+                            paint.alpha = (fade * 0.80f * 255f).toInt().coerceIn(0, 255)
+                            canvas.drawCircle(rp.x, rp.y, radius * 0.62f, paint)
+                        }
                     }
                 }
                 if (ripples.isNotEmpty()) needsNextFrame = true
@@ -758,13 +812,25 @@ class RemoteView(
                         val innerR = 4f * density * ringScale
                         paint.style = Paint.Style.STROKE
                         paint.strokeCap = Paint.Cap.ROUND
-                        paint.strokeWidth = 1.5f * density
+
+                        // 第 1 遍：底层暗色外廓（0x78000000，线宽 3.2dp），确保白底/黑底画面均清晰
+                        paint.strokeWidth = 3.2f * density
+                        paint.color = 0x78000000
+                        paint.alpha = (0x78 * visibleAlpha).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(x, y, outerR, paint)
+                        canvas.drawLine(x - outerR, y, x - innerR, y, paint)
+                        canvas.drawLine(x + innerR, y, x + outerR, y, paint)
+                        canvas.drawLine(x, y - outerR, x, y - innerR, paint)
+                        canvas.drawLine(x, y + innerR, x, y + outerR, paint)
+
+                        // 第 2 遍：顶层亮色内芯（常规亮白 0xF2FFFFFF / 拖拽态 accentColor，线宽 1.6dp）
+                        paint.strokeWidth = 1.6f * density
                         if (isDragging) {
-                            paint.color = RIPPLE_LEFT_COLOR
-                            paint.alpha = (visibleAlpha * 0.92f * 255f).toInt().coerceIn(0, 255)
+                            paint.color = accentColor
+                            paint.alpha = (Color.alpha(accentColor) * visibleAlpha).toInt().coerceIn(0, 255)
                         } else {
-                            paint.color = Color.WHITE
-                            paint.alpha = (visibleAlpha * 0.55f * 255f).toInt().coerceIn(0, 255)
+                            paint.color = 0xF2FFFFFF.toInt()
+                            paint.alpha = (0xF2 * visibleAlpha).toInt().coerceIn(0, 255)
                         }
                         canvas.drawCircle(x, y, outerR, paint)
                         canvas.drawLine(x - outerR, y, x - innerR, y, paint)
@@ -773,10 +839,10 @@ class RemoteView(
                         canvas.drawLine(x, y + innerR, x, y + outerR, paint)
                     }
 
-                    // 滚轮滚动方向实心三角（▲ / ▼）：贴圆环外缘约 4dp，宽 8dp、高 5dp，停滚 350ms 后随准星环平滑淡出
+                    // 滚轮滚动方向实心三角（▲ / ▼）：贴圆环外缘约 4dp，宽 8dp、高 5dp，停滚 140ms 后约 120ms 内利落淡出
                     val scrollActive = scrollDir != 0 && isScrolling
                     val sTarget = if (scrollActive) 1f else 0f
-                    val sTau = if (sTarget > scrollIndicatorProgress) 32f else 80f
+                    val sTau = if (sTarget > scrollIndicatorProgress) 28f else 38f
                     val sStep = 1f - kotlin.math.exp(-dtMs / sTau)
                     scrollIndicatorProgress = (scrollIndicatorProgress + (sTarget - scrollIndicatorProgress) * sStep).coerceIn(0f, 1f)
                     if (abs(sTarget - scrollIndicatorProgress) < 0.005f) {
@@ -787,31 +853,41 @@ class RemoteView(
                         val offset = outerR + 4f * density
                         val halfW = 4f * density
                         val triH = 5f * density
-                        paint.style = Paint.Style.FILL_AND_STROKE
-                        paint.strokeWidth = 0.9f * density
                         paint.strokeJoin = Paint.Join.ROUND
                         paint.strokeCap = Paint.Cap.ROUND
 
-                        // 上箭头 ▲
+                        // 上箭头 ▲（先 1.2dp 半透明深色描边，再填充高亮色/白色）
                         val upActive = scrollDir == -1
-                        paint.color = if (upActive) RIPPLE_LEFT_COLOR else Color.WHITE
-                        paint.alpha = (scrollIndicatorProgress * (if (upActive) 0.95f else 0.40f) * 255f).toInt().coerceIn(0, 255)
                         scrollTriPath.reset()
                         scrollTriPath.moveTo(x, y - offset - triH)
                         scrollTriPath.lineTo(x - halfW, y - offset)
                         scrollTriPath.lineTo(x + halfW, y - offset)
                         scrollTriPath.close()
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = 1.2f * density
+                        paint.color = 0x78000000
+                        paint.alpha = (0x78 * scrollIndicatorProgress * (if (upActive) 1f else 0.6f)).toInt().coerceIn(0, 255)
+                        canvas.drawPath(scrollTriPath, paint)
+                        paint.style = Paint.Style.FILL
+                        paint.color = if (upActive) accentColor else 0xF2FFFFFF.toInt()
+                        paint.alpha = (scrollIndicatorProgress * (if (upActive) 0.95f else 0.55f) * 255f).toInt().coerceIn(0, 255)
                         canvas.drawPath(scrollTriPath, paint)
 
-                        // 下箭头 ▼
+                        // 下箭头 ▼（先 1.2dp 半透明深色描边，再填充高亮色/白色）
                         val downActive = scrollDir == 1
-                        paint.color = if (downActive) RIPPLE_LEFT_COLOR else Color.WHITE
-                        paint.alpha = (scrollIndicatorProgress * (if (downActive) 0.95f else 0.40f) * 255f).toInt().coerceIn(0, 255)
                         scrollTriPath.reset()
                         scrollTriPath.moveTo(x, y + offset + triH)
                         scrollTriPath.lineTo(x - halfW, y + offset)
                         scrollTriPath.lineTo(x + halfW, y + offset)
                         scrollTriPath.close()
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = 1.2f * density
+                        paint.color = 0x78000000
+                        paint.alpha = (0x78 * scrollIndicatorProgress * (if (downActive) 1f else 0.6f)).toInt().coerceIn(0, 255)
+                        canvas.drawPath(scrollTriPath, paint)
+                        paint.style = Paint.Style.FILL
+                        paint.color = if (downActive) accentColor else 0xF2FFFFFF.toInt()
+                        paint.alpha = (scrollIndicatorProgress * (if (downActive) 0.95f else 0.55f) * 255f).toInt().coerceIn(0, 255)
                         canvas.drawPath(scrollTriPath, paint)
                     }
 
@@ -1108,7 +1184,7 @@ class RemoteView(
                 events += Input.button(name, isDown)
                 if (isDown) {
                     when (bit) {
-                        MotionEvent.BUTTON_PRIMARY -> overlay.rippleAtCursor(RIPPLE_LEFT_COLOR)
+                        MotionEvent.BUTTON_PRIMARY -> overlay.rippleAtCursor(accentColor)
                         MotionEvent.BUTTON_SECONDARY -> overlay.rippleAtCursor(RIPPLE_RIGHT_COLOR)
                         MotionEvent.BUTTON_TERTIARY -> overlay.rippleAtCursor(RIPPLE_MIDDLE_COLOR)
                     }
@@ -1234,12 +1310,12 @@ class RemoteView(
 
     companion object {
         const val MAX_ZOOM = 5f
-        private const val RIPPLE_LEFT_COLOR = 0xFF60A5FA.toInt()
         private const val RIPPLE_RIGHT_COLOR = 0xFFFCD34D.toInt()
         private const val RIPPLE_MIDDLE_COLOR = 0xFF34D399.toInt()
         private const val RIPPLE_DURATION_MS = 360f
+        private const val RIPPLE_DOT_DURATION_MS = 160f
         private const val CROSSHAIR_IDLE_MS = 550L
-        private const val SCROLL_INDICATOR_IDLE_MS = 350L
+        private const val SCROLL_INDICATOR_IDLE_MS = 140L
         private val MOUSE_BUTTONS = listOf(
             MotionEvent.BUTTON_PRIMARY to Input.LEFT,
             MotionEvent.BUTTON_SECONDARY to Input.RIGHT,

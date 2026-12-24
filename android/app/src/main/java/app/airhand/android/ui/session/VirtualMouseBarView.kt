@@ -32,13 +32,14 @@ internal class VirtualMouseBarView(
     private val onButton: (button: String, down: Boolean) -> Unit,
 ) : LinearLayout(context) {
 
-    private val scheme = QingwanPalette.Dark
+    private var scheme = QingwanPalette.Dark
     private val density = resources.displayMetrics.density
 
     private var leftHeld = false
     private var rightHeld = false
     private var dragLocked = false
 
+    private val gripView: View
     private val leftBtn: TextView
     private val lockBtn: TextView
     private val rightBtn: TextView
@@ -60,12 +61,12 @@ internal class VirtualMouseBarView(
         }
 
         // 拖动手柄
-        val grip = View(context).apply {
+        gripView = View(context).apply {
             background = SessionIcons.get(context, SessionIcons.Glyph.GRIP, scheme.textSecondary, 18f)
             contentDescription = context.getString(R.string.virtual_mouse_bar)
         }
-        setupDragGrip(grip)
-        addView(grip, LayoutParams(NativeUi.dp(context, 28f), NativeUi.dp(context, 36f)).apply {
+        setupDragGrip(gripView)
+        addView(gripView, LayoutParams(NativeUi.dp(context, 28f), NativeUi.dp(context, 36f)).apply {
             marginEnd = NativeUi.dp(context, 4f)
         })
 
@@ -107,7 +108,24 @@ internal class VirtualMouseBarView(
         addView(scrollStrip, LayoutParams(LayoutParams.WRAP_CONTENT, NativeUi.dp(context, 36f)))
 
         updateButtonVisuals()
+        applyBarBackground()
         visibility = GONE
+    }
+
+    fun applyTheme(dark: Boolean) {
+        scheme = QingwanPalette.resolve(dark)
+        applyBarBackground()
+        gripView.background = SessionIcons.get(context, SessionIcons.Glyph.GRIP, scheme.textSecondary, 18f)
+        updateButtonVisuals()
+    }
+
+    private fun applyBarBackground() {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = NativeUi.dpf(context, 999f)
+            setColor(QingwanPalette.withAlpha(scheme.surface, 0.96f))
+            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+        }
     }
 
     fun releaseAll() {
@@ -160,9 +178,21 @@ internal class VirtualMouseBarView(
     }
 
     private fun styleChip(tv: TextView, active: Boolean, amber: Boolean = false) {
-        val activeFill = if (amber) 0xFF3A2D0B.toInt() else scheme.accent
-        val activeStroke = if (amber) 0xFFFBBF24.toInt() else scheme.accent
-        val activeText = if (amber) 0xFFFBBF24.toInt() else scheme.onAccent
+        val activeFill = if (amber) {
+            if (scheme.dark) 0xFF3A2D0B.toInt() else QingwanPalette.withAlpha(scheme.warn, 0.20f)
+        } else {
+            scheme.accent
+        }
+        val activeStroke = if (amber) {
+            if (scheme.dark) 0xFFFBBF24.toInt() else scheme.warn
+        } else {
+            scheme.accent
+        }
+        val activeText = if (amber) {
+            if (scheme.dark) 0xFFFBBF24.toInt() else 0xFF92400E.toInt()
+        } else {
+            scheme.onAccent
+        }
         tv.setTextColor(if (active) activeText else scheme.textPrimary)
         tv.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE

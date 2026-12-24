@@ -11,10 +11,10 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -26,6 +26,7 @@ import app.airhand.android.R
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ShortcutItem
 import app.airhand.android.ui.phone.NativeUi
+import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
 import kotlin.math.abs
 
@@ -46,15 +47,24 @@ internal class NativeKeyboardView(
     private val onInsetHeightChanged: (Int) -> Unit,
 ) : LinearLayout(context) {
 
-    private val scheme = QingwanPalette.Dark
+    private var scheme = QingwanPalette.Dark
     private val handler = Handler(Looper.getMainLooper())
 
     private val composingPill = TextView(context)
     private val barContainer = LinearLayout(context)
+    private val imeStripContainer = LinearLayout(context)
     private val imeStripScroll = HorizontalScrollView(context)
     private val imeStripRow = LinearLayout(context)
+    private val imeFixedDivider = View(context)
+    private val imePcBtn = FrameLayout(context)
+    private val imePcIcon = View(context)
+    private val imeHideBtn = FrameLayout(context)
+    private val imeHideIcon = View(context)
     private val pcContainer = LinearLayout(context)
+    private val pcModRow = LinearLayout(context)
     private val pcKeysHost = SwipePageLayout(context)
+    private val pcPage0 = LinearLayout(context)
+    private val pcPage1 = LinearLayout(context)
     private val pcHeaderImeBtn = TextView(context)
     private val pcHeaderPageBtn = TextView(context)
     private val pcHeaderCloseBtn = TextView(context)
@@ -71,6 +81,11 @@ internal class NativeKeyboardView(
     private var imeBottomPx = 0
     private var navBottomPx = 0
     private var pcPage = 0
+    private var pageOffset = 0f
+    private val pageSpring = MotionSpring(pcKeysHost, MotionPresets.EXPAND_SPEC, 0f) { v ->
+        pageOffset = v
+        applyPagePositions()
+    }
     private var comboMode = false
     private val comboMods = LinkedHashSet<KeyboardController.Mod>()
 
@@ -81,16 +96,9 @@ internal class NativeKeyboardView(
 
         // 组字中预览胶囊（拼音等）
         composingPill.apply {
-            setTextColor(scheme.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setPadding(NativeUi.dp(context, 14f), NativeUi.dp(context, 6f), NativeUi.dp(context, 14f), NativeUi.dp(context, 6f))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = NativeUi.dpf(context, 10f)
-                setColor(0xF01A1C1F.toInt())
-                setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
-            }
             visibility = GONE
         }
         addView(composingPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
@@ -100,18 +108,18 @@ internal class NativeKeyboardView(
 
         barContainer.apply {
             orientation = VERTICAL
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(scheme.background)
-                setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
-            }
+            isClickable = true
         }
 
-        // 1. IME 模式悬浮快捷修饰键条
+        // 1. IME 模式悬浮快捷修饰键条：左侧可滚动修饰键+快捷芯片，右侧固定 PC 键盘 / 收起 图标按钮
+        imeStripContainer.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         imeStripScroll.apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = OVER_SCROLL_NEVER
-            setPadding(NativeUi.dp(context, 6f), NativeUi.dp(context, 5f), NativeUi.dp(context, 6f), NativeUi.dp(context, 5f))
+            setPadding(NativeUi.dp(context, 6f), NativeUi.dp(context, 5f), NativeUi.dp(context, 4f), NativeUi.dp(context, 5f))
             clipToPadding = false
         }
         imeStripRow.apply {
@@ -119,19 +127,58 @@ internal class NativeKeyboardView(
             gravity = Gravity.CENTER_VERTICAL
         }
         imeStripScroll.addView(imeStripRow, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        barContainer.addView(imeStripScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        imeStripContainer.addView(imeStripScroll, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
-        // 2. 全尺寸 PC 虚拟键盘容器
+        imeStripContainer.addView(imeFixedDivider, LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), NativeUi.dp(context, 20f)).apply {
+            marginStart = NativeUi.dp(context, 2f)
+            marginEnd = NativeUi.dp(context, 5f)
+        })
+
+        val imeFixedRight = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, NativeUi.dp(context, 5f), NativeUi.dp(context, 6f), NativeUi.dp(context, 5f))
+        }
+        imePcBtn.apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = context.getString(R.string.kb_strip_pc)
+            addView(imePcIcon, FrameLayout.LayoutParams(NativeUi.dp(context, 18f), NativeUi.dp(context, 18f), Gravity.CENTER))
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onModeChange(KeyboardPanelMode.PC_KEYBOARD)
+            }
+        }
+        imeHideBtn.apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = context.getString(R.string.kb_strip_hide)
+            addView(imeHideIcon, FrameLayout.LayoutParams(NativeUi.dp(context, 18f), NativeUi.dp(context, 18f), Gravity.CENTER))
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onClose()
+            }
+        }
+        imeFixedRight.addView(imePcBtn, LayoutParams(NativeUi.dp(context, 36f), NativeUi.dp(context, 34f)).apply {
+            marginEnd = NativeUi.dp(context, 5f)
+        })
+        imeFixedRight.addView(imeHideBtn, LayoutParams(NativeUi.dp(context, 36f), NativeUi.dp(context, 34f)))
+        imeStripContainer.addView(imeFixedRight, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        barContainer.addView(imeStripContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        // 2. 全尺寸 PC 虚拟键盘容器（设置 isClickable 彻底阻断按键缝隙/空白区透传到底层 RemoteView）
         pcContainer.apply {
             orientation = VERTICAL
             clipChildren = true
             clipToPadding = true
+            isClickable = true
             setPadding(NativeUi.dp(context, 6f), NativeUi.dp(context, 4f), NativeUi.dp(context, 6f), NativeUi.dp(context, 6f))
             visibility = GONE
         }
         val pcHeader = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
             setPadding(NativeUi.dp(context, 2f), 0, NativeUi.dp(context, 2f), NativeUi.dp(context, 5f))
         }
         styleMiniHeaderBtn(pcHeaderImeBtn, context.getString(R.string.kb_strip_ime), highlighted = false) {
@@ -149,13 +196,69 @@ internal class NativeKeyboardView(
         pcHeader.addView(pcHeaderCloseBtn, LayoutParams(LayoutParams.WRAP_CONTENT, NativeUi.dp(context, 30f)))
         pcContainer.addView(pcHeader, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        pcKeysHost.orientation = VERTICAL
+        // 顶部共享修饰键行固定在翻页容器上方，翻页时不跟随移动
+        pcModRow.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+        }
+        pcContainer.addView(pcModRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        // 下方 2 页水平并排容器（ABC/123 与 Fn/符号同时驻留，零 alpha 淡出，1:1 跟手平移）
+        pcPage0.orientation = VERTICAL
+        pcPage1.orientation = VERTICAL
+        pcKeysHost.apply {
+            clipChildren = true
+            clipToPadding = true
+            isClickable = true
+            addView(pcPage0, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(pcPage1, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
         pcContainer.addView(pcKeysHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         barContainer.addView(pcContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         addView(barContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        applyTheme(true)
+    }
+
+    fun applyTheme(dark: Boolean) {
+        scheme = QingwanPalette.resolve(dark)
+        composingPill.setTextColor(scheme.textPrimary)
+        composingPill.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = NativeUi.dpf(context, 10f)
+            setColor(QingwanPalette.withAlpha(scheme.surface, 0.95f))
+            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+        }
+        barContainer.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(scheme.background)
+            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+        }
+        imeFixedDivider.setBackgroundColor(scheme.border)
+        imePcBtn.background = makeKeyBg(scheme.activeSurface, scheme.accent)
+        imePcIcon.background = makeTintedIcon(R.drawable.ic_keyboard, scheme.accent)
+        imeHideBtn.background = makeKeyBg(scheme.surfaceTrack, scheme.border)
+        imeHideIcon.background = makeTintedIcon(R.drawable.ic_keyboard_hide, scheme.textPrimary)
+
+        styleMiniHeaderBtn(pcHeaderImeBtn, context.getString(R.string.kb_strip_ime), highlighted = false) {
+            onModeChange(KeyboardPanelMode.IME)
+        }
+        styleMiniHeaderBtn(pcHeaderPageBtn, context.getString(if (pcPage == 0) R.string.kb_page_fn_sym else R.string.kb_page_abc_123), highlighted = false) {
+            switchPcPage(if (pcPage == 0) 1 else 0)
+        }
+        styleMiniHeaderBtn(pcHeaderCloseBtn, context.getString(R.string.kb_strip_hide), highlighted = false) {
+            onClose()
+        }
         rebuildImeStrip()
         rebuildPcKeys()
+        refreshKeyboardState()
+    }
+
+    private fun makeTintedIcon(@DrawableRes resId: Int, color: Int): android.graphics.drawable.Drawable {
+        val d = checkNotNull(ContextCompat.getDrawable(context, resId)).mutate()
+        DrawableCompat.setTint(d, color)
+        return d
     }
 
     fun getMode(): KeyboardPanelMode = mode
@@ -192,7 +295,7 @@ internal class NativeKeyboardView(
             }
             KeyboardPanelMode.IME -> {
                 visibility = VISIBLE
-                imeStripScroll.visibility = VISIBLE
+                imeStripContainer.visibility = VISIBLE
                 pcContainer.visibility = GONE
                 refreshKeyboardState()
                 updateBottomPadding()
@@ -200,7 +303,7 @@ internal class NativeKeyboardView(
             }
             KeyboardPanelMode.PC_KEYBOARD, KeyboardPanelMode.SHORTCUTS -> {
                 visibility = VISIBLE
-                imeStripScroll.visibility = GONE
+                imeStripContainer.visibility = GONE
                 pcContainer.visibility = VISIBLE
                 composingPill.visibility = GONE
                 if (modeChanged) rebuildPcKeys()
@@ -330,7 +433,7 @@ internal class NativeKeyboardView(
         }
         addKey("Del") { kb.press("Delete") }
 
-        // 细竖线分隔 + 动态读取 Settings.shortcuts 全部快捷芯片
+        // 细竖线分隔 + 动态读取 Settings.shortcuts 全部快捷芯片（PC 键盘与收起按钮已固定在右侧不滚动区）
         if (shortcuts.isNotEmpty()) {
             addDivider()
             for (item in shortcuts) {
@@ -339,18 +442,13 @@ internal class NativeKeyboardView(
                 }
             }
         }
-        addDivider()
-
-        // 右侧固定：PC键盘 | 收起
-        addKey(context.getString(R.string.kb_strip_pc), accent = true) {
-            onModeChange(KeyboardPanelMode.PC_KEYBOARD)
-        }
-        addKey(context.getString(R.string.kb_strip_hide)) { onClose() }
         refreshKeyboardState()
     }
 
     private fun rebuildPcKeys() {
-        pcKeysHost.removeAllViews()
+        pcModRow.removeAllViews()
+        pcPage0.removeAllViews()
+        pcPage1.removeAllViews()
         pcModButtons.clear()
         pcKeyViews.clear()
         val isMac = os == OsKind.MAC
@@ -360,10 +458,12 @@ internal class NativeKeyboardView(
         val modH = NativeUi.dp(context, if (landscape) 28f else 34f)
         pcHeaderPageBtn.text = context.getString(if (pcPage == 0) R.string.kb_page_fn_sym else R.string.kb_page_abc_123)
 
-        // 顶部组合键 + 4 修饰键
-        val modRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // 顶部共享修饰键行（固定在翻页容器上方）
+        (pcModRow.layoutParams as? LayoutParams)?.let { lp ->
+            if (lp.bottomMargin != gap) {
+                lp.bottomMargin = gap
+                pcModRow.layoutParams = lp
+            }
         }
         val cb = TextView(context).apply {
             text = context.getString(R.string.kb_combo_mode)
@@ -379,7 +479,7 @@ internal class NativeKeyboardView(
         }
         comboModeBtn = cb
         stylePcModKey(cb, comboMode)
-        modRow.addView(cb, LayoutParams(LayoutParams.WRAP_CONTENT, modH).apply { marginEnd = gap })
+        pcModRow.addView(cb, LayoutParams(LayoutParams.WRAP_CONTENT, modH).apply { marginEnd = gap })
 
         listOf(
             KeyboardController.Mod.CTRL to "Ctrl",
@@ -404,13 +504,20 @@ internal class NativeKeyboardView(
             }
             pcModButtons[mod] = tv
             stylePcModKey(tv, comboMode && mod in comboMods)
-            modRow.addView(tv, LayoutParams(0, modH, 1f).apply {
+            pcModRow.addView(tv, LayoutParams(0, modH, 1f).apply {
                 if (idx < 3) marginEnd = gap
             })
         }
-        pcKeysHost.addView(modRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = gap })
 
-        val rows = if (pcPage == 0) PC_PAGE_1 else PC_PAGE_2
+        // 同时构建两页按键网格，保持 alpha = 1f 水平并排定位
+        populatePcPage(pcPage0, PC_PAGE_1, gap, keyH)
+        populatePcPage(pcPage1, PC_PAGE_2, gap, keyH)
+        pcPage0.alpha = 1f
+        pcPage1.alpha = 1f
+        syncPageOffsetToCurrent()
+    }
+
+    private fun populatePcPage(target: LinearLayout, rows: List<List<KeyDef>>, gap: Int, keyH: Int) {
         rows.forEachIndexed { rIdx, row ->
             val rowLayout = LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -427,9 +534,28 @@ internal class NativeKeyboardView(
                     rowLayout.addView(keyView, lp)
                 }
             }
-            pcKeysHost.addView(rowLayout, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            target.addView(rowLayout, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 if (rIdx < rows.lastIndex) bottomMargin = gap
             })
+        }
+    }
+
+    private fun applyPagePositions() {
+        val w = pcKeysHost.width.toFloat()
+        if (w <= 0f) return
+        pcPage0.translationX = pageOffset
+        pcPage1.translationX = w + pageOffset
+    }
+
+    private fun syncPageOffsetToCurrent() {
+        val w = pcKeysHost.width.toFloat()
+        if (w > 0f) {
+            pageSpring.snap(if (pcPage == 0) 0f else -w)
+        } else {
+            pcKeysHost.post {
+                val pw = pcKeysHost.width.toFloat()
+                if (pw > 0f) pageSpring.snap(if (pcPage == 0) 0f else -pw)
+            }
         }
     }
 
@@ -563,60 +689,85 @@ internal class NativeKeyboardView(
         setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), stroke)
     }
 
-    private fun switchPcPage(nextPage: Int) {
-        if (nextPage == pcPage) {
-            pcKeysHost.animate().translationX(0f).alpha(1f).setDuration(140L).setInterpolator(SWIPE_INTERPOLATOR).start()
-            return
+    private fun switchPcPage(nextPage: Int, initialVelocityPx: Float? = null) {
+        val clamped = nextPage.coerceIn(0, 1)
+        val changed = clamped != pcPage
+        pcPage = clamped
+        pcHeaderPageBtn.text = context.getString(if (pcPage == 0) R.string.kb_page_fn_sym else R.string.kb_page_abc_123)
+        if (changed) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
-        val dir = if (nextPage > pcPage) -1f else 1f
-        val shiftPx = NativeUi.dpf(context, 24f)
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        pcKeysHost.animate().cancel()
-        pcKeysHost.animate()
-            .translationX(dir * shiftPx)
-            .alpha(0f)
-            .setDuration(85L)
-            .setInterpolator(SWIPE_INTERPOLATOR)
-            .withEndAction {
-                pcPage = nextPage
-                rebuildPcKeys()
-                pcKeysHost.translationX = -dir * shiftPx
-                pcKeysHost.alpha = 0f
-                pcKeysHost.animate()
-                    .translationX(0f)
-                    .alpha(1f)
-                    .setDuration(160L)
-                    .setInterpolator(SWIPE_INTERPOLATOR)
-                    .start()
-            }
-            .start()
+        val w = pcKeysHost.width.toFloat()
+        if (w > 0f) {
+            val target = if (pcPage == 0) 0f else -w
+            pageSpring.animateTo(target, initialVelocityPx)
+        }
     }
 
-    /** PC 键盘按键区水平翻页容器：横向滑动拦截后向子按键下发 ACTION_CANCEL 防止误发按键。 */
-    private inner class SwipePageLayout(context: Context) : LinearLayout(context) {
+    /**
+     * PC 键盘 2 页水平并排滑动容器：
+     * - 全程 `alpha = 1f`，通过 `MotionSpring` 驱动 `pageOffset` 在 `[-W, 0]` 之间弹性平移；
+     * - 任何落点（含按键缝隙/空白区）均消费触摸事件，防止快滑透传到底层 `RemoteView`；
+     * - 结合 `VelocityTracker` 识别快拂（`> 600dp/s`）或位移超 `25%` 页宽触发切页。
+     */
+    private inner class SwipePageLayout(context: Context) : FrameLayout(context) {
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        private val switchThreshold = NativeUi.dpf(context, 40f)
+        private val flingThresholdPx = NativeUi.dpf(context, 600f)
+        private var velocityTracker: VelocityTracker? = null
         private var downX = 0f
         private var downY = 0f
+        private var dragAnchorX = 0f
+        private var dragStartOffset = 0f
         private var swiping = false
+
+        private fun ensureVelocityTracker(): VelocityTracker =
+            velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+
+        private fun recycleVelocityTracker() {
+            velocityTracker?.recycle()
+            velocityTracker = null
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && !swiping) {
+                pageSpring.snap(if (pcPage == 0) 0f else -w.toFloat())
+            } else {
+                applyPagePositions()
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            recycleVelocityTracker()
+            super.onDetachedFromWindow()
+        }
 
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = ev.x
-                    downY = ev.y
+                    downX = ev.rawX
+                    downY = ev.rawY
                     swiping = false
+                    val vt = ensureVelocityTracker()
+                    vt.clear()
+                    vt.addMovement(ev)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.x - downX
-                    val dy = ev.y - downY
-                    if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.3f) {
+                    ensureVelocityTracker().addMovement(ev)
+                    val dx = ev.rawX - downX
+                    val dy = ev.rawY - downY
+                    if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.25f) {
                         swiping = true
+                        dragAnchorX = ev.rawX
+                        dragStartOffset = pageOffset
+                        pageSpring.stop()
+                        parent?.requestDisallowInterceptTouchEvent(true)
                         return true
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     swiping = false
+                    recycleVelocityTracker()
                 }
             }
             return false
@@ -624,28 +775,64 @@ internal class NativeKeyboardView(
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(ev: MotionEvent): Boolean {
-            if (!swiping) return super.onTouchEvent(ev)
             when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    swiping = false
+                    val vt = ensureVelocityTracker()
+                    vt.clear()
+                    vt.addMovement(ev)
+                    return true
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.x - downX
-                    val canSwitch = (pcPage == 0 && dx < 0f) || (pcPage == 1 && dx > 0f)
-                    val factor = if (canSwitch) 0.22f else 0.06f
-                    translationX = dx * factor
+                    ensureVelocityTracker().addMovement(ev)
+                    val dx = ev.rawX - downX
+                    val dy = ev.rawY - downY
+                    if (!swiping && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.25f) {
+                        swiping = true
+                        dragAnchorX = ev.rawX
+                        dragStartOffset = pageOffset
+                        pageSpring.stop()
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    if (swiping) {
+                        val w = width.toFloat().coerceAtLeast(1f)
+                        val raw = dragStartOffset + (ev.rawX - dragAnchorX)
+                        pageOffset = when {
+                            raw > 0f -> raw * 0.22f
+                            raw < -w -> -w + (raw + w) * 0.22f
+                            else -> raw
+                        }
+                        applyPagePositions()
+                    }
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val dx = ev.x - downX
+                    val vt = ensureVelocityTracker()
+                    vt.addMovement(ev)
+                    vt.computeCurrentVelocity(1000)
+                    val vx = vt.xVelocity
+                    val totalDx = ev.rawX - downX
+                    val wasSwiping = swiping
                     swiping = false
-                    when {
-                        pcPage == 0 && dx <= -switchThreshold -> switchPcPage(1)
-                        pcPage == 1 && dx >= switchThreshold -> switchPcPage(0)
-                        else -> animate().translationX(0f).alpha(1f).setDuration(140L).setInterpolator(SWIPE_INTERPOLATOR).start()
+                    recycleVelocityTracker()
+                    if (wasSwiping) {
+                        val w = width.toFloat().coerceAtLeast(1f)
+                        val distThreshold = w * 0.25f
+                        val targetPage = when {
+                            pcPage == 0 && (totalDx <= -distThreshold || vx <= -flingThresholdPx) -> 1
+                            pcPage == 1 && (totalDx >= distThreshold || vx >= flingThresholdPx) -> 0
+                            else -> pcPage
+                        }
+                        switchPcPage(targetPage, vx.coerceIn(-w * 6f, w * 6f))
                     }
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     swiping = false
-                    animate().translationX(0f).alpha(1f).setDuration(140L).setInterpolator(SWIPE_INTERPOLATOR).start()
+                    recycleVelocityTracker()
+                    switchPcPage(pcPage)
                     return true
                 }
             }
@@ -664,7 +851,6 @@ internal class NativeKeyboardView(
     )
 
     companion object {
-        private val SWIPE_INTERPOLATOR = DecelerateInterpolator()
         private val PC_PAGE_1 = listOf(
             listOf(
                 KeyDef("Digit1", "1", shiftLabel = "!"),

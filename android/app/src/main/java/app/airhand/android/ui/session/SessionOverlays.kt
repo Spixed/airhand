@@ -131,7 +131,8 @@ internal class StatsHudView(context: Context) : LinearLayout(context) {
  * 缩放倍率复位胶囊（画面放大时在右上角/顶部显现，无操作 3 秒自动淡出，点击一键复位 1.0x）。
  */
 internal class ZoomPillView(context: Context, onReset: () -> Unit) : LinearLayout(context) {
-    private val scheme = QingwanPalette.Dark
+    private var scheme = QingwanPalette.Dark
+    private val iconView = View(context)
     private val labelTv = TextView(context)
     private var fadeOutRunnable = Runnable {
         animate().alpha(0f).setDuration(240L).withEndAction {
@@ -147,25 +148,16 @@ internal class ZoomPillView(context: Context, onReset: () -> Unit) : LinearLayou
         val hp = NativeUi.dp(context, 12f)
         val vp = NativeUi.dp(context, 6f)
         setPadding(hp, vp, hp, vp)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = NativeUi.dpf(context, 999f)
-            setColor(0xF01A1C1F.toInt())
-            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.accent)
-        }
-        val icon = View(context).apply {
-            background = SessionIcons.get(context, SessionIcons.Glyph.ZOOM_RESET, scheme.accent, 14f)
-        }
-        addView(icon, LayoutParams(NativeUi.dp(context, 14f), NativeUi.dp(context, 14f)).apply {
+        addView(iconView, LayoutParams(NativeUi.dp(context, 14f), NativeUi.dp(context, 14f)).apply {
             marginEnd = NativeUi.dp(context, 5f)
         })
         labelTv.apply {
-            setTextColor(scheme.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             maxLines = 1
         }
         addView(labelTv)
+        applyTheme(true)
         setOnClickListener {
             removeCallbacks(fadeOutRunnable)
             onReset()
@@ -173,6 +165,18 @@ internal class ZoomPillView(context: Context, onReset: () -> Unit) : LinearLayou
         }
         visibility = GONE
         alpha = 0f
+    }
+
+    fun applyTheme(dark: Boolean) {
+        scheme = QingwanPalette.resolve(dark)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = NativeUi.dpf(context, 999f)
+            setColor(QingwanPalette.withAlpha(scheme.surface, 0.94f))
+            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.accent)
+        }
+        iconView.background = SessionIcons.get(context, SessionIcons.Glyph.ZOOM_RESET, scheme.accent, 14f)
+        labelTv.setTextColor(scheme.textPrimary)
     }
 
     fun showZoom(zoomed: Boolean, ratio: Float) {
@@ -209,80 +213,89 @@ internal class ZoomPillView(context: Context, onReset: () -> Unit) : LinearLayou
 
 /** 仅观看模式横幅（纯实色胶囊 + 请求控制权按钮）。 */
 internal class WatchOnlyPillView(context: Context, onRequestUpgrade: () -> Unit) : LinearLayout(context) {
-    private val scheme = QingwanPalette.Dark
+    private var scheme = QingwanPalette.Dark
+    private val iconView = View(context)
+    private val labelTv = NativeUi.makeText(context, context.getString(R.string.watch_only_badge), 12f, scheme.textPrimary, bold = true, maxLines = 1)
+    private val upgradeBtn = TextView(context).apply {
+        text = context.getString(R.string.request_control_upgrade)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setPadding(NativeUi.dp(context, 10f), NativeUi.dp(context, 4f), NativeUi.dp(context, 10f), NativeUi.dp(context, 4f))
+        setOnClickListener { onRequestUpgrade() }
+    }
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(NativeUi.dp(context, 12f), NativeUi.dp(context, 5f), NativeUi.dp(context, 6f), NativeUi.dp(context, 5f))
+        addView(iconView, LayoutParams(NativeUi.dp(context, 15f), NativeUi.dp(context, 15f)).apply {
+            marginEnd = NativeUi.dp(context, 6f)
+        })
+        addView(labelTv, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = NativeUi.dp(context, 8f)
+        })
+        addView(upgradeBtn)
+        applyTheme(true)
+    }
+
+    fun applyTheme(dark: Boolean) {
+        scheme = QingwanPalette.resolve(dark)
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = NativeUi.dpf(context, 999f)
-            setColor(0xF01A1C1F.toInt())
+            setColor(QingwanPalette.withAlpha(scheme.surface, 0.94f))
             setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
         }
-        val icon = View(context).apply {
-            background = SessionIcons.get(context, SessionIcons.Glyph.TOUCH, scheme.warn, 15f)
+        iconView.background = SessionIcons.get(context, SessionIcons.Glyph.TOUCH, scheme.warn, 15f)
+        labelTv.setTextColor(scheme.textPrimary)
+        upgradeBtn.setTextColor(scheme.onAccent)
+        upgradeBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = NativeUi.dpf(context, 999f)
+            setColor(scheme.accent)
         }
-        addView(icon, LayoutParams(NativeUi.dp(context, 15f), NativeUi.dp(context, 15f)).apply {
-            marginEnd = NativeUi.dp(context, 6f)
-        })
-        val tv = NativeUi.makeText(context, context.getString(R.string.watch_only_badge), 12f, scheme.textPrimary, bold = true, maxLines = 1)
-        addView(tv, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = NativeUi.dp(context, 8f)
-        })
-        val btn = TextView(context).apply {
-            text = context.getString(R.string.request_control_upgrade)
-            setTextColor(scheme.onAccent)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setPadding(NativeUi.dp(context, 10f), NativeUi.dp(context, 4f), NativeUi.dp(context, 10f), NativeUi.dp(context, 4f))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = NativeUi.dpf(context, 999f)
-                setColor(scheme.accent)
-            }
-            setOnClickListener { onRequestUpgrade() }
-        }
-        addView(btn)
     }
 }
 
-/** 顶部警告/通知胶囊（纯实色深灰 + 琥珀细描边）。 */
+/** 顶部警告/通知胶囊（实色卡片 + 琥珀细描边）。 */
 internal class NoticePillView(context: Context, text: String, onDismiss: () -> Unit) : LinearLayout(context) {
-    private val scheme = QingwanPalette.Dark
+    private var scheme = QingwanPalette.Dark
+    private val warnIcon = View(context)
+    private val labelTv = NativeUi.makeText(context, text, 12f, scheme.textPrimary, maxLines = 3)
+    private val closeIcon = View(context)
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(NativeUi.dp(context, 12f), NativeUi.dp(context, 6f), NativeUi.dp(context, 6f), NativeUi.dp(context, 6f))
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = NativeUi.dpf(context, 14f)
-            setColor(0xF51A1C1F.toInt())
-            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), QingwanPalette.withAlpha(scheme.warn, 0.55f))
-        }
-        val warnIcon = View(context).apply {
-            background = SessionIcons.get(context, SessionIcons.Glyph.WARNING, scheme.warn, 16f)
-        }
         addView(warnIcon, LayoutParams(NativeUi.dp(context, 16f), NativeUi.dp(context, 16f)).apply {
             marginEnd = NativeUi.dp(context, 8f)
         })
-        val tv = NativeUi.makeText(context, text, 12f, scheme.textPrimary, maxLines = 3)
-        addView(tv, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(labelTv, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         val closeBtn = FrameLayout(context).apply {
             val sz = NativeUi.dp(context, 30f)
             layoutParams = LayoutParams(sz, sz).apply { marginStart = NativeUi.dp(context, 4f) }
             isClickable = true
             isFocusable = true
             contentDescription = context.getString(R.string.close)
-            val icon = View(context).apply {
-                background = SessionIcons.get(context, SessionIcons.Glyph.CLOSE, scheme.textSecondary, 15f)
-            }
-            addView(icon, FrameLayout.LayoutParams(NativeUi.dp(context, 15f), NativeUi.dp(context, 15f), Gravity.CENTER))
+            addView(closeIcon, FrameLayout.LayoutParams(NativeUi.dp(context, 15f), NativeUi.dp(context, 15f), Gravity.CENTER))
             setOnClickListener { onDismiss() }
         }
         addView(closeBtn)
+        applyTheme(true)
+    }
+
+    fun applyTheme(dark: Boolean) {
+        scheme = QingwanPalette.resolve(dark)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = NativeUi.dpf(context, 14f)
+            setColor(QingwanPalette.withAlpha(scheme.surface, 0.96f))
+            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), QingwanPalette.withAlpha(scheme.warn, 0.55f))
+        }
+        warnIcon.background = SessionIcons.get(context, SessionIcons.Glyph.WARNING, scheme.warn, 16f)
+        labelTv.setTextColor(scheme.textPrimary)
+        closeIcon.background = SessionIcons.get(context, SessionIcons.Glyph.CLOSE, scheme.textSecondary, 15f)
     }
 }
 
@@ -316,7 +329,7 @@ internal class SessionStatusView(
             val p = NativeUi.dp(context, 28f)
             setPadding(p, p, p, p)
         }
-        spinner.indeterminateTintList = android.content.res.ColorStateList.valueOf(scheme.textPrimary)
+        spinner.indeterminateTintList = android.content.res.ColorStateList.valueOf(scheme.accent)
         col.addView(spinner, LinearLayout.LayoutParams(NativeUi.dp(context, 40f), NativeUi.dp(context, 40f)))
         col.addView(iconView, LinearLayout.LayoutParams(NativeUi.dp(context, 46f), NativeUi.dp(context, 46f)))
 
@@ -375,7 +388,7 @@ internal class SessionStatusView(
         covering = scrim
         isClickable = scrim
         isFocusable = scrim
-        setBackgroundColor(if (scrim) 0xCC0E0F11.toInt() else Color.TRANSPARENT)
+        setBackgroundColor(if (scrim) QingwanPalette.withAlpha(scheme.background, 0.86f) else Color.TRANSPARENT)
 
         spinner.visibility = if (busy && glyph == null) VISIBLE else GONE
         if (glyph != null) {
@@ -415,19 +428,32 @@ internal class SessionStatusView(
 
 /** 控制手机时的原生底部 3 键导航栏（返回 / 主页 / 最近任务）。 */
 internal class AndroidNavBarView(context: Context, private val onAction: (SystemAction) -> Unit) : LinearLayout(context) {
+    private var scheme = QingwanPalette.Dark
     private var currentActions: List<SystemAction> = emptyList()
+    private val iconViews = ArrayList<Pair<SessionIcons.Glyph, View>>()
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER
-        setBackgroundColor(Color.BLACK)
+        setBackgroundColor(scheme.background)
         minimumHeight = NativeUi.dp(context, 48f)
+    }
+
+    fun applyTheme(dark: Boolean) {
+        scheme = QingwanPalette.resolve(dark)
+        setBackgroundColor(scheme.background)
+        val tint = if (scheme.dark) 0xFFE5E7EB.toInt() else scheme.textPrimary
+        for ((glyph, icon) in iconViews) {
+            icon.background = SessionIcons.get(context, glyph, tint, 20f)
+        }
     }
 
     fun setActions(actions: List<SystemAction>) {
         if (currentActions == actions && childCount > 0) return
         currentActions = actions
+        iconViews.clear()
         removeAllViews()
+        val tint = if (scheme.dark) 0xFFE5E7EB.toInt() else scheme.textPrimary
         for (a in actions) {
             val glyph = when (a) {
                 SystemAction.BACK -> SessionIcons.Glyph.BACK
@@ -444,8 +470,9 @@ internal class AndroidNavBarView(context: Context, private val onAction: (System
                     setColor(Color.TRANSPARENT)
                 }
                 val icon = View(context).apply {
-                    background = SessionIcons.get(context, glyph, 0xFFE5E7EB.toInt(), 20f)
+                    background = SessionIcons.get(context, glyph, tint, 20f)
                 }
+                iconViews += glyph to icon
                 addView(icon, FrameLayout.LayoutParams(NativeUi.dp(context, 20f), NativeUi.dp(context, 20f), Gravity.CENTER))
                 setOnClickListener { onAction(a) }
             }
@@ -458,27 +485,30 @@ internal class AndroidNavBarView(context: Context, private val onAction: (System
 internal class GestureTipsOverlay(
     context: Context,
     mode: Gestures.Mode,
+    dark: Boolean = true,
     onDone: () -> Unit,
 ) : FrameLayout(context) {
+    private var scheme = QingwanPalette.resolve(dark)
+    private var theme = MotionPresets.componentThemeFor(dark)
+    private val card = LinearLayout(context)
+    private val titleTv: TextView
+    private val primaryLabels = ArrayList<TextView>()
+    private val secondaryLabels = ArrayList<TextView>()
+    private val divider: View
+    private val edgeTitleTv: TextView
+    private val edgeDescTv: TextView
+    private val okBtn: dev.spixed.motion.LensButton
+
     init {
-        val scheme = QingwanPalette.Dark
-        val theme = MotionPresets.darkComponentTheme
-        setBackgroundColor(0xB3000000.toInt())
         isClickable = true
         isFocusable = true
         setOnClickListener { onDone() }
 
-        val card = LinearLayout(context).apply {
+        card.apply {
             orientation = LinearLayout.VERTICAL
             val padH = NativeUi.dp(context, 22f)
             val padV = NativeUi.dp(context, 20f)
             setPadding(padH, padV, padH, padV)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = NativeUi.dpf(context, 16f)
-                setColor(scheme.surface)
-                setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
-            }
             isClickable = true
         }
         val titleRes = when (mode) {
@@ -486,7 +516,8 @@ internal class GestureTipsOverlay(
             Gestures.Mode.TOUCH -> R.string.tips_touch
             Gestures.Mode.PASSTHROUGH, Gestures.Mode.MULTITOUCH -> R.string.tips_passthrough
         }
-        card.addView(NativeUi.makeText(context, context.getString(titleRes), 16f, scheme.textPrimary, bold = true))
+        titleTv = NativeUi.makeText(context, context.getString(titleRes), 16f, scheme.textPrimary, bold = true)
+        card.addView(titleTv)
         val listWrap = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, NativeUi.dp(context, 10f), 0, NativeUi.dp(context, 10f))
@@ -496,18 +527,23 @@ internal class GestureTipsOverlay(
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, NativeUi.dp(context, 5f), 0, NativeUi.dp(context, 5f))
             }
+            val pTv = NativeUi.makeText(context, context.getString(g), 13f, scheme.textPrimary, bold = true)
+            val sTv = NativeUi.makeText(context, context.getString(a), 13f, scheme.textSecondary)
+            primaryLabels += pTv
+            secondaryLabels += sTv
             row.addView(
-                NativeUi.makeText(context, context.getString(g), 13f, scheme.textPrimary, bold = true),
+                pTv,
                 LinearLayout.LayoutParams(NativeUi.dp(context, 120f), ViewGroup.LayoutParams.WRAP_CONTENT),
             )
             row.addView(
-                NativeUi.makeText(context, context.getString(a), 13f, scheme.textSecondary),
+                sTv,
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
             listWrap.addView(row)
         }
         card.addView(listWrap)
-        card.addView(NativeUi.makeDivider(context, scheme, 0f).apply {
+        divider = NativeUi.makeDivider(context, scheme, 0f)
+        card.addView(divider.apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 NativeUi.dp(context, 1f).coerceAtLeast(1),
@@ -516,15 +552,13 @@ internal class GestureTipsOverlay(
                 bottomMargin = NativeUi.dp(context, 10f)
             }
         })
-        card.addView(
-            NativeUi.makeText(context, context.getString(R.string.drawer_help_edge_title), 13.5f, scheme.textPrimary, bold = true),
-        )
-        card.addView(
-            NativeUi.makeText(context, context.getString(R.string.tips_edge_handle), 12f, scheme.textSecondary).apply {
-                setPadding(0, NativeUi.dp(context, 4f), 0, NativeUi.dp(context, 14f))
-            },
-        )
-        val okBtn = NativeUi.makeButton(context, context.getString(R.string.got_it), scheme, theme, NativeUi.ButtonStyle.PRIMARY) {
+        edgeTitleTv = NativeUi.makeText(context, context.getString(R.string.drawer_help_edge_title), 13.5f, scheme.textPrimary, bold = true)
+        card.addView(edgeTitleTv)
+        edgeDescTv = NativeUi.makeText(context, context.getString(R.string.tips_edge_handle), 12f, scheme.textSecondary).apply {
+            setPadding(0, NativeUi.dp(context, 4f), 0, NativeUi.dp(context, 14f))
+        }
+        card.addView(edgeDescTv)
+        okBtn = NativeUi.makeButton(context, context.getString(R.string.got_it), scheme, theme, NativeUi.ButtonStyle.PRIMARY) {
             onDone()
         }
         card.addView(okBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -535,5 +569,25 @@ internal class GestureTipsOverlay(
             val m = NativeUi.dp(context, 24f)
             setMargins(m, m, m, m)
         })
+        applyTheme(dark)
+    }
+
+    fun applyTheme(dark: Boolean) {
+        scheme = QingwanPalette.resolve(dark)
+        theme = MotionPresets.componentThemeFor(dark)
+        setBackgroundColor(QingwanPalette.withAlpha(0xFF000000.toInt(), if (dark) 0.70f else 0.35f))
+        card.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = NativeUi.dpf(context, 16f)
+            setColor(scheme.surface)
+            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
+        }
+        titleTv.setTextColor(scheme.textPrimary)
+        primaryLabels.forEach { it.setTextColor(scheme.textPrimary) }
+        secondaryLabels.forEach { it.setTextColor(scheme.textSecondary) }
+        divider.setBackgroundColor(scheme.border)
+        edgeTitleTv.setTextColor(scheme.textPrimary)
+        edgeDescTv.setTextColor(scheme.textSecondary)
+        NativeUi.styleButton(okBtn, NativeUi.ButtonStyle.PRIMARY, scheme, theme)
     }
 }

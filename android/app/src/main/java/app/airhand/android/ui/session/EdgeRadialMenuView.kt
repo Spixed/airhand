@@ -46,7 +46,7 @@ internal class EdgeRadialMenuView(
     private val onUnavailableAction: (RadialAction) -> Unit,
 ) : View(context) {
 
-    private val scheme = QingwanPalette.Dark
+    private var scheme = QingwanPalette.Dark
     private val density = resources.displayMetrics.density
     private val handler = Handler(Looper.getMainLooper())
 
@@ -172,6 +172,11 @@ internal class EdgeRadialMenuView(
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         contentDescription = context.getString(R.string.drawer_help_edge_title)
+    }
+
+    fun applyTheme(dark: Boolean) {
+        scheme = QingwanPalette.resolve(dark)
+        invalidate()
     }
 
     fun configure(
@@ -476,7 +481,8 @@ internal class EdgeRadialMenuView(
 
         // 1. 若处于扇形菜单展开或收起动画中，绘制半透明纯暗遮罩（无模糊）
         if (radialProgress > 0.003f) {
-            val alpha = (radialProgress.coerceIn(0f, 1f) * 115f).roundToInt()
+            val maxAlpha = if (scheme.dark) 115f else 56f
+            val alpha = (radialProgress.coerceIn(0f, 1f) * maxAlpha).roundToInt()
             canvas.drawColor(Color.argb(alpha, 0, 0, 0))
             drawRadialArc(canvas)
         }
@@ -493,14 +499,18 @@ internal class EdgeRadialMenuView(
         paint.style = Paint.Style.FILL
         paint.color = when {
             state == GestureState.REPOSITION -> scheme.accent
-            handleActiveProgress > 0.1f -> QingwanPalette.mix(0xE6F2F4F7.toInt(), scheme.accent, handleActiveProgress.coerceIn(0f, 1f))
-            else -> 0xCCE6EBF0.toInt()
+            handleActiveProgress > 0.1f -> QingwanPalette.mix(
+                if (scheme.dark) 0xE6F2F4F7.toInt() else 0xE6FFFFFF.toInt(),
+                scheme.accent,
+                handleActiveProgress.coerceIn(0f, 1f),
+            )
+            else -> if (scheme.dark) 0xCCE6EBF0.toInt() else 0xCCF2F4F7.toInt()
         }
         canvas.drawRoundRect(drawRect, r, r, paint)
         strokePaint.color = if (state == GestureState.REPOSITION || handleActiveProgress > 0.1f) {
             0xFFFFFFFF.toInt()
         } else {
-            0x990E0F11.toInt()
+            if (scheme.dark) 0x990E0F11.toInt() else 0x991C2D3B.toInt()
         }
         strokePaint.strokeWidth = NativeUi.dpf(context, 1f).coerceAtLeast(1f)
         canvas.drawRoundRect(drawRect, r, r, strokePaint)
@@ -541,9 +551,9 @@ internal class EdgeRadialMenuView(
         tipRect.set(left, top, right, bottom)
         val cr = 10f * density
 
-        // 实色深炭灰气泡 + 强调色细描边 + 指向细线的小三角
+        // 实色气泡 + 强调色细描边 + 指向细线的小三角
         paint.style = Paint.Style.FILL
-        paint.color = QingwanPalette.withAlpha(0xF51A1C1F.toInt(), alphaFrac * 0.96f)
+        paint.color = QingwanPalette.withAlpha(scheme.surface, alphaFrac * 0.96f)
         canvas.drawRoundRect(tipRect, cr, cr, paint)
         strokePaint.color = QingwanPalette.withAlpha(scheme.accent, alphaFrac * 0.9f)
         strokePaint.strokeWidth = NativeUi.dpf(context, 1.2f)
@@ -599,15 +609,15 @@ internal class EdgeRadialMenuView(
             sectorPath.close()
 
             val fillColor = when {
-                !enabled -> 0xE6141619.toInt()
+                !enabled -> QingwanPalette.withAlpha(scheme.background, 0.90f)
                 isSelected && action == RadialAction.EXIT_REMOTE -> scheme.danger
                 isSelected -> scheme.accent
-                else -> 0xF51A1C1F.toInt()
+                else -> QingwanPalette.withAlpha(scheme.surface, 0.96f)
             }
             val borderColor = when {
-                !enabled -> 0x80343942.toInt()
-                isSelected && action == RadialAction.EXIT_REMOTE -> 0xFFFCA5A5.toInt()
-                isSelected -> 0xFF93C5FD.toInt()
+                !enabled -> QingwanPalette.withAlpha(scheme.border, 0.55f)
+                isSelected && action == RadialAction.EXIT_REMOTE -> QingwanPalette.mix(scheme.danger, 0xFFFFFFFF.toInt(), 0.45f)
+                isSelected -> QingwanPalette.mix(scheme.accent, 0xFFFFFFFF.toInt(), 0.40f)
                 else -> scheme.border
             }
 
@@ -626,7 +636,7 @@ internal class EdgeRadialMenuView(
             val fg = when {
                 !enabled -> QingwanPalette.withAlpha(scheme.textSecondary, 0.45f)
                 isSelected -> scheme.onAccent
-                action == RadialAction.EXIT_REMOTE -> 0xFFFCA5A5.toInt()
+                action == RadialAction.EXIT_REMOTE -> if (scheme.dark) 0xFFFCA5A5.toInt() else scheme.danger
                 else -> scheme.textPrimary
             }
             val iconSize = (NativeUi.dp(context, 20f) * (1f + boost * 0.14f) * p).roundToInt()
@@ -657,7 +667,11 @@ internal class EdgeRadialMenuView(
         val cr = cancelRadius * p
         if (cr >= 1f) {
             paint.style = Paint.Style.FILL
-            val cFill = if (selectedSector < 0) 0xF524272B.toInt() else 0xE60E0F11.toInt()
+            val cFill = if (selectedSector < 0) {
+                QingwanPalette.withAlpha(scheme.surfaceRaised, 0.96f)
+            } else {
+                QingwanPalette.withAlpha(scheme.background, 0.90f)
+            }
             val cStroke = if (selectedSector < 0) scheme.textPrimary else scheme.border
             paint.color = QingwanPalette.withAlpha(cFill, (Color.alpha(cFill) / 255f) * vis)
             canvas.drawCircle(cx, cy, cr, paint)
@@ -680,7 +694,7 @@ internal class EdgeRadialMenuView(
 
         if (selectedSector < 0 && lastTouchInArc && vis > 0.05f) {
             val cancelTxt = context.getString(R.string.radial_cancel_hint)
-            hintPaint.color = scheme.textSecondary
+            hintPaint.color = if (scheme.dark) scheme.textSecondary else scheme.textPrimary
             hintPaint.alpha = (vis * 230f).roundToInt().coerceIn(0, 255)
             val fm = hintPaint.fontMetrics
             canvas.drawText(cancelTxt, cx, cy + cr + NativeUi.dpf(context, 16f) - (fm.ascent + fm.descent) * 0.5f, hintPaint)

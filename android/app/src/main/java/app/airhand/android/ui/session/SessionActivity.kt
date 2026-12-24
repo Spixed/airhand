@@ -88,6 +88,7 @@ import app.airhand.android.host.SessionKeepAliveService
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.phone.NativeUi
 import app.airhand.android.ui.theme.AirhandTheme
+import app.airhand.android.ui.theme.QingwanPalette
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -128,6 +129,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private var confirmExitSheet: NativeUi.ConfirmSheet? = null
 
     // 手机端会话 UI 状态
+    private var currentDark = true
     private var panelMode: KeyboardPanelMode = KeyboardPanelMode.CLOSED
     private var trackpadUiMode: Boolean? = null
     private var activeEditor: LayoutEditor? = null
@@ -161,6 +163,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             return
         }
         session = s
+        currentDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
         val tv = s.viewOnly || AirhandApp.isTv(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -467,9 +470,33 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         // 绑定会话与设置状态流
         observePhoneSession(s)
         applySafeInsets()
+        applyTheme(currentDark)
         syncSettings(s)
         syncGestureMode(s)
         syncAuxiliaryOverlays(s)
+    }
+
+    private fun applyTheme(dark: Boolean) {
+        currentDark = dark
+        val scheme = QingwanPalette.resolve(dark)
+        view.accentColor = scheme.accent
+        drawerView?.applyTheme(dark)
+        edgeMenu?.applyTheme(dark)
+        keyboardView?.applyTheme(dark)
+        virtualMouseBar?.applyTheme(dark)
+        zoomPill?.applyTheme(dark)
+        watchOnlyPill?.applyTheme(dark)
+        navBarView?.applyTheme(dark)
+        noticesHost?.let { host ->
+            for (i in 0 until host.childCount) {
+                (host.getChildAt(i) as? NoticePillView)?.applyTheme(dark)
+            }
+        }
+        tipsHost?.let { host ->
+            for (i in 0 until host.childCount) {
+                (host.getChildAt(i) as? GestureTipsOverlay)?.applyTheme(dark)
+            }
+        }
     }
 
     private fun observePhoneSession(s: RemoteSession) {
@@ -555,6 +582,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     private fun syncSettings(s: RemoteSession) {
         val st = app.settings.value
+        val nextDark = QingwanPalette.isDark(this, st.themeMode)
+        if (nextDark != currentDark) {
+            applyTheme(nextDark)
+        }
         view.localCursor = st.localCursor
         view.cursorFeedback = st.cursorFeedback
         view.setWheel(st.reverseWheel, st.wheelSpeed, st.wheelMode, st.smoothWheel)
@@ -692,7 +723,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                     lastShownTipKey = tipKey
                     host.removeAllViews()
                     host.addView(
-                        GestureTipsOverlay(this, view.gestures.mode) {
+                        GestureTipsOverlay(this, view.gestures.mode, dark = currentDark) {
                             val showEdgeTipAfter = EDGE_HANDLE_TIP !in app.settings.value.tipsSeen
                             app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
                             if (showEdgeTipAfter) {
@@ -731,7 +762,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             val pill = NoticePillView(this, text) {
                 dismissedNotices.add(key)
                 rebuildNotices(s, statusView?.covering == true)
-            }
+            }.apply { applyTheme(currentDark) }
             host.addView(pill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = NativeUi.dp(this@SessionActivity, 6f)
                 marginStart = NativeUi.dp(this@SessionActivity, 32f)
@@ -855,11 +886,11 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         setPanelMode(KeyboardPanelMode.CLOSED)
         overlay.visibility = View.VISIBLE
         overlay.setContent {
-            AirhandTheme(dark = true) {
+            AirhandTheme(dark = currentDark) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(Color(0x99000000))
+                        .background(Color(if (currentDark) 0x99000000 else 0x47000000))
                         .clickable { closeGameOverlay() },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -899,7 +930,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         val overlay = gameComposeOverlay ?: return
         overlay.visibility = View.VISIBLE
         overlay.setContent {
-            AirhandTheme(dark = true) {
+            AirhandTheme(dark = currentDark) {
                 GameEditOverlay(
                     ed = ed,
                     onCancel = {
@@ -939,7 +970,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         val who = s.hostName.value.ifBlank { Code.format(s.code) }
         val sheet = NativeUi.showConfirmSheet(
             rootHost = host,
-            dark = true,
+            dark = currentDark,
             title = getString(R.string.disconnect_title),
             body = getString(R.string.disconnect_text, who),
             confirmLabel = getString(R.string.disconnect),
@@ -983,6 +1014,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (!AirhandApp.isTv(this)) {
+            val nextDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
+            if (nextDark != currentDark) {
+                applyTheme(nextDark)
+            }
             landscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
             syncVirtualDisplayOrientation()
             session?.let { s ->

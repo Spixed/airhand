@@ -667,6 +667,7 @@
     <string name="drawer_audio">音频</string>
     <string name="drawer_privacy">防窥</string>
     <string name="drawer_reconnect">重连</string>
+    <string name="drawer_close_menu">收起菜单</string>
     <string name="drawer_quick_actions">快捷操作</string>
     <string name="drawer_radial_section">贴边把手扇形选择盘</string>
     <string name="drawer_radial_desc">从屏幕边缘细线向内滑动呼出 3 扇区快捷菜单。单击打开抽屉，长按调整位置。</string>
