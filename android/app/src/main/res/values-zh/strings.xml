@@ -526,6 +526,7 @@
     <string name="game_tip_aim">按住开火键拖动</string>
     <string name="game_tip_aim_desc">一边开火一边瞄准</string>
     <string name="game_tip_edit">菜单 → 游戏按键 → 编辑布局：拖动摆放、换按键、调大小，也可以自己添加。</string>
+    <string name="game_reset_tips">恢复操作提示</string>
 
     <!-- 快捷键 -->
     <string name="combo_ctrl_alt_del">Ctrl + Alt + Del</string>

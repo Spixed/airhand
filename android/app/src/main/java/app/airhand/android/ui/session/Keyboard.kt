@@ -4,12 +4,11 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import app.airhand.android.controller.Input
 import app.airhand.android.controller.KeyMap
+
+/** 底部键盘面板状态：完全独立于系统 IME 的 imeVisible 生命周期，切换 Tab 或打开编辑器不会卸载状态 */
+enum class KeyboardPanelMode { CLOSED, IME, SHORTCUTS, PC_KEYBOARD }
 
 /**
  * 键盘：软键盘打的字、快捷键栏的特殊键、外接键盘，都从这里发给远端。
@@ -38,7 +37,7 @@ class KeyboardController(
 
     enum class Sticky { OFF, ONCE, LOCK }
 
-    val mods = mutableStateMapOf<Mod, Sticky>()
+    val mods = LinkedHashMap<Mod, Sticky>()
 
     /** 外接键盘按着的键 → 按下时发出去的键（Ctrl / ⌘ 互换时不一样），按按下的顺序 */
     private val held = LinkedHashMap<String, String>()
@@ -47,12 +46,12 @@ class KeyboardController(
     private val tapped = HashSet<String>()
 
     /** 输入法正在组字（例如拼音）的内容，还没有发出去，界面上显示出来 */
-    private val _composing = mutableStateOf("")
+    private var _composing = ""
     var composing: String
-        get() = _composing.value
+        get() = _composing
         set(v) {
-            if (_composing.value != v) {
-                _composing.value = v
+            if (_composing != v) {
+                _composing = v
                 onStateChanged?.invoke()
             }
         }

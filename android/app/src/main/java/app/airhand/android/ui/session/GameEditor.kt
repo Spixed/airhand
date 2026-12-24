@@ -1,8 +1,5 @@
 package app.airhand.android.ui.session
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import app.airhand.android.data.GameControl
 import app.airhand.android.data.GameLayout
 import kotlin.math.abs
@@ -17,7 +14,7 @@ import kotlin.math.hypot
  * 拖动时按钮的中心靠近别的按钮的中心线、或者区域的中线时吸过去，画出一条辅助线（[guideX] / [guideY]），
  * 方便排整齐；按钮始终留在区域里。两个手指捏合调选中的按钮的大小（中心不动），也算一步撤销。
  *
- * [layout]、[selected]、[settings]、[canUndo] 是 Compose 的状态，界面直接读
+ * 状态变更通过 [onStateChanged] 通知原生编辑器浮层刷新（零 Compose 依赖）
  */
 class LayoutEditor(
     val original: GameLayout,
@@ -28,17 +25,42 @@ class LayoutEditor(
     /** 吸附到辅助线上时轻轻振一下 */
     private val tick: () -> Unit = {},
 ) {
-    var layout by mutableStateOf(original)
-        private set
+    /** 原生 UI 监听状态变化（方案 / 选中项 / 方案设置 / 撤销可用性）的回调 */
+    var onStateChanged: (() -> Unit)? = null
+
+    var layout: GameLayout = original
+        private set(value) {
+            if (field != value) {
+                field = value
+                onStateChanged?.invoke()
+            }
+        }
 
     /** 选中的按钮（界面显示它的设置） */
-    var selected by mutableStateOf<Int?>(null)
+    var selected: Int? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                onStateChanged?.invoke()
+            }
+        }
 
     /** 显示方案设置（不透明度、灵敏度……） */
-    var settings by mutableStateOf(false)
+    var settings: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                onStateChanged?.invoke()
+            }
+        }
 
-    var canUndo by mutableStateOf(false)
-        private set
+    var canUndo: Boolean = false
+        private set(value) {
+            if (field != value) {
+                field = value
+                onStateChanged?.invoke()
+            }
+        }
 
     /** 和打开时不一样了（取消时要确认） */
     val dirty: Boolean get() = layout != original

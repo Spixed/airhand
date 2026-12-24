@@ -2,12 +2,9 @@ package app.airhand.android
 
 import android.app.Activity
 import android.app.Application
-import android.app.UiModeManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -198,13 +195,6 @@ class AirhandApp : Application() {
 
         lateinit var instance: AirhandApp
             private set
-
-        /** 是不是电视（Android TV / Google TV / 电视盒子） */
-        fun isTv(context: Context): Boolean {
-            val ui = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
-            if (ui.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
-            return context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-        }
     }
 }
 

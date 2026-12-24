@@ -839,10 +839,10 @@ class RemoteView(
                         canvas.drawLine(x, y + innerR, x, y + outerR, paint)
                     }
 
-                    // 滚轮滚动方向实心三角（▲ / ▼）：贴圆环外缘约 4dp，宽 8dp、高 5dp，停滚 140ms 后约 120ms 内利落淡出
+                    // 滚轮滚动方向实心三角（▲ / ▼）：贴圆环外缘约 4dp，宽 8dp、高 5dp，停滚 340ms 后与十字准星环同节奏淡出
                     val scrollActive = scrollDir != 0 && isScrolling
                     val sTarget = if (scrollActive) 1f else 0f
-                    val sTau = if (sTarget > scrollIndicatorProgress) 28f else 38f
+                    val sTau = if (sTarget > scrollIndicatorProgress) 35f else 70f
                     val sStep = 1f - kotlin.math.exp(-dtMs / sTau)
                     scrollIndicatorProgress = (scrollIndicatorProgress + (sTarget - scrollIndicatorProgress) * sStep).coerceIn(0f, 1f)
                     if (abs(sTarget - scrollIndicatorProgress) < 0.005f) {
@@ -1315,7 +1315,7 @@ class RemoteView(
         private const val RIPPLE_DURATION_MS = 360f
         private const val RIPPLE_DOT_DURATION_MS = 160f
         private const val CROSSHAIR_IDLE_MS = 550L
-        private const val SCROLL_INDICATOR_IDLE_MS = 140L
+        private const val SCROLL_INDICATOR_IDLE_MS = 340L
         private val MOUSE_BUTTONS = listOf(
             MotionEvent.BUTTON_PRIMARY to Input.LEFT,
             MotionEvent.BUTTON_SECONDARY to Input.RIGHT,

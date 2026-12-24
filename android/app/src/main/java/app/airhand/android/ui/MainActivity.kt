@@ -37,7 +37,6 @@ import app.airhand.android.ui.phone.ShareTabView
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
-import app.airhand.android.ui.tv.TvActivity
 import dev.spixed.motion.ChoiceRail
 import dev.spixed.motion.Overlay
 import kotlinx.coroutines.Dispatchers
@@ -101,11 +100,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (AirhandApp.isTv(this)) {
-            startActivity(Intent(this, TvActivity::class.java))
-            finish()
-            return
-        }
         enableEdgeToEdge()
 
         currentTab = savedInstanceState?.getInt(STATE_TAB)

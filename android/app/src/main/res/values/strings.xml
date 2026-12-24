@@ -533,6 +533,7 @@
     <string name="game_tip_aim">Hold fire and drag</string>
     <string name="game_tip_aim_desc">Fire and aim at the same time</string>
     <string name="game_tip_edit">Menu → Game keys → Edit layout: move buttons, change keys and sizes, add your own.</string>
+    <string name="game_reset_tips">Show tips again</string>
 
     <!-- Shortcuts -->
     <string name="combo_ctrl_alt_del">Ctrl + Alt + Del</string>

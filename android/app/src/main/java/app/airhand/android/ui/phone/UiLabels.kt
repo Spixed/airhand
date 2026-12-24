@@ -1,8 +1,6 @@
 package app.airhand.android.ui.phone
 
 import android.content.Context
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.res.stringResource
 import app.airhand.android.R
 import app.airhand.android.core.Preset
 import app.airhand.android.core.ThemeMode
@@ -94,34 +92,3 @@ fun wheelModeName(ctx: Context, m: WheelMode): String = ctx.getString(wheelModeN
 fun orientationModeName(ctx: Context, m: OrientationMode): String = ctx.getString(orientationModeNameRes(m))
 fun themeName(ctx: Context, m: ThemeMode): String = ctx.getString(themeNameRes(m))
 fun updateChannelName(ctx: Context, c: UpdateChannel): String = ctx.getString(updateChannelNameRes(c))
-
-// 供仍使用 Compose 的会话页 / 电视端 / QualityControls 复用
-@Composable
-fun themeName(m: ThemeMode): String = stringResource(themeNameRes(m))
-
-@Composable
-fun presetName(p: Preset): String = stringResource(presetNameRes(p))
-
-@Composable
-fun presetDesc(p: Preset): String = stringResource(presetDescRes(p))
-
-@Composable
-fun touchModeName(m: TouchMode): String = stringResource(touchModeNameRes(m))
-
-@Composable
-fun touchModeDesc(m: TouchMode): String = stringResource(touchModeDescRes(m))
-
-@Composable
-fun wheelModeName(m: WheelMode): String = stringResource(wheelModeNameRes(m))
-
-@Composable
-fun wheelModeDesc(m: WheelMode): String = stringResource(wheelModeDescRes(m))
-
-@Composable
-fun orientationModeName(m: OrientationMode): String = stringResource(orientationModeNameRes(m))
-
-@Composable
-fun orientationModeDesc(m: OrientationMode): String = stringResource(orientationModeDescRes(m))
-
-@Composable
-fun updateChannelName(c: UpdateChannel): String = stringResource(updateChannelNameRes(c))

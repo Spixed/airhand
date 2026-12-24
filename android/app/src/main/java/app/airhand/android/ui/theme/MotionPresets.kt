@@ -12,8 +12,8 @@ import kotlin.math.roundToInt
 /**
  * 「晴湾」配色锚点与「明快」动效基准。
  *
- * 亮/暗语义色板同时驱动 `dev.spixed.motion` 原生 Views 与 Compose 侧 [AirhandTheme]，
- * 确保主界面（原生 Views）与远程会话/电视端/分享页（Compose）保持完全一致的色温与节奏。
+ * 亮/暗语义色板驱动 `dev.spixed.motion` 原生 Views 与全部远程会话原生组件，
+ * 确保主界面与远控会话保持完全一致的色温与节奏。
  */
 object QingwanPalette {
     // 核心锚点色（来自 atelier/Ink.java「晴湾」）

@@ -20,52 +20,6 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.LinkOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface as ComposeSurface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -82,36 +36,31 @@ import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
 import app.airhand.android.data.OrientationMode
 import app.airhand.android.data.RadialAction
-import app.airhand.android.data.StatsMode
 import app.airhand.android.data.TouchMode
 import app.airhand.android.host.SessionKeepAliveService
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.phone.NativeUi
-import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.QingwanPalette
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 /**
- * 远程画面（全屏）。
- * - 手机端：纯原生 Android View + `dev.spixed.motion` 弹簧动效（贴边细线把手、3 扇区扇形选择盘、
- *   双栏侧滑抽屉、光标十字准星与波纹、缩放复位胶囊、2 行 OSD、原生键盘条、可选虚拟鼠标胶囊）。
- *   屏幕快捷宏按键（[GamePage] / [GameEditOverlay] / [GameTips]）通过独立 [ComposeView] 按需挂载，未激活时完全隐藏零触控开销。
- * - 电视端：保持 [TvSession]（留待 Step D2 迁移并移除 Compose）。
+ * 远程画面（全屏，纯原生 Android View + `dev.spixed.motion` 弹簧动效）：
+ * 贴边细线把手、3 扇区扇形选择盘、双栏侧滑抽屉、光标十字准星与波纹、缩放复位胶囊、
+ * 2 行 OSD、原生键盘条、可选虚拟鼠标胶囊，以及纯原生快捷宏按键管理面板 / 布局编辑器 / 首次使用说明。
  */
 class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val app get() = AirhandApp.instance
     private var session: RemoteSession? = null
     private lateinit var view: RemoteView
-    private val keyboardOpen = mutableStateOf(false)
     private val orientation = ScreenOrientation()
-    private val landscape = mutableStateOf(true)
+    private var isLandscape = true
     private var orientationMode = OrientationMode.AUTO
     private var autoRotateVirtualDisplay = false
     private var manualLandscape: Boolean? = null
 
-    // 手机端原生 UI 组件（TV 模式下为 null）
+    // 原生 UI 组件
     private var rootHost: FrameLayout? = null
     private var topOverlay: LinearLayout? = null
     private var statsHud: StatsHudView? = null
@@ -125,10 +74,12 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private var drawerView: SessionDrawerView? = null
     private var statusView: SessionStatusView? = null
     private var tipsHost: FrameLayout? = null
-    private var gameComposeOverlay: ComposeView? = null
+    private var gameOverlayHost: FrameLayout? = null
+    private var macroManagerOverlay: GameManagerOverlay? = null
+    private var gameEditOverlay: GameEditOverlayView? = null
     private var confirmExitSheet: NativeUi.ConfirmSheet? = null
 
-    // 手机端会话 UI 状态
+    // 会话 UI 状态
     private var currentDark = true
     private var panelMode: KeyboardPanelMode = KeyboardPanelMode.CLOSED
     private var trackpadUiMode: Boolean? = null
@@ -136,6 +87,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private var macroSheetOpen = false
     private var dismissedNotices = HashSet<String>()
     private var lastShownTipKey: String? = null
+    private var lastShownGameTip = false
     private var imeVisible = false
     private var imeWasVisibleInIme = false
     private var safeLeft = 0
@@ -164,7 +116,6 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
         session = s
         currentDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
-        val tv = s.viewOnly || AirhandApp.isTv(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -176,46 +127,38 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         view = RemoteView(this, this, useSurfaceView = app.settings.value.useSurfaceView).apply {
-            interactive = !tv
-            if (tv) {
-                isFocusable = false
-                isFocusableInTouchMode = false
-                showCursor = false
-            }
+            interactive = true
+            canControl = s.canControl.value
         }
 
-        if (AirhandApp.isTv(this)) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            orientationMode = app.settings.value.orientationMode
-            autoRotateVirtualDisplay = app.settings.value.autoRotateVirtualDisplay
-            landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            remoteSize(s.videoSize.value, s.displays.value, s.currentDisplay.value)?.let { (w, h) -> orientation.remote(w, h) }
-            applyOrientation()
-            lifecycleScope.launch {
-                app.settings.flow.collect { st ->
-                    var orientationChanged = false
-                    if (orientationMode != st.orientationMode) {
-                        orientationMode = st.orientationMode
-                        manualLandscape = null
-                        orientationChanged = true
-                    }
-                    val autoRotateChanged = autoRotateVirtualDisplay != st.autoRotateVirtualDisplay
-                    if (autoRotateChanged) {
-                        autoRotateVirtualDisplay = st.autoRotateVirtualDisplay
-                    }
-                    if (orientationChanged) {
-                        applyOrientation()
-                    } else if (autoRotateChanged) {
-                        syncVirtualDisplayOrientation()
-                    }
+        orientationMode = app.settings.value.orientationMode
+        autoRotateVirtualDisplay = app.settings.value.autoRotateVirtualDisplay
+        isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        remoteSize(s.videoSize.value, s.displays.value, s.currentDisplay.value)?.let { (w, h) -> orientation.remote(w, h) }
+        applyOrientation()
+        lifecycleScope.launch {
+            app.settings.flow.collect { st ->
+                var orientationChanged = false
+                if (orientationMode != st.orientationMode) {
+                    orientationMode = st.orientationMode
+                    manualLandscape = null
+                    orientationChanged = true
+                }
+                val autoRotateChanged = autoRotateVirtualDisplay != st.autoRotateVirtualDisplay
+                if (autoRotateChanged) {
+                    autoRotateVirtualDisplay = st.autoRotateVirtualDisplay
+                }
+                if (orientationChanged) {
+                    applyOrientation()
+                } else if (autoRotateChanged) {
+                    syncVirtualDisplayOrientation()
                 }
             }
-            lifecycleScope.launch {
-                combine(s.videoSize, s.displays, s.currentDisplay, ::remoteSize).filterNotNull().collect { (w, h) ->
-                    orientation.remote(w, h)
-                    if (orientationMode == OrientationMode.FOLLOW_REMOTE && manualLandscape == null) applyOrientation()
-                }
+        }
+        lifecycleScope.launch {
+            combine(s.videoSize, s.displays, s.currentDisplay, ::remoteSize).filterNotNull().collect { (w, h) ->
+                orientation.remote(w, h)
+                if (orientationMode == OrientationMode.FOLLOW_REMOTE && manualLandscape == null) applyOrientation()
             }
         }
 
@@ -226,15 +169,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             s.watchDowngraded.collect { Toast.makeText(this@SessionActivity, R.string.watch_mode_downgraded, Toast.LENGTH_SHORT).show() }
         }
 
-        if (tv) {
-            setContent {
-                AirhandTheme(dark = true) {
-                    TvSession(s, view, onExit = ::exit)
-                }
-            }
-        } else {
-            setupPhoneNativeUi(s)
-        }
+        setupPhoneNativeUi(s)
     }
 
     /**
@@ -354,12 +289,13 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             runOnUiThread { kbView.refreshKeyboardState() }
         }
 
-        // 8. 按需挂载的 Compose 覆盖层（仅用于 GamePage / GameEditOverlay / GameTips）
-        val gameOverlay = ComposeView(this).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        // 8. 纯原生快捷宏按键覆盖层（管理面板 / 布局编辑器按需挂载，未激活时完全隐藏零触控开销）
+        val gameOverlay = FrameLayout(this).apply {
             visibility = View.GONE
+            isClickable = false
+            isFocusable = false
         }
-        gameComposeOverlay = gameOverlay
+        gameOverlayHost = gameOverlay
         root.addView(gameOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // 9. 首次手势说明容器
@@ -451,13 +387,14 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                         confirmExitSheet = null
                     }
                     macroSheetOpen -> {
-                        closeGameOverlay()
+                        if (macroManagerOverlay?.handleBack() != true) closeGameOverlay()
                     }
                     activeEditor != null -> {
-                        // GameEditOverlay 自带 BackHandler
-                        activeEditor = null
-                        view.editor = null
-                        closeGameOverlay()
+                        if (gameEditOverlay?.handleBack() != true) {
+                            activeEditor = null
+                            view.editor = null
+                            closeGameOverlay()
+                        }
                     }
                     drawerView?.isOpen() == true -> drawerView?.close()
                     edgeMenu?.isRadialOpen() == true -> edgeMenu?.closeRadialIfOpen()
@@ -494,9 +431,14 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
         tipsHost?.let { host ->
             for (i in 0 until host.childCount) {
-                (host.getChildAt(i) as? GestureTipsOverlay)?.applyTheme(dark)
+                when (val child = host.getChildAt(i)) {
+                    is GestureTipsOverlay -> child.applyTheme(dark)
+                    is GameTipsOverlay -> child.applyTheme(dark)
+                }
             }
         }
+        macroManagerOverlay?.applyTheme(dark)
+        gameEditOverlay?.applyTheme(dark)
     }
 
     private fun observePhoneSession(s: RemoteSession) {
@@ -576,7 +518,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             }
         }
         lifecycleScope.launch {
-            app.games.flow.collect { syncAuxiliaryOverlays(s) }
+            app.games.flow.collect {
+                macroManagerOverlay?.refresh()
+                syncAuxiliaryOverlays(s)
+            }
         }
     }
 
@@ -632,7 +577,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     private fun updateOsdAndHeader(s: RemoteSession) {
         val covering = statusView?.covering == true
-        val allowOsd = !covering && activeEditor == null && !macroSheetOpen && !(panelMode != KeyboardPanelMode.CLOSED && landscape.value)
+        val allowOsd = !covering && activeEditor == null && !macroSheetOpen && !(panelMode != KeyboardPanelMode.CLOSED && isLandscape)
         statsHud?.update(
             mode = app.settings.value.effectiveStatsMode(),
             stats = s.stats.value,
@@ -713,32 +658,52 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         // OSD
         updateOsdAndHeader(s)
 
-        // 首次手势说明
+        // 首次手势说明 / 首次宏按键说明
         val tipKey = view.gestures.mode.name.lowercase()
         val showTips = live && !covered && activeEditor == null && !macroSheetOpen && tipKey !in st.tipsSeen
+        val showGameTips = !showTips && showGame && GAME_TIPS !in st.tipsSeen
         val host = tipsHost
         if (host != null) {
-            if (showTips) {
-                if (lastShownTipKey != tipKey || host.visibility != View.VISIBLE) {
-                    lastShownTipKey = tipKey
-                    host.removeAllViews()
-                    host.addView(
-                        GestureTipsOverlay(this, view.gestures.mode, dark = currentDark) {
-                            val showEdgeTipAfter = EDGE_HANDLE_TIP !in app.settings.value.tipsSeen
-                            app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
-                            if (showEdgeTipAfter) {
-                                edgeMenu?.showEdgeTip {
-                                    app.updateSettings { it.copy(tipsSeen = it.tipsSeen + EDGE_HANDLE_TIP) }
+            when {
+                showTips -> {
+                    if (lastShownTipKey != tipKey || lastShownGameTip || host.visibility != View.VISIBLE) {
+                        lastShownTipKey = tipKey
+                        lastShownGameTip = false
+                        host.removeAllViews()
+                        host.addView(
+                            GestureTipsOverlay(this, view.gestures.mode, dark = currentDark) {
+                                val showEdgeTipAfter = EDGE_HANDLE_TIP !in app.settings.value.tipsSeen
+                                app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
+                                if (showEdgeTipAfter) {
+                                    edgeMenu?.showEdgeTip {
+                                        app.updateSettings { it.copy(tipsSeen = it.tipsSeen + EDGE_HANDLE_TIP) }
+                                    }
                                 }
-                            }
-                        },
-                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-                    )
-                    host.visibility = View.VISIBLE
+                            },
+                            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                        )
+                        host.visibility = View.VISIBLE
+                    }
                 }
-            } else {
-                host.visibility = View.GONE
-                lastShownTipKey = null
+                showGameTips -> {
+                    if (!lastShownGameTip || host.visibility != View.VISIBLE) {
+                        lastShownTipKey = null
+                        lastShownGameTip = true
+                        host.removeAllViews()
+                        host.addView(
+                            GameTipsOverlay(this, dark = currentDark) {
+                                app.updateSettings { it.copy(tipsSeen = it.tipsSeen + GAME_TIPS) }
+                            },
+                            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                        )
+                        host.visibility = View.VISIBLE
+                    }
+                }
+                else -> {
+                    host.visibility = View.GONE
+                    lastShownTipKey = null
+                    lastShownGameTip = false
+                }
             }
         }
     }
@@ -787,6 +752,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
         edgeMenu?.setSafeArea(safeLeft, safeTop, safeRight, safeBottom, keyboardInsetPx + navBarHeightPx)
         drawerView?.setSafeArea(safeLeft, safeTop, safeRight, safeBottom)
+        macroManagerOverlay?.applySafeArea(safeLeft, safeTop, safeRight, safeBottom)
+        gameEditOverlay?.applySafeArea(safeLeft, safeTop, safeRight, safeBottom)
     }
 
     private fun refreshOverlayVisibility(s: RemoteSession) {
@@ -808,14 +775,13 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         }
         if (panelMode == next) return
         panelMode = next
-        keyboardOpen.value = next != KeyboardPanelMode.CLOSED
         if (next == KeyboardPanelMode.IME) {
             view.showKeyboard()
         } else {
             view.hideKeyboard()
             imeWasVisibleInIme = false
         }
-        keyboardView?.configure(next, s.os, landscape.value)
+        keyboardView?.configure(next, s.os, isLandscape)
         syncAuxiliaryOverlays(s)
     }
 
@@ -881,80 +847,69 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     }
 
     private fun openMacroManager(s: RemoteSession) {
-        val overlay = gameComposeOverlay ?: return
+        val overlay = gameOverlayHost ?: return
         macroSheetOpen = true
         setPanelMode(KeyboardPanelMode.CLOSED)
+        overlay.removeAllViews()
+        gameEditOverlay = null
+        val manager = GameManagerOverlay(
+            context = this,
+            code = s.code,
+            dark = currentDark,
+            onEdit = { layout ->
+                macroSheetOpen = false
+                app.games.setDevice(s.code, on = true, layout = layout.id)
+                val ed = view.newEditor(layout)
+                activeEditor = ed
+                view.editor = ed
+                showGameEditor(ed)
+            },
+            onResetTips = {
+                app.updateSettings { it.copy(tipsSeen = it.tipsSeen - GAME_TIPS) }
+            },
+            onClose = { closeGameOverlay() },
+        )
+        macroManagerOverlay = manager
+        overlay.addView(manager, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         overlay.visibility = View.VISIBLE
-        overlay.setContent {
-            AirhandTheme(dark = currentDark) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color(if (currentDark) 0x99000000 else 0x47000000))
-                        .clickable { closeGameOverlay() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    ComposeSurface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth(0.92f)
-                            .clickable(enabled = false) {},
-                    ) {
-                        Column(
-                            Modifier
-                                .verticalScroll(rememberScrollState())
-                                .padding(vertical = 12.dp),
-                        ) {
-                            GamePage(
-                                code = s.code,
-                                onEdit = { layout ->
-                                    macroSheetOpen = false
-                                    app.games.setDevice(s.code, on = true, layout = layout.id)
-                                    val ed = view.newEditor(layout)
-                                    activeEditor = ed
-                                    view.editor = ed
-                                    showGameEditor(ed)
-                                },
-                                onClose = { closeGameOverlay() },
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        manager.applySafeArea(safeLeft, safeTop, safeRight, safeBottom)
         syncAuxiliaryOverlays(s)
     }
 
     private fun showGameEditor(ed: LayoutEditor) {
-        val overlay = gameComposeOverlay ?: return
+        val overlay = gameOverlayHost ?: return
+        overlay.removeAllViews()
+        macroManagerOverlay = null
+        val editorView = GameEditOverlayView(
+            context = this,
+            ed = ed,
+            dark = currentDark,
+            onCancel = {
+                activeEditor = null
+                view.editor = null
+                closeGameOverlay()
+            },
+            onDone = {
+                app.games.save(ed.layout)
+                activeEditor = null
+                view.editor = null
+                closeGameOverlay()
+            },
+        )
+        gameEditOverlay = editorView
+        overlay.addView(editorView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         overlay.visibility = View.VISIBLE
-        overlay.setContent {
-            AirhandTheme(dark = currentDark) {
-                GameEditOverlay(
-                    ed = ed,
-                    onCancel = {
-                        activeEditor = null
-                        view.editor = null
-                        closeGameOverlay()
-                    },
-                    onDone = {
-                        app.games.save(ed.layout)
-                        activeEditor = null
-                        view.editor = null
-                        closeGameOverlay()
-                    },
-                )
-            }
-        }
+        editorView.applySafeArea(safeLeft, safeTop, safeRight, safeBottom)
         session?.let { syncAuxiliaryOverlays(it) }
     }
 
     private fun closeGameOverlay() {
         macroSheetOpen = false
-        val overlay = gameComposeOverlay
+        macroManagerOverlay = null
+        gameEditOverlay = null
+        val overlay = gameOverlayHost
         if (overlay != null) {
-            overlay.setContent {}
+            overlay.removeAllViews()
             overlay.visibility = View.GONE
         }
         session?.let { syncAuxiliaryOverlays(it) }
@@ -1003,7 +958,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             else -> ActivityInfo.SCREEN_ORIENTATION_USER
         }
         requestedOrientation = target
-        landscape.value = when (target) {
+        isLandscape = when (target) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE -> true
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT -> false
             else -> resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -1013,17 +968,15 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (!AirhandApp.isTv(this)) {
-            val nextDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
-            if (nextDark != currentDark) {
-                applyTheme(nextDark)
-            }
-            landscape.value = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
-            syncVirtualDisplayOrientation()
-            session?.let { s ->
-                keyboardView?.configure(panelMode, s.os, landscape.value)
-                syncAuxiliaryOverlays(s)
-            }
+        val nextDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
+        if (nextDark != currentDark) {
+            applyTheme(nextDark)
+        }
+        isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        syncVirtualDisplayOrientation()
+        session?.let { s ->
+            keyboardView?.configure(panelMode, s.os, isLandscape)
+            syncAuxiliaryOverlays(s)
         }
     }
 
@@ -1031,14 +984,14 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         val syncTarget = if (!autoRotateVirtualDisplay || (orientationMode == OrientationMode.FOLLOW_REMOTE && manualLandscape == null)) {
             null
         } else {
-            landscape.value
+            isLandscape
         }
         session?.setClientOrientation(syncTarget)
     }
 
     /** 菜单里的“切到竖屏 / 切到横屏”：手动切到另一个方向 */
     private fun rotate() {
-        manualLandscape = !landscape.value
+        manualLandscape = !isLandscape
         applyOrientation()
     }
 
@@ -1103,12 +1056,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     override fun onToggleKeyboard() {
         if (session?.canControl?.value != false) {
-            if (rootHost != null) {
-                val target = if (panelMode == KeyboardPanelMode.CLOSED) KeyboardPanelMode.IME else KeyboardPanelMode.CLOSED
-                setPanelMode(target)
-            } else {
-                keyboardOpen.value = !keyboardOpen.value
-            }
+            val target = if (panelMode == KeyboardPanelMode.CLOSED) KeyboardPanelMode.IME else KeyboardPanelMode.CLOSED
+            setPanelMode(target)
         }
     }
 
@@ -1117,88 +1066,4 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         private const val EDGE_HANDLE_TIP = "edge_handle_tip"
         private const val HOST_BLUR_DEBOUNCE_MS = 400L
     }
-}
-
-/**
- * 电视端会话状态覆盖层（保留给 [TvSession]，Step D2 迁移）。
- */
-@Composable
-fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boolean {
-    val ctx = LocalContext.current
-    val phase by session.phase.collectAsState()
-    val video by session.videoSize.collectAsState()
-    val name by session.hostName.collectAsState()
-    val who = name.ifBlank { Code.format(session.code) }
-    LaunchedEffect(phase) { if (phase is RemoteSession.Phase.Closed) onExit() }
-
-    data class St(val busy: Boolean, val title: String, val detail: String?, val icon: Boolean, val ended: Boolean, val scrim: Boolean)
-
-    val st: St? = when (val p = phase) {
-        RemoteSession.Phase.Connecting -> St(true, ctx.getString(R.string.session_connecting, who), null, false, false, true)
-        RemoteSession.Phase.Live -> if (video == null) St(true, ctx.getString(R.string.session_waiting_video), null, false, false, false) else null
-        is RemoteSession.Phase.Reconnecting -> St(true, ctx.getString(R.string.session_reconnecting), Messages.problem(ctx, p.reason), false, false, true)
-        is RemoteSession.Phase.WaitingHost -> St(true, ctx.getString(R.string.session_waiting_host, who), ctx.getString(R.string.session_waiting_host_detail), true, false, true)
-        is RemoteSession.Phase.Ended -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, true)
-        is RemoteSession.Phase.Failed -> St(false, ctx.getString(R.string.session_ended), Messages.problem(ctx, p.reason), true, true, true)
-        RemoteSession.Phase.Closed -> null
-    }
-    AnimatedVisibility(st != null, enter = fadeIn(), exit = fadeOut()) {
-        val s = st ?: return@AnimatedVisibility
-        val focus = androidx.compose.runtime.remember { FocusRequester() }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(if (s.scrim) Color.Black.copy(alpha = 0.72f) else Color.Transparent),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                Modifier
-                    .widthIn(max = if (big) 640.dp else 420.dp)
-                    .padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                when {
-                    s.busy && !s.icon -> CircularProgressIndicator(Modifier.size(if (big) 56.dp else 40.dp), color = Color.White)
-                    s.ended -> Icon(Icons.Outlined.LinkOff, null, tint = Color.White, modifier = Modifier.size(if (big) 64.dp else 48.dp))
-                    else -> Icon(Icons.Outlined.CloudOff, null, tint = Color.White, modifier = Modifier.size(if (big) 64.dp else 48.dp))
-                }
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    s.title,
-                    color = Color.White,
-                    style = if (big) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center,
-                )
-                s.detail?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        it,
-                        color = Color.White.copy(alpha = 0.75f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = if (big) 18.sp else 14.sp,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                Spacer(Modifier.height(24.dp))
-                if (s.ended) {
-                    Button(onClick = onExit, modifier = Modifier.focusRequester(focus), shape = RoundedCornerShape(24.dp)) {
-                        Text(stringResource(R.string.back))
-                    }
-                } else if (s.scrim) {
-                    if (phase is RemoteSession.Phase.WaitingHost) {
-                        OutlinedButton(onClick = { session.retryNow() }) { Text(stringResource(R.string.retry)) }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    OutlinedButton(onClick = onExit, modifier = Modifier.focusRequester(focus)) {
-                        Text(stringResource(R.string.disconnect), color = Color.White)
-                    }
-                }
-            }
-        }
-        LaunchedEffect(s.ended, s.scrim) {
-            if (big && s.scrim) runCatching { focus.requestFocus() }
-        }
-    }
-    return st != null && st.scrim
 }
