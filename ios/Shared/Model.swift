@@ -538,6 +538,47 @@ struct Stats: Equatable {
     var width: Int
     var height: Int
     var direct: Bool
+    var stallPct: Double = 0
+}
+
+/// 贴边细线把手内滑 3 扇区扇形盘的可绑定动作
+enum RadialAction: String, CaseIterable, Codable, Identifiable {
+    case disconnect
+    case keyboard
+    case privacy
+    case virtualMouse = "virtual_mouse"
+    case touchMode = "touch_mode"
+    case pcKeyboard = "pc_keyboard"
+    case audio
+    case resetZoom = "reset_zoom"
+    case middleClick = "middle_click"
+
+    var id: String { rawValue }
+
+    var labelKey: String { "radial_action_\(rawValue)" }
+
+    var symbolName: String {
+        switch self {
+        case .disconnect: return "rectangle.portrait.and.arrow.right"
+        case .keyboard: return "keyboard"
+        case .privacy: return "lock.shield"
+        case .virtualMouse: return "computermouse"
+        case .touchMode: return "hand.point.up.left"
+        case .pcKeyboard: return "keyboard.fill"
+        case .audio: return "speaker.wave.2"
+        case .resetZoom: return "arrow.down.right.and.arrow.up.left"
+        case .middleClick: return "capsule.portrait"
+        }
+    }
+}
+
+/// 远控会话屏幕方向模式（#153）
+enum SessionOrientationMode: String, CaseIterable, Identifiable {
+    case auto, portrait, landscape
+    var id: String { rawValue }
+    static func of(_ raw: String?) -> SessionOrientationMode {
+        SessionOrientationMode(rawValue: raw ?? "") ?? .auto
+    }
 }
 
 enum Code {

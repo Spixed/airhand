@@ -60,6 +60,13 @@ final class VideoDecoder {
     private var lastKeyRequest: Int64 = 0
     private var released = false
     private var decodeAvgNs: Int64 = 0
+    private let decodeLock = NSLock()
+    private var lastDecodeMs: Double = 0
+    var decodeMs: Double {
+        decodeLock.lock()
+        defer { decodeLock.unlock() }
+        return lastDecodeMs
+    }
     private var feedScheduled = false
     private var failures = 0
     /// 解出来的帧数（界面据此知道画面来了）
@@ -280,6 +287,9 @@ final class VideoDecoder {
         format = nil
         config = nil
         decodeAvgNs = 0
+        decodeLock.lock()
+        lastDecodeMs = 0
+        decodeLock.unlock()
     }
 
     private func decode(_ p: VideoPacket) {
@@ -299,6 +309,10 @@ final class VideoDecoder {
             guard let image, !info.contains(.frameDropped) else { return }
             let elapsed = min(max(Clock.nowNs - start, 0), 500_000_000)
             self.decodeAvgNs = self.decodeAvgNs == 0 ? elapsed : self.decodeAvgNs + (elapsed - self.decodeAvgNs) / 10
+            let ms = Double(self.decodeAvgNs) / 1_000_000.0
+            self.decodeLock.lock()
+            self.lastDecodeMs = ms
+            self.decodeLock.unlock()
             self.show(image, pts: p.ptsUs)
         }
         if st != noErr {

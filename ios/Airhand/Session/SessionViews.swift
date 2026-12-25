@@ -1,38 +1,62 @@
 import SwiftUI
 import UIKit
 
-/// 画面还没来、断线重连、对方离线、会话结束时盖在画面上的那一层
+/// 触摸拦截容器：确保键盘面板/虚拟鼠标胶囊内部（含按键缝隙）完全消费触摸，绝不透传到底层 SessionCanvas
+final class TouchBlockerView: UIView {
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
+}
+
+/// 画面还没来、断线重连、对方离线、会话结束时盖在画面上的那一层（纯黑底高对比固定深色前景，避免浅色模式不可读）
 struct SessionOverlay: View {
     let session: RemoteSession
     let ui: SessionUIState
     let close: () -> Void
 
+    private static let subColor = Color(hex: 0x9CA3AF)
+    private static let btnBg = Color(hex: 0x1F2227)
+    private static let btnStroke = Color(hex: 0x323740)
+
     var body: some View {
         ZStack {
-            Color.black.opacity(session.phase == .live ? 0.35 : 0.8).ignoresSafeArea()
+            Color.black.opacity(session.phase == .live ? 0.45 : 0.92).ignoresSafeArea()
             VStack(spacing: 18) {
                 switch session.phase {
                 case .connecting:
                     spinner(L.t("session_connecting", session.hostName))
-                    button(L.t("cancel"), close)
+                    actionButton(L.t("cancel"), close)
                 case .live:
                     spinner(L.t("session_waiting_video"))
                 case .reconnecting:
                     spinner(L.t("session_reconnecting"))
-                    button(L.t("disconnect"), close)
+                    actionButton(L.t("disconnect"), close)
                 case .waitingHost:
-                    DeviceIcon(os: session.os, size: 64).opacity(0.7)
-                    Text(L.t("session_waiting_host", session.hostName)).font(.title3.weight(.semibold)).foregroundStyle(.white)
-                    Text(L.t("session_waiting_host_detail")).font(.subheadline).foregroundStyle(Theme.sub)
+                    DeviceIcon(os: session.os, size: 64).opacity(0.85)
+                    Text(L.t("session_waiting_host", session.hostName))
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text(L.t("session_waiting_host_detail"))
+                        .font(.subheadline)
+                        .foregroundStyle(Self.subColor)
+                        .multilineTextAlignment(.center)
                     HStack(spacing: 12) {
-                        button(L.t("retry")) { session.retryNow() }
-                        button(L.t("disconnect"), close)
+                        actionButton(L.t("retry")) { session.retryNow() }
+                        actionButton(L.t("disconnect"), close)
                     }
                 case .ended(let p), .failed(let p):
-                    Image(systemName: "bolt.horizontal.circle").font(.system(size: 48)).foregroundStyle(Theme.sub)
-                    Text(L.t("session_ended")).font(.title3.weight(.semibold)).foregroundStyle(.white)
-                    Text(Messages.problem(p)).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
-                    button(L.t("close"), close)
+                    Image(systemName: "bolt.horizontal.circle")
+                        .font(.system(size: 48))
+                        .foregroundStyle(Self.subColor)
+                    Text(L.t("session_ended"))
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text(Messages.problem(p))
+                        .font(.subheadline)
+                        .foregroundStyle(Self.subColor)
+                        .multilineTextAlignment(.center)
+                    actionButton(L.t("close"), close)
                 case .closed:
                     EmptyView()
                 }
@@ -46,24 +70,40 @@ struct SessionOverlay: View {
     private func spinner(_ text: String) -> some View {
         VStack(spacing: 14) {
             ProgressView().controlSize(.large).tint(.white)
-            Text(text).font(.headline).foregroundStyle(.white).multilineTextAlignment(.center)
+            Text(text)
+                .font(.headline)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
         }
     }
 
-    private func button(_ t: String, _ f: @escaping () -> Void) -> some View {
-        Button(t, action: f).buttonStyle(SecondaryButtonStyle())
+    private func actionButton(_ t: String, _ f: @escaping () -> Void) -> some View {
+        Button(action: f) {
+            Text(t)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18)
+                .frame(minHeight: 42)
+                .background(Self.btnBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Self.btnStroke, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 }
 
-/// 画面顶上的提示：被控端的问题（缺权限、采集失败）、只能看、剪贴板来了这类短提示
+/// 画面顶上的提示：纯实色深灰胶囊 + 1pt 描边（零模糊 / 零 Liquid Glass）
 struct SessionBanner: View {
     let session: RemoteSession
     let app: AppModel
     @State private var hidden: Set<String> = []
 
+    private static let pillBg = Color(hex: 0x1A1C1F, alpha: 0.95)
+    private static let pillStroke = Color(hex: 0x2F353E)
+    private static let warnStroke = Color(hex: 0xD97706, alpha: 0.55)
+
     private var lines: [(String, String, Color)] {
         var out: [(String, String, Color)] = []
-        if session.viewOnly, session.phase == .live { out.append(("viewOnly", L.t("view_only_host"), Theme.sub)) }
+        if session.viewOnly, session.phase == .live { out.append(("viewOnly", L.t("view_only_host"), Color(hex: 0x9CA3AF))) }
         for (k, n) in session.notices.sorted(by: { $0.key < $1.key }) {
             if let text = Messages.notice(n, host: session.os) { out.append((k, text, Theme.warn)) }
         }
@@ -80,11 +120,15 @@ struct SessionBanner: View {
                         Button(a) {
                             app.toastAction?()
                             app.toast = nil
-                        }.font(.footnote.weight(.bold)).foregroundStyle(Theme.accent)
+                        }
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(Color(hex: 0x3B82F6))
                     }
                 }
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Self.pillBg, in: Capsule())
+                .overlay(Capsule().stroke(Self.pillStroke, lineWidth: 1))
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .task(id: t.id) {
                     try? await Task.sleep(for: .seconds(t.action == nil ? 2.4 : 6))
@@ -93,7 +137,7 @@ struct SessionBanner: View {
             }
             if !session.viewOnly, !session.canControl, session.phase == .live {
                 HStack(spacing: 8) {
-                    Image(systemName: "eye").foregroundStyle(Theme.accent)
+                    Image(systemName: "eye").foregroundStyle(Color(hex: 0x3B82F6))
                     Text(L.t("watch_only_badge")).font(.footnote.weight(.medium)).foregroundStyle(.white)
                     Button(L.t("request_control_upgrade")) {
                         session.requestControlUpgrade()
@@ -103,10 +147,13 @@ struct SessionBanner: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Theme.accent, in: Capsule())
+                    .background(Color(hex: 0x3B82F6), in: Capsule())
                 }
-                .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
-                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.leading, 12)
+                .padding(.trailing, 8)
+                .padding(.vertical, 6)
+                .background(Self.pillBg, in: Capsule())
+                .overlay(Capsule().stroke(Self.pillStroke, lineWidth: 1))
             }
             ForEach(lines, id: \.0) { k, text, color in
                 Button {
@@ -115,10 +162,15 @@ struct SessionBanner: View {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: color == Theme.warn ? "exclamationmark.triangle.fill" : "eye").foregroundStyle(color)
                         Text(text).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.leading)
-                        Image(systemName: "xmark").font(.caption2).foregroundStyle(Theme.faint)
+                        Image(systemName: "xmark").font(.caption2).foregroundStyle(Color(hex: 0x9CA3AF))
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Self.pillBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(color == Theme.warn ? Self.warnStroke : Self.pillStroke, lineWidth: 1)
+                    )
                 }
                 .buttonStyle(.plain)
             }
@@ -126,6 +178,739 @@ struct SessionBanner: View {
         .frame(maxWidth: 560)
         .animation(.spring(duration: 0.3), value: app.toast)
         .preferredColorScheme(.dark)
+    }
+}
+
+/// 左上角轻透 3 档 OSD 状态浮窗（0 关 / 1 简 1 行 / 2 详 3 行纵排，约 35% 深色实底，完全穿透触摸）
+final class StatsHudView: UIView {
+    private let line1 = UILabel()
+    private let line2 = UILabel()
+    private let line3 = UILabel()
+    private let stack = UIStackView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor(red: 14 / 255, green: 15 / 255, blue: 17 / 255, alpha: 0.35)
+        layer.cornerRadius = 8
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(white: 1, alpha: 0.14).cgColor
+
+        line1.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        line1.textColor = UIColor(white: 1, alpha: 0.88)
+        for l in [line2, line3] {
+            l.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+            l.textColor = UIColor(white: 1, alpha: 0.72)
+        }
+        for l in [line1, line2, line3] {
+            l.numberOfLines = 1
+            l.lineBreakMode = .byTruncatingTail
+        }
+
+        stack.axis = .vertical
+        stack.alignment = .leading
+        stack.spacing = 1.5
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(line1)
+        stack.addArrangedSubview(line2)
+        stack.addArrangedSubview(line3)
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+        ])
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(level: Int, stats: Stats?, encoder: EncoderInfo?, decodeMs: Double, videoSize: CGSize?, allowed: Bool) {
+        guard allowed, level > 0 else {
+            isHidden = true
+            return
+        }
+        let none = "--"
+        let rtt = stats?.rttMs.map { "\(Int($0.rounded()))ms" } ?? none
+        let fps = stats.map { String(format: "%.0ffps", $0.fps) } ?? none
+
+        if level == 1 {
+            let br: String
+            if let k = stats?.kbps, k > 0 {
+                br = k >= 1000 ? String(format: "%.1fM", k / 1000) : "\(Int(k.rounded()))k"
+            } else {
+                br = none
+            }
+            line1.text = "\(rtt) · \(fps) · \(br)"
+            line2.isHidden = true
+            line3.isHidden = true
+            layer.cornerRadius = 10
+        } else {
+            let w = Int(videoSize?.width ?? CGFloat(stats?.width ?? 0))
+            let h = Int(videoSize?.height ?? CGFloat(stats?.height ?? 0))
+            let res = w > 0 && h > 0 ? "\(w)×\(h)" : none
+            let br: String
+            if let k = stats?.kbps, k > 0 {
+                br = k >= 1000 ? String(format: "%.1fMbps", k / 1000) : "\(Int(k.rounded()))kbps"
+            } else {
+                br = none
+            }
+            let codec = encoder?.codec.short ?? none
+            let path: String
+            if let st = stats, st.width > 0 {
+                path = L.t(st.direct ? "path_direct" : "path_relayed")
+            } else {
+                path = none
+            }
+            let dec = decodeMs > 0 ? String(format: "%.1fms", decodeMs) : none
+            let loss = stats.map { String(format: "%.1f%%", $0.stallPct) } ?? none
+            // 详（3 行纵排：分辨率·帧率·延迟 / 码率·编码·链路 / 解码·丢包）
+            line1.text = "\(res) · \(fps) · \(rtt)"
+            line2.text = "\(br) · \(codec) · \(path)"
+            line3.text = L.t("osd_decode_stall", dec, loss)
+            line2.isHidden = false
+            line3.isHidden = false
+            layer.cornerRadius = 8
+        }
+        isHidden = false
+        invalidateIntrinsicContentSize()
+    }
+}
+
+/// 缩放复位胶囊：当 zoom > 1.05 时显示 1.8x 样式胶囊（点击一键复位 1.0x），无操作 3 秒自动隐藏
+final class ZoomPillView: UIControl {
+    var onReset: () -> Void = {}
+    private let icon = UIImageView(image: UIImage(systemName: "arrow.down.right.and.arrow.up.left"))
+    private let label = UILabel()
+    private var hideWork: DispatchWorkItem?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(red: 26 / 255, green: 28 / 255, blue: 31 / 255, alpha: 0.94)
+        layer.cornerRadius = 16
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(red: 59 / 255, green: 130 / 255, blue: 246 / 255, alpha: 1).cgColor
+
+        icon.tintColor = UIColor(red: 59 / 255, green: 130 / 255, blue: 246 / 255, alpha: 1)
+        icon.contentMode = .scaleAspectFit
+        icon.isUserInteractionEnabled = false
+
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        label.textColor = .white
+        label.isUserInteractionEnabled = false
+
+        let row = UIStackView(arrangedSubviews: [icon, label])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 5
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 13),
+            icon.heightAnchor.constraint(equalToConstant: 13),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
+        addTarget(self, action: #selector(tapped), for: .touchUpInside)
+        isHidden = true
+        alpha = 0
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func tapped() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        hideNow()
+        onReset()
+    }
+
+    func showZoom(_ zoom: CGFloat) {
+        hideWork?.cancel()
+        guard zoom > 1.05 else {
+            hideNow()
+            return
+        }
+        let txt = String(format: "%.1fx", zoom)
+        label.text = txt
+        accessibilityLabel = L.t("zoom_reset_hint", txt)
+        invalidateIntrinsicContentSize()
+        isHidden = false
+        UIView.animate(withDuration: 0.14) { self.alpha = 1 }
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            UIView.animate(withDuration: 0.24, animations: { self.alpha = 0 }) { finished in
+                if finished && self.alpha <= 0.01 { self.isHidden = true }
+            }
+        }
+        hideWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: w)
+    }
+
+    func hideNow() {
+        hideWork?.cancel()
+        hideWork = nil
+        layer.removeAllAnimations()
+        alpha = 0
+        isHidden = true
+    }
+
+    deinit {
+        hideWork?.cancel()
+    }
+}
+
+/// 弱引用代理，防止 CADisplayLink 强引用持有 CursorOverlayView 造成内存泄漏
+private final class DisplayLinkProxy: NSObject {
+    weak var target: CursorOverlayView?
+    init(_ target: CursorOverlayView) { self.target = target }
+    @objc func tick(_ link: CADisplayLink) { target?.onTick(link) }
+}
+
+/// 指针、22pt 双层反差十字准星环、上下滚动三角箭头（340ms / 35ms淡入 / 70ms淡出）与三色点击波纹叠加层
+final class CursorOverlayView: UIView {
+    struct RippleItem {
+        let point: CGPoint
+        let startMs: Double
+        let kind: Kind
+        enum Kind { case left, right, middle }
+    }
+
+    private var cursorImage: CGImage?
+    private var cursorHot: CGPoint = .zero
+    private var cursorSize: CGSize = CGSize(width: 18, height: 26)
+    private var cursorPos: CGPoint = .zero
+    private var cursorVisible = false
+    private var isDragging = false
+
+    private var lastCursorMoveMs: Double = 0
+    private var lastScrollMs: Double = 0
+    private var scrollDir: Int = 0 // -1 上（▲高亮），+1 下（▼高亮），0 无
+    private var crosshairProgress: CGFloat = 0
+    private var scrollProgress: CGFloat = 0
+    private var lastTickMs: Double = 0
+    private var ripples: [RippleItem] = []
+
+    private var displayLink: CADisplayLink?
+
+    private static let accentBlue = UIColor(red: 59 / 255, green: 130 / 255, blue: 246 / 255, alpha: 1)
+    private static let amberRight = UIColor(red: 251 / 255, green: 191 / 255, blue: 36 / 255, alpha: 1)
+    private static let emeraldMiddle = UIColor(red: 16 / 255, green: 185 / 255, blue: 129 / 255, alpha: 1)
+    private static let rippleDurationMs: Double = 360
+    private static let rippleDotDurationMs: Double = 160
+    private static let crosshairIdleMs: Double = 900
+    private static let scrollIdleMs: Double = 340
+
+    private static let defaultCursor: CGImage = {
+        let r = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 26))
+        let img = r.image { _ in
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 1, y: 1))
+            p.addLine(to: CGPoint(x: 1, y: 21))
+            p.addLine(to: CGPoint(x: 6, y: 16.5))
+            p.addLine(to: CGPoint(x: 9.5, y: 24.5))
+            p.addLine(to: CGPoint(x: 12.5, y: 23))
+            p.addLine(to: CGPoint(x: 9, y: 15))
+            p.addLine(to: CGPoint(x: 15.5, y: 15))
+            p.close()
+            UIColor.black.setFill()
+            p.fill()
+            UIColor.white.setStroke()
+            p.lineWidth = 1.4
+            p.stroke()
+        }
+        return img.cgImage!
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit { stopLink() }
+
+    override func removeFromSuperview() {
+        stopLink()
+        super.removeFromSuperview()
+    }
+
+    func updateCursor(visible: Bool, point: CGPoint, image: CGImage?, size: CGSize, hot: CGPoint, moved: Bool, dragging: Bool) {
+        cursorVisible = visible
+        cursorPos = point
+        cursorImage = image
+        cursorSize = image == nil ? CGSize(width: 18, height: 26) : size
+        cursorHot = image == nil ? CGPoint(x: 1, y: 1) : hot
+        isDragging = dragging
+        if moved { lastCursorMoveMs = CACurrentMediaTime() * 1000 }
+        setNeedsDisplay()
+        if moved || dragging || crosshairProgress > 0.005 { ensureLink() }
+    }
+
+    func notifyScroll(dy: Int) {
+        guard dy != 0 else { return }
+        // 协议约定 dy > 0 向上滚动，dy < 0 向下滚动
+        scrollDir = dy > 0 ? -1 : 1
+        lastScrollMs = CACurrentMediaTime() * 1000
+        ensureLink()
+        setNeedsDisplay()
+    }
+
+    func addRipple(at point: CGPoint, kind: RippleItem.Kind) {
+        ripples.append(RippleItem(point: point, startMs: CACurrentMediaTime() * 1000, kind: kind))
+        ensureLink()
+        setNeedsDisplay()
+    }
+
+    func addRippleAtCursor(kind: RippleItem.Kind) {
+        addRipple(at: cursorPos, kind: kind)
+    }
+
+    private func ensureLink() {
+        guard displayLink == nil, window != nil else { return }
+        lastTickMs = 0
+        let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+        lastTickMs = 0
+    }
+
+    fileprivate func onTick(_ link: CADisplayLink) {
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let now = CACurrentMediaTime() * 1000
+        let dt = lastTickMs == 0 ? 16.0 : min(max(now - lastTickMs, 1.0), 50.0)
+        lastTickMs = now
+        var needsNext = false
+
+        // 1. 点击扩散波纹（左键白外廓+蓝环+白微点 / 右键琥珀双圈 / 中键翠绿单圈）
+        if !ripples.isEmpty {
+            ripples.removeAll { rp in
+                let k = (now - rp.startMs) / Self.rippleDurationMs
+                if k >= 1.0 { return true }
+                let inv = 1.0 - k
+                let eased = 1.0 - inv * inv * inv
+                let fade = CGFloat(1.0 - eased)
+                let radius = CGFloat(8.0 + 26.0 * eased)
+                let center = rp.point
+
+                switch rp.kind {
+                case .left:
+                    ctx.setFillColor(Self.accentBlue.withAlphaComponent(fade * 0.20).cgColor)
+                    ctx.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+
+                    ctx.setStrokeColor(UIColor.white.withAlphaComponent(fade * 0.78).cgColor)
+                    ctx.setLineWidth(4.4)
+                    ctx.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+
+                    ctx.setStrokeColor(Self.accentBlue.withAlphaComponent(fade * 0.98).cgColor)
+                    ctx.setLineWidth(2.4)
+                    ctx.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+
+                    let dotK = (now - rp.startMs) / Self.rippleDotDurationMs
+                    if dotK < 1.0 {
+                        let dotR = CGFloat(3.5 * (1.0 - dotK))
+                        ctx.setFillColor(UIColor.white.withAlphaComponent(CGFloat(1.0 - dotK)).cgColor)
+                        ctx.fillEllipse(in: CGRect(x: center.x - dotR, y: center.y - dotR, width: dotR * 2, height: dotR * 2))
+                    }
+                case .right:
+                    let innerR = radius * 0.62
+                    ctx.setFillColor(Self.amberRight.withAlphaComponent(fade * 0.22).cgColor)
+                    ctx.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+
+                    ctx.setStrokeColor(UIColor.black.withAlphaComponent(fade * 0.40).cgColor)
+                    ctx.setLineWidth(3.8)
+                    ctx.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+                    ctx.setStrokeColor(Self.amberRight.withAlphaComponent(fade * 0.95).cgColor)
+                    ctx.setLineWidth(2.4)
+                    ctx.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+
+                    ctx.setStrokeColor(UIColor.black.withAlphaComponent(fade * 0.40).cgColor)
+                    ctx.setLineWidth(3.2)
+                    ctx.strokeEllipse(in: CGRect(x: center.x - innerR, y: center.y - innerR, width: innerR * 2, height: innerR * 2))
+                    ctx.setStrokeColor(Self.amberRight.withAlphaComponent(fade * 0.80).cgColor)
+                    ctx.setLineWidth(1.8)
+                    ctx.strokeEllipse(in: CGRect(x: center.x - innerR, y: center.y - innerR, width: innerR * 2, height: innerR * 2))
+                case .middle:
+                    ctx.setFillColor(Self.emeraldMiddle.withAlphaComponent(fade * 0.22).cgColor)
+                    ctx.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+
+                    ctx.setStrokeColor(UIColor.black.withAlphaComponent(fade * 0.40).cgColor)
+                    ctx.setLineWidth(3.8)
+                    ctx.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+                    ctx.setStrokeColor(Self.emeraldMiddle.withAlphaComponent(fade * 0.95).cgColor)
+                    ctx.setLineWidth(2.4)
+                    ctx.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+                }
+                return false
+            }
+            if !ripples.isEmpty { needsNext = true }
+        }
+
+        // 2. 十字准星环（22pt 直径 = 11pt 半径，双层反差描边）+ 滚轮上下三角箭头
+        if cursorVisible {
+            let isScrolling = lastScrollMs > 0 && (now - lastScrollMs) < Self.scrollIdleMs
+            let showCrosshair = isDragging || isScrolling || (lastCursorMoveMs > 0 && (now - lastCursorMoveMs) < Self.crosshairIdleMs)
+            let cTarget: CGFloat = showCrosshair ? 1 : 0
+            let cTau: Double = cTarget > crosshairProgress ? 35.0 : 70.0
+            let cStep = CGFloat(1.0 - exp(-dt / cTau))
+            crosshairProgress = min(max(crosshairProgress + (cTarget - crosshairProgress) * cStep, 0), 1)
+            if abs(cTarget - crosshairProgress) < 0.005 { crosshairProgress = cTarget }
+
+            let ringScale: CGFloat = 0.86 + 0.14 * crosshairProgress
+            let outerR: CGFloat = 11.0 * ringScale
+            let innerR: CGFloat = 4.0 * ringScale
+            let x = cursorPos.x
+            let y = cursorPos.y
+
+            if crosshairProgress > 0.005 {
+                let drawCrosshair: (UIColor, CGFloat) -> Void = { color, lw in
+                    ctx.setStrokeColor(color.cgColor)
+                    ctx.setLineWidth(lw)
+                    ctx.setLineCap(.round)
+                    ctx.strokeEllipse(in: CGRect(x: x - outerR, y: y - outerR, width: outerR * 2, height: outerR * 2))
+                    ctx.beginPath()
+                    ctx.move(to: CGPoint(x: x - outerR, y: y)); ctx.addLine(to: CGPoint(x: x - innerR, y: y))
+                    ctx.move(to: CGPoint(x: x + innerR, y: y)); ctx.addLine(to: CGPoint(x: x + outerR, y: y))
+                    ctx.move(to: CGPoint(x: x, y: y - outerR)); ctx.addLine(to: CGPoint(x: x, y: y - innerR))
+                    ctx.move(to: CGPoint(x: x, y: y + innerR)); ctx.addLine(to: CGPoint(x: x, y: y + outerR))
+                    ctx.strokePath()
+                }
+                drawCrosshair(UIColor.black.withAlphaComponent(0.47 * crosshairProgress), 3.2)
+                let innerColor = isDragging
+                    ? Self.accentBlue.withAlphaComponent(crosshairProgress)
+                    : UIColor.white.withAlphaComponent(0.95 * crosshairProgress)
+                drawCrosshair(innerColor, 1.6)
+            }
+
+            let scrollActive = scrollDir != 0 && isScrolling
+            let sTarget: CGFloat = scrollActive ? 1 : 0
+            let sTau: Double = sTarget > scrollProgress ? 35.0 : 70.0
+            let sStep = CGFloat(1.0 - exp(-dt / sTau))
+            scrollProgress = min(max(scrollProgress + (sTarget - scrollProgress) * sStep, 0), 1)
+            if abs(sTarget - scrollProgress) < 0.005 {
+                scrollProgress = sTarget
+                if !scrollActive { scrollDir = 0 }
+            }
+            if scrollProgress > 0.005 {
+                let offset = outerR + 4.0
+                let halfW: CGFloat = 4.0
+                let triH: CGFloat = 5.0
+                let drawTri: (Bool, CGFloat) -> Void = { isUp, activeAlpha in
+                    let p = UIBezierPath()
+                    if isUp {
+                        p.move(to: CGPoint(x: x, y: y - offset - triH))
+                        p.addLine(to: CGPoint(x: x - halfW, y: y - offset))
+                        p.addLine(to: CGPoint(x: x + halfW, y: y - offset))
+                    } else {
+                        p.move(to: CGPoint(x: x, y: y + offset + triH))
+                        p.addLine(to: CGPoint(x: x - halfW, y: y + offset))
+                        p.addLine(to: CGPoint(x: x + halfW, y: y + offset))
+                    }
+                    p.close()
+                    let isActive = isUp ? (self.scrollDir == -1) : (self.scrollDir == 1)
+                    UIColor.black.withAlphaComponent(0.47 * self.scrollProgress * activeAlpha).setStroke()
+                    p.lineWidth = 1.2
+                    p.lineJoinStyle = .round
+                    p.stroke()
+                    let fill = isActive ? Self.accentBlue : UIColor.white
+                    fill.withAlphaComponent(self.scrollProgress * (isActive ? 0.95 : 0.55)).setFill()
+                    p.fill()
+                }
+                drawTri(true, scrollDir == -1 ? 1.0 : 0.6)
+                drawTri(false, scrollDir == 1 ? 1.0 : 0.6)
+            }
+
+            if showCrosshair || crosshairProgress > 0.005 || scrollActive || scrollProgress > 0.005 {
+                needsNext = true
+            }
+
+            // 3. 远端光标图像或默认箭头
+            let img = cursorImage ?? Self.defaultCursor
+            let drawRect = CGRect(x: cursorPos.x - cursorHot.x, y: cursorPos.y - cursorHot.y, width: cursorSize.width, height: cursorSize.height)
+            UIImage(cgImage: img).draw(in: drawRect)
+        } else {
+            crosshairProgress = 0
+            scrollProgress = 0
+            scrollDir = 0
+        }
+
+        if !needsNext { stopLink() }
+    }
+}
+
+/// 可选底部虚拟鼠标胶囊栏（默认关闭、纯实色、支持拖动定位，完整接入 Gestures.virtualButtonHeld 防误触状态机 #351）
+final class VirtualMouseBarView: UIView {
+    var onButton: (String, Bool) -> Void = { _, _ in }
+    var onWheel: (Int, Int) -> Void = { _, _ in }
+    var onHeldChanged: (Bool) -> Void = { _ in }
+    var onRipple: (CursorOverlayView.RippleItem.Kind) -> Void = { _ in }
+
+    private let gripView = UIImageView(image: UIImage(systemName: "line.3.horizontal"))
+    private let leftBtn = UIButton(type: .custom)
+    private let lockBtn = UIButton(type: .custom)
+    private let rightBtn = UIButton(type: .custom)
+    private let scrollStrip = UILabel()
+    private let stack = UIStackView()
+
+    private var leftHeld = false
+    private var rightHeld = false
+    private var dragLocked = false
+    private var wheelAcc: CGFloat = 0
+    private var dragStart = CGPoint.zero
+    private var scrollStartY: CGFloat = 0
+    private var scrollLastY: CGFloat = 0
+    private var scrollStartX: CGFloat = 0
+    private var scrollMoved = false
+
+    private static let surfaceBg = UIColor(red: 26 / 255, green: 28 / 255, blue: 31 / 255, alpha: 0.96)
+    private static let trackBg = UIColor(red: 38 / 255, green: 43 / 255, blue: 51 / 255, alpha: 1)
+    private static let border = UIColor(red: 45 / 255, green: 51 / 255, blue: 59 / 255, alpha: 1)
+    private static let accent = UIColor(red: 59 / 255, green: 130 / 255, blue: 246 / 255, alpha: 1)
+    private static let amber = UIColor(red: 251 / 255, green: 191 / 255, blue: 36 / 255, alpha: 1)
+    private static let amberBg = UIColor(red: 58 / 255, green: 45 / 255, blue: 11 / 255, alpha: 1)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = Self.surfaceBg
+        layer.cornerRadius = 24
+        layer.borderWidth = 1
+        layer.borderColor = Self.border.cgColor
+
+        gripView.tintColor = UIColor(white: 1, alpha: 0.55)
+        gripView.contentMode = .scaleAspectFit
+        gripView.isUserInteractionEnabled = true
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleGripPan(_:)))
+        gripView.addGestureRecognizer(pan)
+
+        setupChip(leftBtn, title: L.t("vmouse_left"), minW: 54)
+        leftBtn.addTarget(self, action: #selector(leftDown), for: .touchDown)
+        leftBtn.addTarget(self, action: #selector(leftUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+
+        setupChip(lockBtn, title: L.t("vmouse_drag_lock"), minW: 58)
+        lockBtn.addTarget(self, action: #selector(toggleLock), for: .touchUpInside)
+
+        setupChip(rightBtn, title: L.t("vmouse_right"), minW: 54)
+        rightBtn.addTarget(self, action: #selector(rightDown), for: .touchDown)
+        rightBtn.addTarget(self, action: #selector(rightUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+
+        scrollStrip.text = "↕ " + L.t("vmouse_scroll")
+        scrollStrip.font = .systemFont(ofSize: 12, weight: .bold)
+        scrollStrip.textColor = .white
+        scrollStrip.textAlignment = .center
+        scrollStrip.backgroundColor = Self.trackBg
+        scrollStrip.layer.cornerRadius = 18
+        scrollStrip.layer.borderWidth = 1
+        scrollStrip.layer.borderColor = Self.border.cgColor
+        scrollStrip.clipsToBounds = true
+        scrollStrip.isUserInteractionEnabled = true
+        let sp = UILongPressGestureRecognizer(target: self, action: #selector(handleScrollGesture(_:)))
+        sp.minimumPressDuration = 0
+        scrollStrip.addGestureRecognizer(sp)
+
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 5
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(gripView)
+        stack.addArrangedSubview(leftBtn)
+        stack.addArrangedSubview(lockBtn)
+        stack.addArrangedSubview(rightBtn)
+        stack.addArrangedSubview(scrollStrip)
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            gripView.widthAnchor.constraint(equalToConstant: 24),
+            gripView.heightAnchor.constraint(equalToConstant: 34),
+            scrollStrip.widthAnchor.constraint(greaterThanOrEqualToConstant: 66),
+            scrollStrip.heightAnchor.constraint(equalToConstant: 36),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
+        refreshStyles()
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func setupChip(_ btn: UIButton, title: String, minW: CGFloat) {
+        btn.setTitle(title, for: .normal)
+        btn.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        btn.layer.cornerRadius = 18
+        btn.layer.borderWidth = 1
+        btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        btn.widthAnchor.constraint(greaterThanOrEqualToConstant: minW).isActive = true
+    }
+
+    private func refreshStyles() {
+        applyChip(leftBtn, active: leftHeld || dragLocked, amber: false)
+        applyChip(lockBtn, active: dragLocked, amber: false)
+        applyChip(rightBtn, active: rightHeld, amber: true)
+    }
+
+    private func applyChip(_ btn: UIButton, active: Bool, amber: Bool) {
+        if active {
+            btn.backgroundColor = amber ? Self.amberBg : Self.accent
+            btn.layer.borderColor = (amber ? Self.amber : Self.accent).cgColor
+            btn.setTitleColor(amber ? Self.amber : .white, for: .normal)
+        } else {
+            btn.backgroundColor = Self.trackBg
+            btn.layer.borderColor = Self.border.cgColor
+            btn.setTitleColor(.white, for: .normal)
+        }
+    }
+
+    private func syncHeld() {
+        onHeldChanged(leftHeld || dragLocked || rightHeld)
+    }
+
+    @objc private func leftDown() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if dragLocked {
+            dragLocked = false
+            onButton("left", false)
+        } else {
+            leftHeld = true
+            onButton("left", true)
+            onRipple(.left)
+        }
+        refreshStyles()
+        syncHeld()
+    }
+
+    @objc private func leftUp() {
+        guard leftHeld else { return }
+        leftHeld = false
+        onButton("left", false)
+        refreshStyles()
+        syncHeld()
+    }
+
+    @objc private func toggleLock() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        dragLocked.toggle()
+        if dragLocked {
+            onButton("left", true)
+            onRipple(.left)
+        } else {
+            onButton("left", false)
+        }
+        refreshStyles()
+        syncHeld()
+    }
+
+    @objc private func rightDown() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        rightHeld = true
+        onButton("right", true)
+        onRipple(.right)
+        refreshStyles()
+        syncHeld()
+    }
+
+    @objc private func rightUp() {
+        guard rightHeld else { return }
+        rightHeld = false
+        onButton("right", false)
+        refreshStyles()
+        syncHeld()
+    }
+
+    @objc private func handleScrollGesture(_ g: UILongPressGestureRecognizer) {
+        let p = g.location(in: window)
+        switch g.state {
+        case .began:
+            scrollStartX = p.x
+            scrollStartY = p.y
+            scrollLastY = p.y
+            scrollMoved = false
+            wheelAcc = 0
+            scrollStrip.backgroundColor = Self.accent
+            scrollStrip.layer.borderColor = Self.accent.cgColor
+        case .changed:
+            if !scrollMoved && hypot(p.x - scrollStartX, p.y - scrollStartY) >= 8 {
+                scrollMoved = true
+            }
+            let dy = p.y - scrollLastY
+            scrollLastY = p.y
+            if scrollMoved {
+                wheelAcc += dy * 2.2
+                let stepSize = Gestures.wheelStep
+                let step = Int(wheelAcc / stepSize) * Int(stepSize)
+                if step != 0 {
+                    wheelAcc -= CGFloat(step)
+                    onWheel(0, step)
+                }
+            }
+        case .ended:
+            scrollStrip.backgroundColor = Self.trackBg
+            scrollStrip.layer.borderColor = Self.border.cgColor
+            wheelAcc = 0
+            if !scrollMoved {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onRipple(.middle)
+                onButton("middle", true)
+                onButton("middle", false)
+            }
+        default:
+            scrollStrip.backgroundColor = Self.trackBg
+            scrollStrip.layer.borderColor = Self.border.cgColor
+            wheelAcc = 0
+        }
+    }
+
+    @objc private func handleGripPan(_ g: UIPanGestureRecognizer) {
+        guard let sv = superview else { return }
+        switch g.state {
+        case .began:
+            dragStart = transform.tx == 0 && transform.ty == 0 ? .zero : CGPoint(x: transform.tx, y: transform.ty)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .changed:
+            let t = g.translation(in: sv)
+            let maxTx = max(0, (sv.bounds.width - bounds.width) * 0.5 - 8)
+            let maxTy = max(0, sv.bounds.height - bounds.height - 80)
+            let nx = min(max(dragStart.x + t.x, -maxTx), maxTx)
+            let ny = min(max(dragStart.y + t.y, -maxTy), 0)
+            transform = CGAffineTransform(translationX: nx, y: ny)
+        default: break
+        }
+    }
+
+    func releaseAll() {
+        var changed = false
+        if leftHeld { leftHeld = false; onButton("left", false); changed = true }
+        if dragLocked { dragLocked = false; onButton("left", false); changed = true }
+        if rightHeld { rightHeld = false; onButton("right", false); changed = true }
+        if changed {
+            refreshStyles()
+            syncHeld()
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
+
+    override func removeFromSuperview() {
+        releaseAll()
+        super.removeFromSuperview()
     }
 }
 
@@ -150,38 +935,40 @@ struct NavKeysBar: View {
 
     private func key(_ icon: String, _ a: SystemAction) -> some View {
         Button { action(a) } label: {
-            Image(systemName: icon).font(.system(size: 18, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
-                .frame(width: 64, height: 44).contentShape(Rectangle())
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 64, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel(L.t("action_\(a.rawValue)"))
     }
 }
 
-/// 底部 3-Tab 键盘面板（完全独立于系统 IME 焦点周期）
+/// 底部键盘面板（对齐 Android NativeKeyboardView.kt）：
+/// - IME 模式：横向可滚动基础键 + AppSettings.shortcuts 快捷条，右侧固定「PC 键盘切换」与「收起」双图标钮；
+/// - PC 键盘模式：左右并排跟手滑动双页（ABC/123 ↔ Fn/符号，零淡入淡出），支持组合键锁定与 Shift 符号联动；
+/// - 全区域实色 + 完整消费触摸，绝不透传到底层画布。
 struct KeyboardBottomPanel: View {
     @Bindable var app: AppModel
     let session: RemoteSession
     @Bindable var ui: SessionUIState
     @Bindable var keyboard: KeyboardState
     let onSelectMode: (KeyboardPanelMode) -> Void
-    let onEnterEdit: () -> Void
-    let onDoneEdit: () -> Void
-    let onOpenAddShortcut: () -> Void
     let onClose: () -> Void
 
     var body: some View {
-        let headerH: CGFloat = ui.isLandscape ? 36 : 42
-        let contentH: CGFloat = ui.isLandscape ? 184 : 264
-        let list = ui.editingShortcuts ? ui.draftShortcuts : app.settings.shortcuts
+        let contentH: CGFloat = ui.isLandscape ? 176 : 244
 
         VStack(spacing: 0) {
             if ui.keyboardMode == .ime, !keyboard.composing.isEmpty {
                 Text(keyboard.composing)
-                    .font(.callout)
+                    .font(.callout.weight(.semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(KeyPalette.surfaceBg.opacity(0.96), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(KeyPalette.panelBorder, lineWidth: 1))
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.bottom, 6)
                     .allowsHitTesting(false)
@@ -192,284 +979,159 @@ struct KeyboardBottomPanel: View {
                     .fill(KeyPalette.panelBorder)
                     .frame(height: 1)
 
-                if ui.keyboardMode == .shortcuts, ui.editingShortcuts {
-                    shortcutEditHeader(height: headerH)
-                } else {
-                    tabBar(height: headerH)
-                }
-
                 switch ui.keyboardMode {
                 case .ime:
+                    imeQuickStrip
                     if ui.imeKeyboardHeight <= 2 {
                         Button { onSelectMode(.ime) } label: {
                             Text(L.t("kb_tap_for_ime"))
                                 .font(.caption)
                                 .foregroundStyle(KeyPalette.muted)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 34)
+                                .frame(height: 30)
                         }
                         .buttonStyle(.plain)
                     }
-                case .shortcuts:
-                    ShortcutsGridTab(
-                        shortcuts: list,
-                        editing: ui.editingShortcuts,
-                        landscape: ui.isLandscape,
-                        keyboard: keyboard,
+                case .pcKeyboard, .shortcuts:
+                    PcKeyboardSwipeView(
                         os: session.os,
-                        onEnterEdit: onEnterEdit,
-                        onOpenAdd: onOpenAddShortcut,
-                        onDelete: { idx in
-                            guard idx < ui.draftShortcuts.count else { return }
-                            ui.draftShortcuts.remove(at: idx)
-                        },
-                        onMove: { idx, delta in
-                            let target = idx + delta
-                            guard ui.draftShortcuts.indices.contains(idx), ui.draftShortcuts.indices.contains(target) else { return }
-                            let item = ui.draftShortcuts.remove(at: idx)
-                            ui.draftShortcuts.insert(item, at: target)
-                        },
+                        keyboard: keyboard,
+                        landscape: ui.isLandscape,
+                        onSwitchIme: { onSelectMode(.ime) },
+                        onClose: onClose,
                     )
                     .frame(height: contentH)
-                case .pcKeyboard:
-                    PcKeyboardTab(os: session.os, keyboard: keyboard, landscape: ui.isLandscape)
-                        .frame(height: contentH)
                 case .closed:
                     EmptyView()
                 }
             }
             .background(KeyPalette.panelBg)
+            .contentShape(Rectangle())
         }
         .preferredColorScheme(.dark)
     }
 
-    private func tabBar(height: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 2) {
-                tabButton(L.t("kb_tab_ime"), mode: .ime, height: height)
-                tabButton(L.t("kb_tab_shortcuts"), mode: .shortcuts, height: height)
-                tabButton(L.t("kb_tab_pc"), mode: .pcKeyboard, height: height)
+    private var imeQuickStrip: some View {
+        let metaLabel = session.os == .mac ? "⌘" : "Win"
+        let shortcuts = app.settings.shortcuts
+        return HStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    stripKey("Esc") { keyboard.press("Escape") }
+                    stripKey("Tab") { keyboard.press("Tab") }
+                    modKey("Ctrl", code: "ControlLeft")
+                    modKey("Alt", code: "AltLeft")
+                    modKey("Shift", code: "ShiftLeft")
+                    modKey(metaLabel, code: "MetaLeft")
+                    stripKey("Del") { keyboard.press("Delete") }
+                    if !shortcuts.isEmpty {
+                        Rectangle()
+                            .fill(KeyPalette.panelBorder)
+                            .frame(width: 1, height: 20)
+                            .padding(.horizontal, 2)
+                        ForEach(shortcuts) { item in
+                            stripKey(item.label) {
+                                if item.keys.count == 1 {
+                                    keyboard.press(item.keys[0])
+                                } else {
+                                    keyboard.chord(item.keys)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 6)
             }
-            Spacer(minLength: 0)
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(KeyPalette.keyBg, in: Circle())
+            .frame(maxWidth: .infinity)
+
+            Rectangle()
+                .fill(KeyPalette.panelBorder)
+                .frame(width: 1, height: 20)
+                .padding(.horizontal, 5)
+
+            HStack(spacing: 5) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onSelectMode(.pcKeyboard)
+                } label: {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(KeyPalette.blueAccent)
+                        .frame(width: 36, height: 34)
+                        .background(KeyPalette.blueSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(KeyPalette.blueAccent, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L.t("kb_strip_pc"))
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onClose()
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 34)
+                        .background(KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(KeyPalette.panelBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L.t("kb_strip_hide"))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L.t("hide_keyboard"))
+            .padding(.trailing, 6)
+            .padding(.vertical, 6)
         }
-        .frame(height: height)
-        .padding(.horizontal, 10)
     }
 
-    private func tabButton(_ title: String, mode: KeyboardPanelMode, height: CGFloat) -> some View {
-        let selected = ui.keyboardMode == mode
-        return Button { onSelectMode(mode) } label: {
-            ZStack(alignment: .bottom) {
-                Text(title)
-                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? KeyPalette.blueAccent : KeyPalette.muted)
-                    .padding(.horizontal, 12)
-                    .frame(height: height)
-                if selected {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(KeyPalette.blueAccent)
-                        .frame(width: 24, height: 2.5)
-                }
-            }
+    private func stripKey(_ label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Text(label)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 42, minHeight: 34)
+                .background(KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(KeyPalette.panelBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
 
-    private func shortcutEditHeader(height: CGFloat) -> some View {
-        HStack(spacing: 8) {
-            Text(L.t("shortcuts_edit"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-            Spacer()
-            Button {
-                ui.draftShortcuts = ShortcutItem.defaults
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.counterclockwise").font(.system(size: 11, weight: .semibold))
-                    Text(L.t("shortcuts_restore")).font(.system(size: 12))
-                }
-                .foregroundStyle(.white)
+    private func modKey(_ label: String, code: String) -> some View {
+        let state = keyboard.state(code)
+        let fg: Color = state == .locked ? .white : (state == .once ? KeyPalette.blueAccent : .white)
+        let bg: Color = state == .locked ? KeyPalette.blueAccent : (state == .once ? KeyPalette.blueSoft : KeyPalette.keyBg)
+        let stroke: Color = state == .off ? KeyPalette.panelBorder : KeyPalette.blueAccent
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            keyboard.toggle(code)
+        } label: {
+            Text(label)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(fg)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            Button(action: onDoneEdit) {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
-                    Text(L.t("shortcuts_done")).font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(KeyPalette.bluePrimary, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .buttonStyle(.plain)
+                .frame(minWidth: 42, minHeight: 34)
+                .background(bg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(stroke, lineWidth: 1))
         }
-        .frame(height: height)
-        .padding(.horizontal, 10)
+        .buttonStyle(.plain)
     }
 }
 
-private enum KeyPalette {
-    static let panelBg = Color(hex: 0x181B20)
+enum KeyPalette {
+    static let panelBg = Color(hex: 0x0E0F11)
+    static let surfaceBg = Color(hex: 0x1A1C1F)
     static let panelBorder = Color(hex: 0x2B313B)
-    static let keyBg = Color(hex: 0x262B33)
+    static let keyBg = Color(hex: 0x242830)
     static let keyPressed = Color(hex: 0x3B82F6)
     static let blueAccent = Color(hex: 0x3B82F6)
     static let bluePrimary = Color(hex: 0x2563EB)
     static let blueSoft = Color(hex: 0x3B82F6, alpha: 0.16)
     static let muted = Color(hex: 0x9CA3AF)
     static let dangerRed = Color(hex: 0xEF4444)
-
-    static let defaultSubtitleIds: Set<String> = Set(ShortcutItem.defaults.map(\.id))
-}
-
-private struct ShortcutsGridTab: View {
-    let shortcuts: [ShortcutItem]
-    let editing: Bool
-    let landscape: Bool
-    let keyboard: KeyboardState
-    let os: OsKind
-    let onEnterEdit: () -> Void
-    let onOpenAdd: () -> Void
-    let onDelete: (Int) -> Void
-    let onMove: (Int, Int) -> Void
-
-    var body: some View {
-        let count = landscape ? 5 : 3
-        let cardH: CGFloat = landscape ? 52 : 58
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: count)
-
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 8) {
-                if editing {
-                    Button(action: onOpenAdd) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus").font(.system(size: 13, weight: .bold))
-                            Text(L.t("shortcuts_add_short")).font(.system(size: 13, weight: .semibold))
-                        }
-                        .foregroundStyle(KeyPalette.blueAccent)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: cardH)
-                        .background(KeyPalette.blueSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(KeyPalette.blueAccent, style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Button(action: onEnterEdit) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "pencil").font(.system(size: 12, weight: .semibold))
-                            Text(L.t("shortcuts_edit_short")).font(.system(size: 13, weight: .semibold))
-                        }
-                        .foregroundStyle(KeyPalette.blueAccent)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: cardH)
-                        .background(KeyPalette.blueSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(KeyPalette.blueAccent.opacity(0.5), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                ForEach(Array(shortcuts.enumerated()), id: \.offset) { idx, item in
-                    let sub = localizedSubtitle(item)
-                    ZStack(alignment: .topTrailing) {
-                        Group {
-                            if editing {
-                                cardContent(item: item, sub: sub, idx: idx, cardH: cardH)
-                            } else {
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    if item.keys.count == 1 {
-                                        keyboard.press(item.keys[0])
-                                    } else {
-                                        keyboard.chord(item.keys)
-                                    }
-                                } label: {
-                                    cardContent(item: item, sub: sub, idx: idx, cardH: cardH)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-
-                        if editing {
-                            Button { onDelete(idx) } label: {
-                                Image(systemName: "minus")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 18, height: 18)
-                                    .background(KeyPalette.dangerRed, in: Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .padding(3)
-                            .accessibilityLabel(L.t("delete"))
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-        }
-    }
-
-    private func cardContent(item: ShortcutItem, sub: String, idx: Int, cardH: CGFloat) -> some View {
-        VStack(spacing: 2) {
-            Text(item.label)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-            if editing {
-                HStack(spacing: 12) {
-                    Button { onMove(idx, -1) } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(idx > 0 ? KeyPalette.muted : Color(hex: 0x4B5563))
-                            .frame(width: 22, height: 16)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(idx <= 0)
-                    Button { onMove(idx, 1) } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(idx < shortcuts.count - 1 ? KeyPalette.muted : Color(hex: 0x4B5563))
-                            .frame(width: 22, height: 16)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(idx >= shortcuts.count - 1)
-                }
-            } else if !sub.isEmpty {
-                Text(sub)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(KeyPalette.muted)
-                    .lineLimit(1)
-            }
-        }
-        .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity)
-        .frame(height: cardH)
-        .background(KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func localizedSubtitle(_ item: ShortcutItem) -> String {
-        if item.subtitle.isEmpty || KeyPalette.defaultSubtitleIds.contains(item.id) {
-            let k = "sc_\(item.id)"
-            let v = L.t(k)
-            if v != k { return v }
-        }
-        return item.subtitle
-    }
 }
 
 private struct PcKeyDef: Identifiable {
@@ -477,6 +1139,7 @@ private struct PcKeyDef: Identifiable {
     let code: String
     let label: String
     var sub: String = ""
+    var shiftLabel: String? = nil
     var weight: CGFloat = 1
     var repeatable: Bool = false
 }
@@ -491,6 +1154,10 @@ private struct KeyCapButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .fill(configuration.isPressed ? KeyPalette.keyPressed : KeyPalette.keyBg)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .stroke(configuration.isPressed ? KeyPalette.blueAccent : KeyPalette.panelBorder, lineWidth: 1)
+            )
             .onChange(of: configuration.isPressed) { _, next in
                 onPress(next)
             }
@@ -499,6 +1166,7 @@ private struct KeyCapButtonStyle: ButtonStyle {
 
 private struct PcKeyButton: View {
     let def: PcKeyDef
+    let shifted: Bool
     let height: CGFloat
     let onFire: () -> Void
 
@@ -506,6 +1174,7 @@ private struct PcKeyButton: View {
     @State private var didRepeat = false
 
     var body: some View {
+        let primary = (shifted && def.shiftLabel != nil) ? (def.shiftLabel ?? def.label) : def.label
         Button {
             if didRepeat {
                 didRepeat = false
@@ -515,27 +1184,29 @@ private struct PcKeyButton: View {
         } label: {
             Group {
                 if !def.sub.isEmpty {
+                    let secondary = shifted ? def.label : def.sub
                     VStack(spacing: 0) {
-                        Text(def.sub)
+                        Text(secondary)
                             .font(.system(size: 9))
                             .foregroundStyle(isPressed ? .white : KeyPalette.muted)
                             .lineLimit(1)
-                        Text(def.label)
-                            .font(.system(size: 12, weight: .medium))
+                        Text(primary)
+                            .font(.system(size: 11.5, weight: .bold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                     }
                 } else {
-                    Text(def.label)
-                        .font(.system(size: def.label.count >= 4 ? 10.5 : 13, weight: .medium))
+                    Text(primary)
+                        .font(.system(size: primary.count >= 4 ? 10 : 12.5, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.72)
                 }
             }
             .padding(.horizontal, 2)
             .frame(maxWidth: .infinity)
             .frame(height: height)
+            .contentShape(Rectangle())
         }
         .buttonStyle(KeyCapButtonStyle { next in isPressed = next })
         .task(id: isPressed) {
@@ -546,79 +1217,67 @@ private struct PcKeyButton: View {
             while !Task.isCancelled && isPressed {
                 didRepeat = true
                 onFire()
-                try? await Task.sleep(for: .milliseconds(55))
+                try? await Task.sleep(for: .milliseconds(60))
             }
         }
     }
 }
 
-private struct PcKeyboardTab: View {
+/// 真正左右并排跟手滑动双页 PC 键盘（零淡入淡出，alpha 始终 1）
+private struct PcKeyboardSwipeView: View {
     let os: OsKind
-    let keyboard: KeyboardState
+    @Bindable var keyboard: KeyboardState
     let landscape: Bool
+    let onSwitchIme: () -> Void
+    let onClose: () -> Void
 
     @State private var comboMode = false
     @State private var comboMods: Set<String> = []
     @State private var page = 0
-    @State private var hintText: String?
+    @State private var dragTx: CGFloat = 0
 
     private let modOrder = ["ControlLeft", "ShiftLeft", "AltLeft", "MetaLeft"]
 
+    private var shifted: Bool {
+        (comboMode && comboMods.contains("ShiftLeft")) || keyboard.state("ShiftLeft") != .off
+    }
+
     var body: some View {
-        let gap: CGFloat = landscape ? 4 : 6
+        let gap: CGFloat = landscape ? 3 : 4
         let modH: CGFloat = landscape ? 28 : 34
-        let keyH: CGFloat = landscape ? 30 : 44
+        let keyH: CGFloat = landscape ? 28 : 38
         let metaLabel = os == .mac ? "⌘" : "Win"
 
         VStack(spacing: gap) {
-            if let hintText {
-                Text(hintText)
-                    .font(.caption2)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .background(KeyPalette.bluePrimary.opacity(0.9), in: Capsule())
-                    .task(id: hintText) {
-                        try? await Task.sleep(for: .seconds(2.2))
-                        if self.hintText == hintText { self.hintText = nil }
+            // 顶部极简栏：切回 IME / 切页按钮 / 收起
+            HStack(spacing: 6) {
+                miniHeaderButton(L.t("kb_strip_ime"), action: onSwitchIme)
+                miniHeaderButton(L.t(page == 0 ? "kb_page_fn_sym" : "kb_page_abc_123")) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                        page = page == 0 ? 1 : 0
+                        dragTx = 0
                     }
+                }
+                Spacer(minLength: 0)
+                miniHeaderButton(L.t("kb_strip_hide"), action: onClose)
             }
+            .padding(.horizontal, 2)
 
-            HStack(spacing: 5) {
+            // 固定共享修饰键行（翻页不跟随移动）
+            HStack(spacing: gap) {
                 Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     comboMode.toggle()
-                    if !comboMode {
-                        comboMods.removeAll()
-                    } else {
-                        hintText = L.t("kb_combo_mode_hint")
-                    }
+                    if !comboMode { comboMods.removeAll() }
                 } label: {
-                    HStack(spacing: 5) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(comboMode ? KeyPalette.blueAccent : Color.clear)
-                                .frame(width: 14, height: 14)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                        .stroke(comboMode ? KeyPalette.blueAccent : KeyPalette.muted, lineWidth: 1.5)
-                                )
-                            if comboMode {
-                                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
-                            }
-                        }
-                        Text(L.t("kb_combo_mode"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(height: modH)
-                    .background(comboMode ? KeyPalette.blueSoft : KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay {
-                        if comboMode {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(KeyPalette.blueAccent, lineWidth: 1)
-                        }
-                    }
+                    Text(L.t("kb_combo_mode"))
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: modH)
+                        .background(comboMode ? KeyPalette.blueAccent : KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(comboMode ? KeyPalette.blueAccent : KeyPalette.panelBorder, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
 
@@ -638,70 +1297,108 @@ private struct PcKeyboardTab: View {
                         }
                     } label: {
                         Text(label)
-                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? KeyPalette.blueAccent : .white)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .frame(height: modH)
-                            .background(selected ? KeyPalette.blueSoft : KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay {
-                                if selected {
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(KeyPalette.blueAccent, lineWidth: 1.5)
-                                }
+                            .background(selected ? KeyPalette.blueAccent : KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(selected ? KeyPalette.blueAccent : KeyPalette.panelBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // 双页水平并排容器（1:1 跟手平移，零 alpha 淡出）
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                let baseOffset = page == 0 ? 0 : -w
+                let totalOffset = baseOffset + dragTx
+                HStack(spacing: 0) {
+                    keyGrid(PcKeyboardLayout.page1, width: w, keyH: keyH, gap: gap)
+                    keyGrid(PcKeyboardLayout.page2, width: w, keyH: keyH, gap: gap)
+                }
+                .frame(width: w * 2, alignment: .leading)
+                .offset(x: totalOffset)
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 14, coordinateSpace: .local)
+                        .onChanged { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            guard abs(dx) > abs(dy) * 1.2 || dragTx != 0 else { return }
+                            let raw = baseOffset + dx
+                            if raw > 0 {
+                                dragTx = (raw * 0.22) - baseOffset
+                            } else if raw < -w {
+                                dragTx = (-w + (raw + w) * 0.22) - baseOffset
+                            } else {
+                                dragTx = dx
                             }
-                    }
-                    .buttonStyle(.plain)
-                }
+                        }
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let predicted = value.predictedEndTranslation.width
+                            let threshold = w * 0.25
+                            var nextPage = page
+                            if page == 0 && (dx <= -threshold || predicted <= -w * 0.45) {
+                                nextPage = 1
+                            } else if page == 1 && (dx >= threshold || predicted >= w * 0.45) {
+                                nextPage = 0
+                            }
+                            if nextPage != page {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                            withAnimation(.spring(duration: 0.28, bounce: 0.1)) {
+                                page = nextPage
+                                dragTx = 0
+                            }
+                        }
+                )
             }
-            .frame(height: modH)
-
-            TabView(selection: $page) {
-                keyGrid(PcKeyboardLayout.page1, keyH: keyH, gap: gap).tag(0)
-                keyGrid(PcKeyboardLayout.page2, keyH: keyH, gap: gap).tag(1)
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(maxHeight: .infinity)
-
-            HStack(spacing: 8) {
-                ForEach(0..<2, id: \.self) { idx in
-                    let active = page == idx
-                    Button { withAnimation(.easeInOut(duration: 0.2)) { page = idx } } label: {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(active ? KeyPalette.blueAccent : Color(hex: 0x4B5563))
-                            .frame(width: active ? 20 : 10, height: 3)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .frame(height: 10)
+            .clipped()
         }
         .padding(.horizontal, 6)
         .padding(.vertical, landscape ? 4 : 6)
+        .background(KeyPalette.panelBg)
+        .contentShape(Rectangle())
     }
 
-    private func keyGrid(_ rows: [[PcKeyDef]], keyH: CGFloat, gap: CGFloat) -> some View {
-        GeometryReader { geo in
-            let rowSpacing: CGFloat = 4
-            VStack(spacing: gap) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    let totalWeight = row.reduce(CGFloat(0)) { $0 + $1.weight }
-                    let usableW = max(1, geo.size.width - rowSpacing * CGFloat(max(0, row.count - 1)))
-                    HStack(spacing: rowSpacing) {
-                        ForEach(row) { key in
-                            let w = usableW * (key.weight / max(totalWeight, 1))
-                            if key.code.isEmpty {
-                                Color.clear.frame(width: w, height: keyH)
-                            } else {
-                                PcKeyButton(def: key, height: keyH) {
-                                    sendKey(key.code)
-                                }
-                                .frame(width: w, height: keyH)
+    private func miniHeaderButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(KeyPalette.muted)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(KeyPalette.panelBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func keyGrid(_ rows: [[PcKeyDef]], width: CGFloat, keyH: CGFloat, gap: CGFloat) -> some View {
+        let rowSpacing = gap
+        return VStack(spacing: gap) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                let totalWeight = row.reduce(CGFloat(0)) { $0 + $1.weight }
+                let usableW = max(1, width - rowSpacing * CGFloat(max(0, row.count - 1)))
+                HStack(spacing: rowSpacing) {
+                    ForEach(row) { key in
+                        let kw = usableW * (key.weight / max(totalWeight, 1))
+                        if key.code.isEmpty {
+                            Color.clear.frame(width: kw, height: keyH)
+                        } else {
+                            PcKeyButton(def: key, shifted: shifted, height: keyH) {
+                                sendKey(key.code)
                             }
+                            .frame(width: kw, height: keyH)
                         }
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(width: width)
+        .contentShape(Rectangle())
     }
 
     private func sendKey(_ code: String) {
@@ -716,18 +1413,27 @@ private struct PcKeyboardTab: View {
     }
 }
 
-/// 独立的「按键编辑」录制覆盖页：挂载在 SessionController 顶层，不因自定义名称框失焦/聚焦而关闭
+/// 独立的「按键编辑」录制覆盖页（统一读写 AppSettings.shortcuts）
 struct ShortcutRecorderView: View {
     let os: OsKind
+    var existing: ShortcutItem? = nil
     let onCancel: () -> Void
     let onSave: (ShortcutItem) -> Void
 
     @State private var recorded: [String] = []
     @State private var customName = ""
 
+    init(os: OsKind, existing: ShortcutItem? = nil, onCancel: @escaping () -> Void, onSave: @escaping (ShortcutItem) -> Void) {
+        self.os = os
+        self.existing = existing
+        self.onCancel = onCancel
+        self.onSave = onSave
+        _recorded = State(initialValue: existing?.keys ?? [])
+        _customName = State(initialValue: existing?.label ?? "")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // 顶部栏
             HStack(spacing: 8) {
                 Button(action: onCancel) {
                     Image(systemName: "chevron.left")
@@ -737,7 +1443,7 @@ struct ShortcutRecorderView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L.t("back"))
-                Text(L.t("shortcuts_editor_title"))
+                Text(L.t(existing == nil ? "shortcuts_new_title" : "shortcuts_edit_title"))
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -746,9 +1452,13 @@ struct ShortcutRecorderView: View {
                     .foregroundStyle(KeyPalette.muted)
                 Button {
                     let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let clipped = String(trimmed.prefix(ShortcutItem.maxLabelLen))
-                    let label = clipped.isEmpty ? PcKeyboardLayout.compactLabel(recorded, os: os) : clipped
-                    onSave(ShortcutItem(id: "custom_\(UUID().uuidString)", label: label, keys: recorded, subtitle: ""))
+                    let label = trimmed.isEmpty ? PcKeyboardLayout.compactLabel(recorded, os: os) : String(trimmed.prefix(24))
+                    onSave(ShortcutItem(
+                        id: existing?.id ?? "custom_\(UUID().uuidString)",
+                        label: label,
+                        keys: recorded,
+                        subtitle: existing?.label == label ? (existing?.subtitle ?? "") : "",
+                    ))
                 } label: {
                     Text(L.t("save"))
                         .font(.system(size: 13, weight: .semibold))
@@ -766,7 +1476,6 @@ struct ShortcutRecorderView: View {
 
             Rectangle().fill(KeyPalette.panelBorder).frame(height: 1)
 
-            // 中间两列输入区
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L.t("shortcuts_keys_label")).font(.caption).foregroundStyle(KeyPalette.muted)
@@ -792,13 +1501,11 @@ struct ShortcutRecorderView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L.t("shortcuts_name_label")).font(.caption).foregroundStyle(KeyPalette.muted)
                     HStack(spacing: 6) {
-                        TextField(L.t("shortcuts_name_hint"), text: $customName)
+                        TextField(L.t("shortcuts_name_optional_hint"), text: $customName)
                             .font(.system(size: 13))
                             .foregroundStyle(.white)
                             .onChange(of: customName) { _, next in
-                                if next.count > ShortcutItem.maxLabelLen {
-                                    customName = String(next.prefix(ShortcutItem.maxLabelLen))
-                                }
+                                if next.count > 24 { customName = String(next.prefix(24)) }
                             }
                         if !customName.isEmpty {
                             Button { customName = "" } label: {
@@ -817,7 +1524,6 @@ struct ShortcutRecorderView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
 
-            // 下方完整虚拟 PC 键盘
             GeometryReader { geo in
                 let wide = geo.size.width >= 640
                 ScrollView([.horizontal, .vertical]) {
@@ -839,7 +1545,7 @@ struct ShortcutRecorderView: View {
                 }
             }
         }
-        .background(Color(hex: 0x111418).ignoresSafeArea())
+        .background(Color(hex: 0x0E0F11).ignoresSafeArea())
         .preferredColorScheme(.dark)
     }
 
@@ -876,28 +1582,39 @@ struct ShortcutRecorderView: View {
     }
 }
 
-private enum PcKeyboardLayout {
-    static let page1: [[PcKeyDef]] = [
-        (1...9).map { PcKeyDef(code: "Digit\($0)", label: "\($0)") } + [PcKeyDef(code: "Digit0", label: "0")],
-        ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"].map { PcKeyDef(code: "Key\($0)", label: $0) },
-        ["A", "S", "D", "F", "G", "H", "J", "K", "L"].map { PcKeyDef(code: "Key\($0)", label: $0) }
-            + [PcKeyDef(code: "Backspace", label: "⌫", weight: 1.3, repeatable: true)],
-        ["Z", "X", "C", "V", "B", "N", "M"].map { PcKeyDef(code: "Key\($0)", label: $0) }
-            + [PcKeyDef(code: "Space", label: "Space", weight: 2.0), PcKeyDef(code: "Enter", label: "Enter", weight: 1.5)],
+enum PcKeyboardLayout {
+    fileprivate static let page1: [[PcKeyDef]] = [
+        [
+            PcKeyDef(code: "Digit1", label: "1", shiftLabel: "!"),
+            PcKeyDef(code: "Digit2", label: "2", shiftLabel: "@"),
+            PcKeyDef(code: "Digit3", label: "3", shiftLabel: "#"),
+            PcKeyDef(code: "Digit4", label: "4", shiftLabel: "$"),
+            PcKeyDef(code: "Digit5", label: "5", shiftLabel: "%"),
+            PcKeyDef(code: "Digit6", label: "6", shiftLabel: "^"),
+            PcKeyDef(code: "Digit7", label: "7", shiftLabel: "&"),
+            PcKeyDef(code: "Digit8", label: "8", shiftLabel: "*"),
+            PcKeyDef(code: "Digit9", label: "9", shiftLabel: "("),
+            PcKeyDef(code: "Digit0", label: "0", shiftLabel: ")"),
+        ],
+        ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"].map { PcKeyDef(code: "Key\($0)", label: $0.lowercased(), shiftLabel: $0) },
+        ["A", "S", "D", "F", "G", "H", "J", "K", "L"].map { PcKeyDef(code: "Key\($0)", label: $0.lowercased(), shiftLabel: $0) }
+            + [PcKeyDef(code: "Backspace", label: "⌫", weight: 1.35, repeatable: true)],
+        ["Z", "X", "C", "V", "B", "N", "M"].map { PcKeyDef(code: "Key\($0)", label: $0.lowercased(), shiftLabel: $0) }
+            + [PcKeyDef(code: "Space", label: "Space", weight: 2.0), PcKeyDef(code: "Enter", label: "Enter", weight: 1.45)],
     ]
 
-    static let page2: [[PcKeyDef]] = [
+    fileprivate static let page2: [[PcKeyDef]] = [
         [
-            PcKeyDef(code: "Minus", label: "-", sub: "_"),
-            PcKeyDef(code: "Equal", label: "=", sub: "+"),
-            PcKeyDef(code: "BracketLeft", label: "[", sub: "{"),
-            PcKeyDef(code: "BracketRight", label: "]", sub: "}"),
-            PcKeyDef(code: "Backslash", label: "\\", sub: "|"),
-            PcKeyDef(code: "Semicolon", label: ";", sub: ":"),
-            PcKeyDef(code: "Quote", label: "'", sub: "\""),
-            PcKeyDef(code: "Comma", label: ",", sub: "<"),
-            PcKeyDef(code: "Period", label: ".", sub: ">"),
-            PcKeyDef(code: "Slash", label: "/", sub: "?"),
+            PcKeyDef(code: "Minus", label: "-", sub: "_", shiftLabel: "_"),
+            PcKeyDef(code: "Equal", label: "=", sub: "+", shiftLabel: "+"),
+            PcKeyDef(code: "BracketLeft", label: "[", sub: "{", shiftLabel: "{"),
+            PcKeyDef(code: "BracketRight", label: "]", sub: "}", shiftLabel: "}"),
+            PcKeyDef(code: "Backslash", label: "\\", sub: "|", shiftLabel: "|"),
+            PcKeyDef(code: "Semicolon", label: ";", sub: ":", shiftLabel: ":"),
+            PcKeyDef(code: "Quote", label: "'", sub: "\"", shiftLabel: "\""),
+            PcKeyDef(code: "Comma", label: ",", sub: "<", shiftLabel: "<"),
+            PcKeyDef(code: "Period", label: ".", sub: ">", shiftLabel: ">"),
+            PcKeyDef(code: "Slash", label: "/", sub: "?", shiftLabel: "?"),
         ],
         [
             PcKeyDef(code: "F1", label: "F1"),
@@ -909,7 +1626,7 @@ private enum PcKeyboardLayout {
             PcKeyDef(code: "Pause", label: "Pause"),
             PcKeyDef(code: "Escape", label: "Esc"),
             PcKeyDef(code: "Tab", label: "Tab"),
-            PcKeyDef(code: "Backquote", label: "`", sub: "~"),
+            PcKeyDef(code: "Backquote", label: "`", sub: "~", shiftLabel: "~"),
         ],
         [
             PcKeyDef(code: "F5", label: "F5"),
@@ -937,7 +1654,7 @@ private enum PcKeyboardLayout {
         ],
     ]
 
-    static let recorderMain: [[PcKeyDef]] = [
+    fileprivate static let recorderMain: [[PcKeyDef]] = [
         [PcKeyDef(code: "Escape", label: "Esc", weight: 1.15)] + (1...12).map { PcKeyDef(code: "F\($0)", label: "F\($0)", weight: 0.95) },
         [PcKeyDef(code: "Backquote", label: "`", weight: 0.9)]
             + (1...9).map { PcKeyDef(code: "Digit\($0)", label: "\($0)", weight: 0.9) }
@@ -981,7 +1698,7 @@ private enum PcKeyboardLayout {
         ],
     ]
 
-    static let recorderNumpad: [[PcKeyDef]] = [
+    fileprivate static let recorderNumpad: [[PcKeyDef]] = [
         [PcKeyDef(code: "Insert", label: "Ins", weight: 1.1), PcKeyDef(code: "Home", label: "Home", weight: 1.1), PcKeyDef(code: "PageUp", label: "PgUp", weight: 1.1)],
         [PcKeyDef(code: "Delete", label: "Del", weight: 1.1), PcKeyDef(code: "End", label: "End", weight: 1.1), PcKeyDef(code: "PageDown", label: "PgDn", weight: 1.1)],
         [PcKeyDef(code: "Numpad7", label: "Num7", weight: 1.1), PcKeyDef(code: "Numpad8", label: "Num8", weight: 1.1), PcKeyDef(code: "Numpad9", label: "Num9", weight: 1.1)],
@@ -1044,14 +1761,19 @@ struct GestureTips: View {
         switch mode {
         case .trackpad:
             return [("hand.point.up.left", "g_slide", "g_move_pointer"), ("hand.tap", "g_tap", "g_left_click"),
-                    ("hand.point.up.braille", "g_long_press", "g_right_click"), ("hand.draw", "g_tap_then_drag", "g_drag"),
-                    ("hand.tap.fill", "g_two_tap", "g_right_click"), ("arrow.up.and.down", "g_two_slide", "g_scroll"),
+                    ("hand.point.up.braille", "g_long_press", "g_long_press_drag"),
+                    ("hand.tap.fill", "g_two_tap", "g_right_click"),
+                    ("hand.draw.fill", "g_two_long_press", "g_middle_click_drag"),
+                    ("arrow.up.and.down", "g_two_slide", "g_scroll"),
                     ("arrow.up.left.and.arrow.down.right", "g_pinch", "g_zoom"), ("keyboard", "g_three_tap", "g_keyboard"),
                     ("computermouse", "g_mouse", "g_mouse_desc")]
         case .touch:
-            return [("hand.tap", "g_tap", "g_click_there"), ("hand.point.up.braille", "g_long_press", "g_right_click_there"),
-                    ("hand.draw", "g_slide", "g_drag"), ("hand.tap.fill", "g_two_tap", "g_right_click"),
-                    ("arrow.up.and.down", "g_two_slide", "g_scroll"), ("arrow.up.left.and.arrow.down.right", "g_pinch", "g_zoom_pan"),
+            return [("hand.tap", "g_tap", "g_click_there"),
+                    ("hand.draw", "g_slide", "g_drag"),
+                    ("hand.tap.fill", "g_two_tap", "g_right_click"),
+                    ("hand.draw.fill", "g_two_long_press", "g_middle_click_drag"),
+                    ("arrow.up.and.down", "g_two_slide", "g_scroll"),
+                    ("arrow.up.left.and.arrow.down.right", "g_pinch", "g_zoom_pan"),
                     ("keyboard", "g_three_tap", "g_keyboard"), ("computermouse", "g_mouse", "g_mouse_desc")]
         default:
             return [("hand.tap", "g_tap", "g_same_as_phone"), ("hand.draw", "g_slide", "g_same_as_phone"),
@@ -1073,20 +1795,20 @@ struct GestureTips: View {
                 Section {
                     ForEach(rows, id: \.1) { icon, g, what in
                         HStack(spacing: 14) {
-                            Image(systemName: icon).font(.title3).foregroundStyle(Theme.accent).frame(width: 34)
+                            Image(systemName: icon).font(.title3).foregroundStyle(Color(hex: 0x3B82F6)).frame(width: 34)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(L.t(g)).font(.headline)
-                                Text(L.t(what)).font(.subheadline).foregroundStyle(Theme.sub)
+                                Text(L.t(what)).font(.subheadline).foregroundStyle(Color(hex: 0x9CA3AF))
                             }
                         }
                         .padding(.vertical, 4)
                     }
                 } footer: {
-                    Text(L.t("tips_menu"))
+                    Text(L.t("tips_edge_handle"))
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Theme.bg)
+            .background(Color(hex: 0x0E0F11))
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L.t("done")) { dismiss() } } }

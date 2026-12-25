@@ -88,6 +88,25 @@ struct AppSettings: Codable, Equatable {
     var checkUpdates: Bool = true
     /// 允许他人远程协助本机
     var allowRemoteAssist: Bool = true
+    /// 远程会话屏幕方向：auto / portrait / landscape（对应 #153）
+    var sessionOrientation: String = "auto"
+    /// 远程画面 OSD 档位：0 关 / 1 简（1 行）/ 2 详（3 行纵排）
+    var osdLevel: Int = 0
+    /// 可选底部虚拟鼠标胶囊栏（默认关闭，对应 #351）
+    var virtualMouseBar: Bool = false
+    /// 贴边细线把手停靠边：left / right
+    var edgeHandleSide: String = "right"
+    /// 贴边细线把手纵向停靠比例（0.15...0.85）
+    var edgeHandleY: Double = 0.5
+    /// 扇形选择盘 3 个扇区绑定的动作 ID
+    var radialActions: [String] = AppSettings.defaultRadialActions
+    /// 贴边把手一次性引导是否已展示
+    var edgeGuideShown: Bool = false
+
+    static let defaultRadialActions: [String] = ["disconnect", "keyboard", "privacy"]
+    static let validOrientations: [String] = ["auto", "portrait", "landscape"]
+    static let validHandleSides: [String] = ["left", "right"]
+    static let edgeHandleYRange: ClosedRange<Double> = 0.15...0.85
 
     init() {}
 
@@ -115,6 +134,37 @@ struct AppSettings: Codable, Equatable {
         updateChannel = (try? c.decode(String.self, forKey: .updateChannel)).flatMap { ["stable", "prerelease"].contains($0) ? $0 : nil } ?? d.updateChannel
         checkUpdates = (try? c.decode(Bool.self, forKey: .checkUpdates)) ?? d.checkUpdates
         allowRemoteAssist = (try? c.decode(Bool.self, forKey: .allowRemoteAssist)) ?? d.allowRemoteAssist
+        sessionOrientation = (try? c.decode(String.self, forKey: .sessionOrientation))
+            .flatMap { Self.validOrientations.contains($0) ? $0 : nil } ?? d.sessionOrientation
+        let rawOsd = (try? c.decode(Int.self, forKey: .osdLevel)) ?? d.osdLevel
+        osdLevel = min(max(rawOsd, 0), 2)
+        virtualMouseBar = (try? c.decode(Bool.self, forKey: .virtualMouseBar)) ?? d.virtualMouseBar
+        edgeHandleSide = (try? c.decode(String.self, forKey: .edgeHandleSide))
+            .flatMap { Self.validHandleSides.contains($0) ? $0 : nil } ?? d.edgeHandleSide
+        let rawY = (try? c.decode(Double.self, forKey: .edgeHandleY)) ?? d.edgeHandleY
+        edgeHandleY = rawY.isFinite ? min(max(rawY, Self.edgeHandleYRange.lowerBound), Self.edgeHandleYRange.upperBound) : d.edgeHandleY
+        if let rawRadial = try? c.decode([String].self, forKey: .radialActions), rawRadial.count == 3 {
+            radialActions = rawRadial.enumerated().map { idx, id in
+                RadialAction(rawValue: id)?.rawValue ?? Self.defaultRadialActions[idx]
+            }
+        } else {
+            radialActions = d.radialActions
+        }
+        edgeGuideShown = (try? c.decode(Bool.self, forKey: .edgeGuideShown)) ?? d.edgeGuideShown
+    }
+
+    var resolvedRadialActions: [RadialAction] {
+        (0..<3).map { idx in
+            let raw = radialActions.indices.contains(idx) ? radialActions[idx] : Self.defaultRadialActions[idx]
+            return RadialAction(rawValue: raw) ?? RadialAction(rawValue: Self.defaultRadialActions[idx]) ?? .disconnect
+        }
+    }
+
+    mutating func setRadialAction(_ action: RadialAction, at index: Int) {
+        guard (0..<3).contains(index) else { return }
+        var next = resolvedRadialActions.map(\.rawValue)
+        next[index] = action.rawValue
+        radialActions = next
     }
 
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }

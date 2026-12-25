@@ -287,7 +287,8 @@ struct DeviceRow: View {
     var body: some View {
         Button {
             if waiting { return }
-            app.connect(code: device.code, viewOnly: viewOnly)
+            // #323: 已保存/配对设备点击默认直接进入远控连接；仅观看仍可从长按菜单进入
+            app.connect(code: device.code, viewOnly: false)
         } label: {
             HStack(spacing: 14) {
                 DeviceIcon(os: device.os)

@@ -96,15 +96,22 @@
 ## 三、待推进阶段规划（Step D3 → Phase 5）
 
 ### Phase 1C-3 收尾：Step D3 — iOS 端同步与 `v0.6.0` 发布准备（当前下一步）
-> 依托新增的 **Reims-Go（macOS）+ iDroid / vphone（iOS）** 环境实测验证。**铁律：严禁破坏或手工乱改 `ios/Airhand.xcodeproj/project.pbxproj`。**
-- **上游核心同步**：`#153`（远控屏幕方向选择）、`#179` / `#180` / `#272`（iOS 会话与输入修复）、`#323`（已保存设备默认远控）、`#351`（可选虚拟鼠标 `virtualButtonHeld`/`moveOnly` 状态机）、`#331`（双指触控板滚动不偏移光标）。
-- **对齐 Android 核心 UX（纯原生 SwiftUI / UIKit，零 Liquid Glass 模糊）**：
-  - 统一 `Settings.shortcuts` 单一数据源（抽屉与键盘快捷条互通）；
-  - 贴边细线把手 + 可自定义 3 扇区扇形盘（或与 Android 体验对齐的极简无遮挡入口）+ 退出远控二次确认弹窗；
-  - 十字准星双层反差描边 + 左右/中键点击波纹 + 滚动方向提示 + 缩放复位胶囊 + 左上角轻透 3 档 OSD；
-  - `WHEEL_STEP = 30` 与双指滚动 `slop` 零漂移补偿对齐；
-  - 保留屏幕快捷宏按键。
-- **发版里程碑**：全平台（Windows / macOS / Android / iOS）通过实测后，从 `dev/phase1c-mobile` 合入 `main` 发布 **`v0.6.0`**。
+> 依托新增的 **Reims-Go（macOS）+ iDroid / vphone（iOS）** 环境实测验证。**铁律：严禁破坏或手工乱改 `ios/Airhand.xcodeproj/project.pbxproj`，不新增/删除 `.swift` 文件（所有新增组件归入现有文件）。**
+
+#### Step D3-a — iOS 底层修复与远控会话页对齐（当前第一步）
+- **上游核心同步**：`#153`（远控屏幕方向选择：自动 / 锁竖屏 / 锁横屏）、`#179` / `#180` / `#272`（iOS 会话连接与键盘/触控输入修复）、`#323`（已保存设备默认远控）、`#351`（可选底部虚拟鼠标胶囊，默认关闭，含 `virtualButtonHeld`/`moveOnly` 状态机防误触）、`#331`（双指触控板滚动零光标位移）。
+- **手势与滚轮零漂移对齐**（`Gestures.swift`）：对齐 Android `WHEEL_STEP = 30` 与 `moveTwo()` 初始 `slop` 位移补偿；对齐 350ms 长按左键拖拽与**双指原地长按 350ms 鼠标中键点击/拖拽**。
+- **远控会话页核心 UX 对齐**（`SessionController.swift` / `SessionMenu.swift` / `SessionViews.swift`，纯原生 SwiftUI / UIKit，零 Liquid Glass 模糊）：
+  - **贴边细线把手 + 可自定义 3 扇区扇形盘**（替代旧悬浮球，单击开侧滑抽屉、内滑 145° 三扇区选择、长按轻震调高度/跨中线换边、退出远控保留二次确认弹窗）；
+  - **双栏镜像侧滑控制抽屉**（外侧分类 Rail + 向外滑收起，覆盖画质/多屏/音频/操作/快捷按键/帮助）；
+  - **统一 `AppSettings.shortcuts` 单一数据源**（抽屉、键盘快捷条互通）；PC 键盘左右并排跟手切页 + 阻断缝隙透传底层鼠标；
+  - **指针与叠加层**：双层反差描边 22pt 十字准星环 + 左/右/中键高反差点击波纹 + 上下滚动方向三角箭头（`340ms` 停留 + 淡入淡出）+ `1.8x` 3 秒自动隐藏缩放复位胶囊 + 左上角 3 档轻透 OSD（关 / 简 1 行 / 详 3 行纵排）；
+  - **保留屏幕快捷宏按键**（`GameLayer` / `GameEditor`）与中英文双语 `L10n.swift` 对称补全。
+
+#### Step D3-b — iOS 主界面 3 Tab 与「晴湾」主题 / 弹簧动效对齐
+- **主题与弹簧物理参数统一**（`Theme.swift`）：全面对齐 Android「晴湾」浅色（`#F4F7FA` 底 / 纯白卡片 / `#2563EB` 强调）+ 深炭黑（`#0E0F11` 底 / `#1A1C1F` 卡片 / `#3B82F6` 强调）实色体系（零毛玻璃/Liquid Glass）；将 Android `MotionPresets` 的 `stiffness` / `dampingRatio` 1:1 映射为 SwiftUI 原生 `.spring(response:dampingFraction:)` / `.interpolatingSpring(stiffness:damping:)` 预设。
+- **主界面 3 Tab 视觉与结构对齐**（`ConnectView.swift` / `ShareView.swift` / `SettingsView.swift`）：对齐 Android 端顶部标题区、分段胶囊切换（`ChoiceRail.capsule` 风格）、8 位配对码/邀请链接输入与校验抖动反馈、我的设备/最近连接分组卡片层级、以及设置项的折叠抽屉动效与信息密度。
+- **发版里程碑**：Step D3-a 与 Step D3-b 在全平台（Windows / macOS / Android / iOS）通过实测后，从 `dev/phase1c-mobile` 合入 `main` 发布 **`v0.6.0`**。
 
 ---
 

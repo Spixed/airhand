@@ -222,7 +222,8 @@ struct GameEditor: View {
             .background(Theme.accent, in: Capsule())
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background(Color(hex: 0x1A1C1F, alpha: 0.94), in: Capsule())
+        .overlay(Capsule().stroke(Color(hex: 0x2D333B), lineWidth: 1))
         .overlay(alignment: .bottom) {
             Text(L.t("game_edit_hint")).font(.caption2).foregroundStyle(Theme.sub).offset(y: 22)
         }

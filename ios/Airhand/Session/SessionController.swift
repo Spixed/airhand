@@ -117,6 +117,11 @@ final class KeyboardState {
         }
     }
 
+    func resetTransient() {
+        for m in Self.mods where state(m) == .once { mods[m] = .off }
+        composing = ""
+    }
+
     private var active: [String] { Self.mods.filter { state($0) != .off } }
 
     private func consumeOnce() {
@@ -136,7 +141,7 @@ final class KeyboardState {
     /// 软键盘打的字：没有修饰键时按文字发（输入法打的中文也行），有修饰键时按键发（Ctrl + C 这样的）
     func text(_ s: String) {
         let mods = active
-        if mods.isEmpty || mods == ["ShiftLeft"] && s.count > 1 {
+        if mods.isEmpty || (mods == ["ShiftLeft"] && s.count > 1) {
             send([Input.text(s)])
             consumeOnce()
             return
@@ -147,19 +152,537 @@ final class KeyboardState {
     }
 }
 
-/// 远程画面：画面、手势、键盘、鼠标、游戏按键，菜单和提示叠在上面
+/// 贴边极简细线把手（视觉 6×54pt，触控热区 24×72pt）+ 可自定义 145° 三扇区实色扇形选择盘（零模糊）
+final class EdgeRadialMenuView: UIView {
+    var onOpenDrawer: () -> Void = {}
+    var onAction: (RadialAction) -> Void = { _ in }
+    var onPositionChanged: (_ rightEdge: Bool, _ yFraction: Double) -> Void = { _, _ in }
+    var isActionEnabled: (RadialAction) -> Bool = { _ in true }
+    var onUnavailableAction: (RadialAction) -> Void = { _ in }
+    var onTipDismissed: () -> Void = {}
+
+    private enum GestureState { case idle, pending, radial, reposition }
+    private var state: GestureState = .idle
+    private var rightEdge = true
+    private var yFraction: CGFloat = 0.5
+    private var actions: [RadialAction] = [.disconnect, .keyboard, .privacy]
+    private var safeInsets: UIEdgeInsets = .zero
+    private var bottomExtraInset: CGFloat = 0
+    private var handleVisible = true
+
+    private var downPoint = CGPoint.zero
+    private var origin = CGPoint.zero
+    private var selectedSector = -1 // 0 上, 1 中, 2 下, -1 取消
+    private var lastTouchInArc = false
+    private var longPressWork: DispatchWorkItem?
+    private var tipHideWork: DispatchWorkItem?
+    private var tipVisible = false
+
+    private let handleView = UIView()
+    private var handleFrame = CGRect.zero
+    private var hitFrame = CGRect.zero
+
+    // 扇形盘层
+    private let scrimLayer = CALayer()
+    private let sectorLayers: [CAShapeLayer] = (0..<3).map { _ in CAShapeLayer() }
+    private let sectorIcons: [UIImageView] = (0..<3).map { _ in UIImageView() }
+    private let sectorLabels: [UILabel] = (0..<3).map { _ in UILabel() }
+    private let cancelCircle = UIView()
+    private let cancelIcon = UIImageView(image: UIImage(systemName: "xmark"))
+    private let cancelHint = UILabel()
+
+    // 首次引导气泡
+    private let tipBubble = UIView()
+    private let tipLabel = UILabel()
+    private let tipArrow = CAShapeLayer()
+
+    private static let handleW: CGFloat = 6
+    private static let handleH: CGFloat = 54
+    private static let edgeGap: CGFloat = 4
+    private static let hitW: CGFloat = 24
+    private static let hitH: CGFloat = 72
+    private static let inwardThreshold: CGFloat = 12
+    private static let cancelRadius: CGFloat = 24
+    private static let innerR: CGFloat = 38
+    private static let outerR: CGFloat = 114
+    private static let totalArcDeg: CGFloat = 145
+    private static let sectorSpanDeg: CGFloat = 145.0 / 3.0
+    private static let minY: CGFloat = 0.15
+    private static let maxY: CGFloat = 0.85
+
+    private static let surfaceBg = UIColor(red: 26 / 255, green: 28 / 255, blue: 31 / 255, alpha: 0.96)
+    private static let raisedBg = UIColor(red: 36 / 255, green: 40 / 255, blue: 48 / 255, alpha: 0.96)
+    private static let bgDark = UIColor(red: 14 / 255, green: 15 / 255, blue: 17 / 255, alpha: 0.92)
+    private static let border = UIColor(red: 45 / 255, green: 51 / 255, blue: 59 / 255, alpha: 1)
+    private static let accent = UIColor(red: 59 / 255, green: 130 / 255, blue: 246 / 255, alpha: 1)
+    private static let danger = UIColor(red: 239 / 255, green: 68 / 255, blue: 68 / 255, alpha: 1)
+    private static let muted = UIColor(red: 156 / 255, green: 163 / 255, blue: 175 / 255, alpha: 1)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = false
+
+        scrimLayer.backgroundColor = UIColor.black.withAlphaComponent(0.45).cgColor
+        scrimLayer.opacity = 0
+        layer.addSublayer(scrimLayer)
+
+        for i in 0..<3 {
+            let sl = sectorLayers[i]
+            sl.lineWidth = 1.2
+            sl.opacity = 0
+            layer.addSublayer(sl)
+
+            let iv = sectorIcons[i]
+            iv.contentMode = .scaleAspectFit
+            iv.isUserInteractionEnabled = false
+            iv.alpha = 0
+            addSubview(iv)
+
+            let lb = sectorLabels[i]
+            lb.font = .systemFont(ofSize: 11.5, weight: .bold)
+            lb.textAlignment = .center
+            lb.isUserInteractionEnabled = false
+            lb.alpha = 0
+            addSubview(lb)
+        }
+
+        cancelCircle.backgroundColor = Self.bgDark
+        cancelCircle.layer.cornerRadius = Self.cancelRadius
+        cancelCircle.layer.borderWidth = 1.2
+        cancelCircle.layer.borderColor = Self.border.cgColor
+        cancelCircle.isUserInteractionEnabled = false
+        cancelCircle.alpha = 0
+        cancelIcon.tintColor = Self.muted
+        cancelIcon.contentMode = .scaleAspectFit
+        cancelCircle.addSubview(cancelIcon)
+        addSubview(cancelCircle)
+
+        cancelHint.text = L.t("radial_cancel_hint")
+        cancelHint.font = .systemFont(ofSize: 11.5, weight: .bold)
+        cancelHint.textColor = Self.muted
+        cancelHint.textAlignment = .center
+        cancelHint.isUserInteractionEnabled = false
+        cancelHint.alpha = 0
+        addSubview(cancelHint)
+
+        // 细线把手（6×54pt 圆角实色条 + 细描边）
+        handleView.backgroundColor = UIColor(white: 0.93, alpha: 0.85)
+        handleView.layer.cornerRadius = Self.handleW * 0.5
+        handleView.layer.borderWidth = 1
+        handleView.layer.borderColor = UIColor(white: 0.05, alpha: 0.6).cgColor
+        handleView.isUserInteractionEnabled = false
+        addSubview(handleView)
+
+        // 一次性引导气泡
+        tipBubble.backgroundColor = Self.surfaceBg
+        tipBubble.layer.cornerRadius = 10
+        tipBubble.layer.borderWidth = 1.2
+        tipBubble.layer.borderColor = Self.accent.cgColor
+        tipBubble.isUserInteractionEnabled = false
+        tipBubble.alpha = 0
+        tipLabel.text = L.t("edge_handle_tip_bubble")
+        tipLabel.font = .systemFont(ofSize: 11.5, weight: .bold)
+        tipLabel.textColor = .white
+        tipLabel.translatesAutoresizingMaskIntoConstraints = false
+        tipBubble.addSubview(tipLabel)
+        NSLayoutConstraint.activate([
+            tipLabel.leadingAnchor.constraint(equalTo: tipBubble.leadingAnchor, constant: 11),
+            tipLabel.trailingAnchor.constraint(equalTo: tipBubble.trailingAnchor, constant: -11),
+            tipLabel.topAnchor.constraint(equalTo: tipBubble.topAnchor, constant: 7),
+            tipLabel.bottomAnchor.constraint(equalTo: tipBubble.bottomAnchor, constant: -7),
+        ])
+        tipArrow.fillColor = Self.accent.cgColor
+        tipArrow.opacity = 0
+        layer.addSublayer(tipArrow)
+        addSubview(tipBubble)
+
+        accessibilityLabel = L.t("drawer_help_edge_title")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(rightEdge: Bool, yFraction: Double, actions: [RadialAction]) {
+        let clampedY = CGFloat(min(max(yFraction, Double(Self.minY)), Double(Self.maxY)))
+        if state != .reposition {
+            self.rightEdge = rightEdge
+            self.yFraction = clampedY
+        }
+        self.actions = actions.count == 3 ? actions : [.disconnect, .keyboard, .privacy]
+        updateGeometry()
+    }
+
+    func setSafeArea(_ insets: UIEdgeInsets, bottomExtra: CGFloat = 0) {
+        safeInsets = insets
+        bottomExtraInset = bottomExtra
+        updateGeometry()
+    }
+
+    func setHandleVisible(_ visible: Bool) {
+        guard handleVisible != visible else { return }
+        handleVisible = visible
+        handleView.isHidden = !visible
+        if !visible {
+            cancelActive()
+            dismissTip()
+        }
+    }
+
+    func showTip() {
+        guard !tipVisible, handleVisible else { return }
+        tipVisible = true
+        updateGeometry()
+        UIView.animate(withDuration: 0.25) {
+            self.tipBubble.alpha = 1
+        }
+        tipArrow.opacity = 1
+        tipHideWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.dismissTip() }
+        tipHideWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: w)
+    }
+
+    func dismissTip() {
+        tipHideWork?.cancel()
+        tipHideWork = nil
+        guard tipVisible else { return }
+        tipVisible = false
+        UIView.animate(withDuration: 0.2) {
+            self.tipBubble.alpha = 0
+        }
+        tipArrow.opacity = 0
+        onTipDismissed()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scrimLayer.frame = bounds
+        updateGeometry()
+    }
+
+    private func updateGeometry() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let topBound = safeInsets.top + 16
+        let bottomBound = max(topBound + Self.hitH, bounds.height - safeInsets.bottom - bottomExtraInset - 16)
+        let cy = topBound + (bottomBound - topBound) * min(max(yFraction, Self.minY), Self.maxY)
+
+        let hLeft: CGFloat
+        let hitLeft: CGFloat
+        if rightEdge {
+            let edgeRight = bounds.width - safeInsets.right
+            hLeft = edgeRight - Self.edgeGap - Self.handleW
+            hitLeft = edgeRight - Self.hitW
+        } else {
+            let edgeLeft = safeInsets.left
+            hLeft = edgeLeft + Self.edgeGap
+            hitLeft = edgeLeft
+        }
+        handleFrame = CGRect(x: hLeft, y: cy - Self.handleH * 0.5, width: Self.handleW, height: Self.handleH)
+        hitFrame = CGRect(x: hitLeft, y: cy - Self.hitH * 0.5, width: Self.hitW, height: Self.hitH)
+        handleView.frame = handleFrame
+
+        // 引导气泡定位
+        let size = tipBubble.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let arrowLen: CGFloat = 6
+        let arrowHalf: CGFloat = 5
+        let gap: CGFloat = 8
+        let tipCy = min(max(cy, safeInsets.top + size.height * 0.5 + 8), max(safeInsets.top + size.height * 0.5 + 8, bounds.height - safeInsets.bottom - bottomExtraInset - size.height * 0.5 - 8))
+        let bubbleX: CGFloat
+        let arrowPath = UIBezierPath()
+        if rightEdge {
+            bubbleX = max(safeInsets.left + 8, handleFrame.minX - gap - arrowLen - size.width)
+            let rightEdgeX = bubbleX + size.width
+            arrowPath.move(to: CGPoint(x: rightEdgeX, y: tipCy - arrowHalf))
+            arrowPath.addLine(to: CGPoint(x: rightEdgeX + arrowLen, y: tipCy))
+            arrowPath.addLine(to: CGPoint(x: rightEdgeX, y: tipCy + arrowHalf))
+        } else {
+            bubbleX = min(bounds.width - safeInsets.right - 8 - size.width, handleFrame.maxX + gap + arrowLen)
+            arrowPath.move(to: CGPoint(x: bubbleX, y: tipCy - arrowHalf))
+            arrowPath.addLine(to: CGPoint(x: bubbleX - arrowLen, y: tipCy))
+            arrowPath.addLine(to: CGPoint(x: bubbleX, y: tipCy + arrowHalf))
+        }
+        arrowPath.close()
+        tipBubble.frame = CGRect(x: bubbleX, y: tipCy - size.height * 0.5, width: size.width, height: size.height)
+        tipArrow.path = arrowPath.cgPath
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard handleVisible else { return false }
+        if state == .radial || state == .reposition { return true }
+        return hitFrame.contains(point)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard handleVisible, let t = touches.first else { return }
+        if tipVisible { dismissTip() }
+        let p = t.location(in: self)
+        downPoint = p
+        state = .pending
+        selectedSector = -1
+        lastTouchInArc = false
+        setHandleHighlighted(true)
+
+        longPressWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.state == .pending else { return }
+            self.state = .reposition
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            self.setHandleRepositioning(true)
+        }
+        longPressWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: w)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touches.first else { return }
+        let p = t.location(in: self)
+        let dx = p.x - downPoint.x
+        let dy = p.y - downPoint.y
+        let inwardDx = rightEdge ? -dx : dx
+
+        switch state {
+        case .pending:
+            if inwardDx >= Self.inwardThreshold {
+                longPressWork?.cancel()
+                longPressWork = nil
+                state = .radial
+                let minX = safeInsets.left + Self.outerR + 8
+                let maxX = bounds.width - safeInsets.right - Self.outerR - 8
+                origin.x = rightEdge
+                    ? max(minX, handleFrame.minX - 6)
+                    : min(maxX, handleFrame.maxX + 6)
+                let minY = safeInsets.top + Self.outerR + 12
+                let maxY = max(minY, bounds.height - safeInsets.bottom - bottomExtraInset - Self.outerR - 12)
+                origin.y = min(max(handleFrame.midY, minY), maxY)
+                UISelectionFeedbackGenerator().selectionChanged()
+                showRadialArc(visible: true)
+                updateRadialSelection(p)
+            } else if hypot(dx, dy) >= Self.inwardThreshold * 1.4 && inwardDx < Self.inwardThreshold {
+                longPressWork?.cancel()
+                longPressWork = nil
+            }
+        case .radial:
+            updateRadialSelection(p)
+        case .reposition:
+            let topBound = safeInsets.top + 16
+            let bottomBound = max(topBound + Self.hitH, bounds.height - safeInsets.bottom - bottomExtraInset - 16)
+            yFraction = min(max((p.y - topBound) / max(1, bottomBound - topBound), Self.minY), Self.maxY)
+            let nextRight = p.x >= bounds.width * 0.5
+            if nextRight != rightEdge {
+                rightEdge = nextRight
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+            updateGeometry()
+        case .idle: break
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        longPressWork?.cancel()
+        longPressWork = nil
+        let prev = state
+        let picked = selectedSector
+        state = .idle
+        selectedSector = -1
+        setHandleHighlighted(false)
+        setHandleRepositioning(false)
+        showRadialArc(visible: false)
+
+        switch prev {
+        case .pending:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onOpenDrawer()
+        case .radial:
+            if (0..<3).contains(picked) {
+                let act = actions[picked]
+                if isActionEnabled(act) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onAction(act)
+                } else {
+                    onUnavailableAction(act)
+                }
+            }
+        case .reposition:
+            onPositionChanged(rightEdge, Double(yFraction))
+        case .idle: break
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        cancelActive()
+    }
+
+    private func cancelActive() {
+        longPressWork?.cancel()
+        longPressWork = nil
+        let wasReposition = state == .reposition
+        state = .idle
+        selectedSector = -1
+        setHandleHighlighted(false)
+        setHandleRepositioning(false)
+        showRadialArc(visible: false)
+        if wasReposition { onPositionChanged(rightEdge, Double(yFraction)) }
+    }
+
+    private func setHandleHighlighted(_ on: Bool) {
+        UIView.animate(withDuration: 0.14, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.4) {
+            self.handleView.transform = on ? CGAffineTransform(scaleX: 1.35, y: 1.08) : .identity
+            if self.state != .reposition {
+                self.handleView.backgroundColor = on ? Self.accent : UIColor(white: 0.93, alpha: 0.85)
+                self.handleView.layer.borderColor = (on ? UIColor.white : UIColor(white: 0.05, alpha: 0.6)).cgColor
+            }
+        }
+    }
+
+    private func setHandleRepositioning(_ on: Bool) {
+        if on {
+            handleView.backgroundColor = Self.accent
+            handleView.layer.borderColor = UIColor.white.cgColor
+        } else {
+            handleView.backgroundColor = UIColor(white: 0.93, alpha: 0.85)
+            handleView.layer.borderColor = UIColor(white: 0.05, alpha: 0.6).cgColor
+        }
+    }
+
+    private func updateRadialSelection(_ p: CGPoint) {
+        let dist = hypot(p.x - origin.x, p.y - origin.y)
+        let next: Int
+        if dist < Self.cancelRadius {
+            next = -1
+        } else {
+            let dir: CGFloat = rightEdge ? -1 : 1
+            let dxIn = (p.x - origin.x) * dir
+            let dy = p.y - origin.y
+            if dxIn < -16 {
+                next = -1
+            } else {
+                let deg = atan2(dy, max(0.01, dxIn)) * 180 / .pi
+                if deg < -Self.sectorSpanDeg * 0.5 { next = 0 }
+                else if deg > Self.sectorSpanDeg * 0.5 { next = 2 }
+                else { next = 1 }
+            }
+        }
+        lastTouchInArc = dist >= Self.cancelRadius
+        if next != selectedSector {
+            selectedSector = next
+            if next >= 0 { UISelectionFeedbackGenerator().selectionChanged() }
+            renderRadialArc()
+        } else {
+            cancelHint.alpha = (selectedSector < 0 && lastTouchInArc) ? 0.9 : 0
+        }
+    }
+
+    private func showRadialArc(visible: Bool) {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(visible ? 0.2 : 0.14)
+        scrimLayer.opacity = visible ? 1 : 0
+        for i in 0..<3 {
+            sectorLayers[i].opacity = visible ? 1 : 0
+        }
+        CATransaction.commit()
+
+        UIView.animate(withDuration: visible ? 0.2 : 0.14) {
+            let a: CGFloat = visible ? 1 : 0
+            for i in 0..<3 {
+                self.sectorIcons[i].alpha = a
+                self.sectorLabels[i].alpha = a
+            }
+            self.cancelCircle.alpha = a
+            self.cancelHint.alpha = visible && self.selectedSector < 0 && self.lastTouchInArc ? 0.9 : 0
+        }
+        if visible { renderRadialArc() }
+    }
+
+    private func renderRadialArc() {
+        let gapDeg: CGFloat = 3.2
+        let baseStart: CGFloat = rightEdge ? (180 - Self.totalArcDeg * 0.5) : (-Self.totalArcDeg * 0.5)
+
+        for i in 0..<3 {
+            let logicalIdx = rightEdge ? (2 - i) : i
+            let act = actions[logicalIdx]
+            let enabled = isActionEnabled(act)
+            let isSelected = selectedSector == logicalIdx
+            let rIn = Self.innerR + (isSelected ? 4 : 0)
+            let rOut = Self.outerR + (isSelected ? 10 : 0)
+            let startDeg = baseStart + CGFloat(i) * Self.sectorSpanDeg + gapDeg * 0.5
+            let endDeg = startDeg + Self.sectorSpanDeg - gapDeg
+            let startRad = startDeg * .pi / 180
+            let endRad = endDeg * .pi / 180
+
+            let path = UIBezierPath()
+            path.addArc(withCenter: origin, radius: rOut, startAngle: startRad, endAngle: endRad, clockwise: true)
+            path.addArc(withCenter: origin, radius: rIn, startAngle: endRad, endAngle: startRad, clockwise: false)
+            path.close()
+
+            let sl = sectorLayers[logicalIdx]
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            sl.path = path.cgPath
+            if !enabled {
+                sl.fillColor = Self.bgDark.withAlphaComponent(0.9).cgColor
+                sl.strokeColor = Self.border.withAlphaComponent(0.55).cgColor
+            } else if isSelected && act == .disconnect {
+                sl.fillColor = Self.danger.cgColor
+                sl.strokeColor = UIColor.white.withAlphaComponent(0.45).cgColor
+            } else if isSelected {
+                sl.fillColor = Self.accent.cgColor
+                sl.strokeColor = UIColor.white.withAlphaComponent(0.45).cgColor
+            } else {
+                sl.fillColor = Self.surfaceBg.cgColor
+                sl.strokeColor = Self.border.cgColor
+            }
+            CATransaction.commit()
+
+            let midRad = (startRad + endRad) * 0.5
+            let labelR = (rIn + rOut) * 0.5
+            let lx = origin.x + cos(midRad) * labelR
+            let ly = origin.y + sin(midRad) * labelR
+            let fg: UIColor = {
+                if !enabled { return Self.muted.withAlphaComponent(0.45) }
+                if isSelected { return .white }
+                if act == .disconnect { return UIColor(red: 252 / 255, green: 165 / 255, blue: 165 / 255, alpha: 1) }
+                return .white
+            }()
+            let iv = sectorIcons[logicalIdx]
+            iv.image = UIImage(systemName: act.symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: isSelected ? 21 : 19, weight: .semibold))
+            iv.tintColor = fg
+            iv.frame = CGRect(x: lx - 12, y: ly - 18, width: 24, height: 24)
+
+            let lb = sectorLabels[logicalIdx]
+            let txt = L.t(act.labelKey)
+            lb.text = txt.count > 8 ? String(txt.prefix(7)) + "…" : txt
+            lb.textColor = fg
+            lb.frame = CGRect(x: lx - 38, y: ly + 6, width: 76, height: 16)
+        }
+
+        cancelCircle.frame = CGRect(x: origin.x - Self.cancelRadius, y: origin.y - Self.cancelRadius, width: Self.cancelRadius * 2, height: Self.cancelRadius * 2)
+        cancelCircle.backgroundColor = selectedSector < 0 ? Self.raisedBg : Self.bgDark
+        cancelCircle.layer.borderColor = (selectedSector < 0 ? UIColor.white : Self.border).cgColor
+        cancelIcon.tintColor = selectedSector < 0 ? .white : Self.muted
+        cancelIcon.frame = cancelCircle.bounds.insetBy(dx: 16, dy: 16)
+        cancelHint.frame = CGRect(x: origin.x - 70, y: origin.y + Self.cancelRadius + 6, width: 140, height: 18)
+        cancelHint.alpha = (state == .radial && selectedSector < 0 && lastTouchInArc) ? 0.9 : 0
+    }
+}
+
+/// 远程画面：画面、手势、键盘、鼠标、游戏按键、贴边扇形把手、双栏镜像抽屉、OSD 与虚拟鼠标栏
 final class SessionController: UIViewController, Gestures.Out, UIPointerInteractionDelegate, UIGestureRecognizerDelegate,
     UIAdaptivePresentationControllerDelegate {
     let app: AppModel
     let session: RemoteSession
     private let canvas = SessionCanvas()
     private let video = VideoView()
-    private let cursorLayer = CALayer()
+    private let cursorOverlay = CursorOverlayView()
     private let gestures = Gestures(slop: 8)
     private let keyField = KeyField()
     private let keyboard = KeyboardState()
     private let game = GameLayerView()
-    private let menuButton = FloatingMenuButton()
+    private let edgeMenu = EdgeRadialMenuView()
+    private let statsHud = StatsHudView()
+    private let zoomPill = ZoomPillView()
+    private let virtualMouseBar = VirtualMouseBarView()
+    private let panelBlocker = TouchBlockerView()
+    private var drawerView: SessionDrawerContainerView!
     private var overlayHost: UIHostingController<SessionOverlay>!
     private var bannerHost: UIHostingController<SessionBanner>!
     private var navHost: UIHostingController<NavKeysBar>?
@@ -180,8 +703,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var mice: [GCMouse] = []
     private var mouseButtonDown: String?
     private var orientationPortrait: Bool?
-    private var manualOrientation = false
-    private var shownFrames = false
     let ui = SessionUIState()
 
     init(app: AppModel, session: RemoteSession) {
@@ -199,8 +720,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     override var canBecomeFirstResponder: Bool { true }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        guard UIDevice.current.userInterfaceIdiom == .phone, let p = orientationPortrait else { return .all }
-        return p ? .portrait : .landscape
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        switch SessionOrientationMode.of(app.settings.sessionOrientation) {
+        case .portrait: return .portrait
+        case .landscape: return .landscape
+        case .auto:
+            if let p = orientationPortrait { return p ? .portrait : .landscape }
+            return .all
+        }
     }
 
     /// 被控端的光标隐藏了（游戏里转视角）或者锁定了鼠标：发相对移动
@@ -222,10 +749,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     override func viewDidLoad() {
         super.viewDidLoad()
         view.addSubview(video)
-        cursorLayer.zPosition = 10
-        cursorLayer.isHidden = true
-        cursorLayer.magnificationFilter = .nearest
-        view.layer.addSublayer(cursorLayer)
+        view.addSubview(cursorOverlay)
 
         game.os = session.os
         game.output.send = { [weak self] e in self?.session.input(e) }
@@ -241,36 +765,47 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyField.onPresses = { [weak self] p, down in self?.hardwareKeys(p, down) ?? false }
         view.addSubview(keyField)
 
+        // OSD & Zoom pill
+        view.addSubview(statsHud)
+        zoomPill.onReset = { [weak self] in self?.fitScreen() }
+        view.addSubview(zoomPill)
+
+        // 可选底部虚拟鼠标胶囊栏（默认关闭，#351）
+        virtualMouseBar.onButton = { [weak self] b, down in
+            guard let self, self.session.canControl else { return }
+            self.session.input([Input.button(b, down)])
+        }
+        virtualMouseBar.onWheel = { [weak self] dx, dy in
+            guard let self, self.session.canControl else { return }
+            if dy != 0 { self.cursorOverlay.notifyScroll(dy: dy) }
+            self.session.input([Input.wheel(dx, dy)], now: false)
+        }
+        virtualMouseBar.onHeldChanged = { [weak self] held in
+            self?.gestures.virtualButtonHeld = held
+            self?.updateCursorOverlay(moved: false)
+        }
+        virtualMouseBar.onRipple = { [weak self] kind in
+            self?.cursorOverlay.addRippleAtCursor(kind: kind)
+        }
+        view.addSubview(virtualMouseBar)
+
+        // 底部键盘面板包裹在 TouchBlockerView 中，彻底阻断按键缝隙透传到底层鼠标
         panelHost = UIHostingController(rootView: KeyboardBottomPanel(
             app: app,
             session: session,
             ui: ui,
             keyboard: keyboard,
             onSelectMode: { [weak self] next in self?.setKeyboardMode(next) },
-            onEnterEdit: { [weak self] in
-                guard let self else { return }
-                self.ui.draftShortcuts = self.app.settings.shortcuts
-                self.ui.editingShortcuts = true
-                self.view.setNeedsLayout()
-            },
-            onDoneEdit: { [weak self] in
-                guard let self else { return }
-                self.app.settings.shortcuts = self.ui.draftShortcuts
-                self.ui.editingShortcuts = false
-                self.view.setNeedsLayout()
-            },
-            onOpenAddShortcut: { [weak self] in self?.setAddingShortcut(true) },
             onClose: { [weak self] in self?.setKeyboardMode(.closed) },
         ))
         panelHost.view.backgroundColor = .clear
         panelHost.sizingOptions = [.intrinsicContentSize]
-        panelHost.view.isHidden = true
+        panelBlocker.isHidden = true
+        panelBlocker.backgroundColor = UIColor(red: 14 / 255, green: 15 / 255, blue: 17 / 255, alpha: 1)
         addChild(panelHost)
-        view.addSubview(panelHost.view)
+        panelBlocker.addSubview(panelHost.view)
+        view.addSubview(panelBlocker)
         panelHost.didMove(toParent: self)
-
-        menuButton.onTap = { [weak self] in self?.openMenu() }
-        view.addSubview(menuButton)
 
         bannerHost = UIHostingController(rootView: SessionBanner(session: session, app: app))
         bannerHost.view.backgroundColor = .clear
@@ -285,8 +820,59 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         view.addSubview(overlayHost.view)
         overlayHost.didMove(toParent: self)
 
+        // 贴边细线把手 + 3 扇区扇形选择盘
+        edgeMenu.onOpenDrawer = { [weak self] in self?.openDrawer() }
+        edgeMenu.onAction = { [weak self] act in self?.executeRadialAction(act) }
+        edgeMenu.onPositionChanged = { [weak self] rightEdge, yFrac in
+            guard let self else { return }
+            self.app.settings.edgeHandleSide = rightEdge ? "right" : "left"
+            self.app.settings.edgeHandleY = yFrac
+            self.drawerView.updateSide(rightEdge)
+        }
+        edgeMenu.isActionEnabled = { [weak self] act in self?.isRadialActionEnabled(act) ?? false }
+        edgeMenu.onUnavailableAction = { [weak self] act in self?.showUnavailableRadialHint(act) }
+        edgeMenu.onTipDismissed = { [weak self] in
+            self?.app.settings.edgeGuideShown = true
+        }
+        view.addSubview(edgeMenu)
+
+        // 双栏镜像侧滑控制抽屉
+        drawerView = SessionDrawerContainerView(
+            parent: self,
+            app: app,
+            session: session,
+            ui: ui,
+            actions: SessionMenuActions(
+                keyboard: { [weak self] mode in self?.setKeyboardMode(mode) },
+                fit: { [weak self] in self?.fitScreen() },
+                rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.toggleOrientation() } : nil,
+                selectOrientation: { [weak self] mode in self?.setOrientationMode(mode) },
+                files: { [weak self] in self?.pickFiles() },
+                mode: { [weak self] m in self?.setMode(m) },
+                openGame: { [weak self] in self?.openGamePage() },
+                editGame: { [weak self] l in self?.editGame(l) },
+                openShortcutEditor: { [weak self] item in self?.openShortcutEditor(item) },
+                sendCombo: { [weak self] keys in self?.session.input(Input.chord(keys)) },
+                reconnect: { [weak self] in self?.session.retryNow() },
+                tips: { [weak self] in self?.showTips() },
+                disconnect: { [weak self] in self?.disconnect(confirm: true) },
+                minimize: { [weak self] in self?.app.showingSession = false },
+            ),
+        )
+        drawerView.onClose = { [weak self] in
+            self?.updateEdgeVisibility()
+            self?.updateVirtualMouseVisibility()
+            self?.restoreFocus()
+        }
+        view.addSubview(drawerView)
+
         gestures.out = self
-        session.decoder.onFirstFrame = { [weak self] in DispatchQueue.main.async { self?.ui.hasVideo = true; self?.updateOverlay() } }
+        session.decoder.onFirstFrame = { [weak self] in
+            DispatchQueue.main.async {
+                self?.ui.hasVideo = true
+                self?.updateOverlay()
+            }
+        }
         session.onCursor = { [weak self] c in self?.cursorChanged(c) }
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hover(_:)))
@@ -304,72 +890,41 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         NotificationCenter.default.addObserver(self, selector: #selector(mouseConnected(_:)), name: .GCMouseDidConnect, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(mouseDisconnected(_:)), name: .GCMouseDidDisconnect, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(resignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(didEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(didBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         GCMouse.mice().forEach(setupMouse)
 
         observe { [weak self] in self?.sessionChanged() }
         observe { [weak self] in self?.gameChanged() }
+        observe { [weak self] in self?.settingsChanged() }
+        applyOrientationPreference()
         cursorChanged(session.cursor)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         session.decoder.setLayer(video.displayLayer)
-        becomeFirstResponder()
+        restoreFocus()
         #if DEBUG
-        if UserDefaults.standard.bool(forKey: "AirhandNoTips") { app.settings.tipsShown = true }
-        if UserDefaults.standard.bool(forKey: "AirhandSelfTest") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.selfTest() } }
-        if UserDefaults.standard.bool(forKey: "AirhandOpenMenu") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openMenu() } }
-        if UserDefaults.standard.bool(forKey: "AirhandGame") { app.games.setEnabled(session.code, true) }
-        if UserDefaults.standard.bool(forKey: "AirhandKeyboard") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.setKeyboard(true) } }
-        if UserDefaults.standard.bool(forKey: "AirhandEditGame") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let l = self.app.games.active(self.session.code) { self.editGame(l) } }
-        }
-        #endif
-        if !app.settings.tipsShown {
+        if UserDefaults.standard.bool(forKey: "AirhandNoTips") {
             app.settings.tipsShown = true
-            showTips()
+            app.settings.edgeGuideShown = true
+        }
+        if UserDefaults.standard.bool(forKey: "AirhandOpenMenu") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.openDrawer() } }
+        if UserDefaults.standard.bool(forKey: "AirhandGame") { app.games.setEnabled(session.code, true) }
+        if UserDefaults.standard.bool(forKey: "AirhandKeyboard") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.setKeyboard(true) } }
+        #endif
+        if !app.settings.edgeGuideShown {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, self.session.phase == .live, !self.app.settings.edgeGuideShown else { return }
+                self.edgeMenu.showTip()
+            }
         }
     }
-
-    #if DEBUG
-    /// 开发用（-AirhandSelfTest 1）：模拟一串手势、键盘，看被控端收到的输入对不对
-    private func selfTest() {
-        let c = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        var t = CACurrentMediaTime() * 1000
-        func p(_ id: Int, _ x: CGFloat, _ y: CGFloat) -> Gestures.P { Gestures.P(id: id, x: x, y: y) }
-        Log.info("selftest: slide")
-        gestures.down(p(1, c.x, c.y), t)
-        for i in 1...10 { t += 16; gestures.move([p(1, c.x + CGFloat(i) * 12, c.y + CGFloat(i) * 4)], t) }
-        t += 16; gestures.up(p(1, c.x + 120, c.y + 40), t)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            Log.info("selftest: tap")
-            var t = CACurrentMediaTime() * 1000
-            self.gestures.down(p(2, c.x, c.y), t)
-            t += 80; self.gestures.up(p(2, c.x, c.y), t)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-            Log.info("selftest: two-finger scroll")
-            var t = CACurrentMediaTime() * 1000
-            self.gestures.down(p(3, c.x - 40, c.y), t)
-            t += 10; self.gestures.pointerDown(p(4, c.x + 40, c.y), [p(3, c.x - 40, c.y), p(4, c.x + 40, c.y)], t)
-            for i in 1...8 { t += 16; self.gestures.move([p(3, c.x - 40, c.y + CGFloat(i) * 10), p(4, c.x + 40, c.y + CGFloat(i) * 10)], t) }
-            t += 16; self.gestures.pointerUp(p(4, c.x + 40, c.y + 80), remaining: 1, t)
-            t += 16; self.gestures.up(p(3, c.x - 40, c.y + 80), t)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
-            Log.info("selftest: keyboard")
-            self.keyboard.text("hello 你好")
-            self.keyboard.toggle("ControlLeft")
-            self.keyboard.text("c")
-            self.keyboard.press("Enter")
-        }
-    }
-    #endif
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        game.releaseAll()
-        releaseKeys()
+        releaseAllInputs()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -377,10 +932,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         session.decoder.setLayer(nil)
     }
 
-    /// 观察 RemoteSession / AppModel 的变化（UIKit 里用 Observation）
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     private func observe(_ apply: @escaping () -> Void) {
         withObservationTracking(apply) { [weak self] in
-            DispatchQueue.main.async { if self != nil { self?.observe(apply) } }
+            DispatchQueue.main.async { [weak self] in self?.observe(apply) }
         }
     }
 
@@ -390,6 +948,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.mouseLock
         _ = session.hello
         _ = session.hostControlAllowed
+        _ = session.stats
+        _ = session.encoder
         _ = app.settings.navKeys
         if !session.canControl, ui.keyboardMode != .closed {
             setKeyboardMode(.closed)
@@ -398,11 +958,34 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateOrientation()
         updateNavBar()
         updateOverlay()
+        updateStatsHud()
+        updateVirtualMouseVisibility()
         view.setNeedsLayout()
         if session.phase != .live {
-            game.releaseAll()
-            releaseKeys()
+            releaseAllInputs()
         }
+    }
+
+    private func settingsChanged() {
+        _ = app.settings.osdLevel
+        _ = app.settings.virtualMouseBar
+        _ = app.settings.edgeHandleSide
+        _ = app.settings.edgeHandleY
+        _ = app.settings.radialActions
+        _ = app.settings.sessionOrientation
+        _ = app.settings.localCursor
+        _ = app.settings.touchMode
+        _ = app.settings.shortcuts
+        edgeMenu.configure(
+            rightEdge: app.settings.edgeHandleSide != "left",
+            yFraction: app.settings.edgeHandleY,
+            actions: app.settings.resolvedRadialActions,
+        )
+        drawerView.updateSide(app.settings.edgeHandleSide != "left")
+        updateStatsHud()
+        updateVirtualMouseVisibility()
+        updateCursorOverlay(moved: false)
+        view.setNeedsLayout()
     }
 
     private func gameChanged() {
@@ -415,48 +998,102 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let live = session.phase == .live
         let hide = live && ui.hasVideo
         overlayHost.view.isHidden = hide
-        menuButton.isHidden = !live
+        updateEdgeVisibility()
+    }
+
+    private func updateEdgeVisibility() {
+        let live = session.phase == .live
+        let show = live && !drawerView.isDrawerOpen && recorderHost == nil
+        edgeMenu.setHandleVisible(show)
+    }
+
+    private func updateStatsHud() {
+        statsHud.update(
+            level: app.settings.osdLevel,
+            stats: session.stats,
+            encoder: session.encoder,
+            decodeMs: session.decoder.decodeMs,
+            videoSize: session.videoSize,
+            allowed: session.phase == .live,
+        )
+    }
+
+    private func updateVirtualMouseVisibility() {
+        let show = app.settings.virtualMouseBar
+            && session.phase == .live
+            && session.canControl
+            && ui.keyboardMode == .closed
+            && recorderHost == nil
+            && !drawerView.isDrawerOpen
+        if !show { virtualMouseBar.releaseAll() }
+        virtualMouseBar.isHidden = !show
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let b = view.bounds
+        let safe = view.safeAreaInsets
         let landscape = b.width > b.height
         if ui.isLandscape != landscape {
             DispatchQueue.main.async { [weak self] in self?.ui.isLandscape = landscape }
         }
+
+        cursorOverlay.frame = b
         overlayHost.view.frame = b
         recorderHost?.view.frame = b
+
+        // 左上角 OSD
+        let hudSize = statsHud.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        statsHud.frame = CGRect(x: safe.left + 10, y: safe.top + 8, width: hudSize.width, height: hudSize.height)
+
+        // 右上角缩放复位胶囊
+        let pillSize = zoomPill.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        zoomPill.frame = CGRect(x: b.width - safe.right - pillSize.width - 36, y: safe.top + 8, width: pillSize.width, height: max(30, pillSize.height))
+
+        // 底部键盘面板（完全消费触摸）
         if ui.keyboardMode == .closed {
-            panelHost.view.isHidden = true
+            panelBlocker.isHidden = true
         } else {
-            panelHost.view.isHidden = false
+            panelBlocker.isHidden = false
             let bottomOffset = ui.keyboardMode == .ime ? keyboardHeight : 0
             let fit = panelHost.view.sizeThatFits(CGSize(width: b.width, height: b.height))
-            let panelH = max(fit.height, landscape ? 36 : 42)
-            panelHost.view.frame = CGRect(x: 0, y: b.height - bottomOffset - panelH, width: b.width, height: panelH)
+            let panelH = max(fit.height, landscape ? 44 : 46)
+            let bottomPad = ui.keyboardMode == .ime && keyboardHeight > 0 ? 0 : safe.bottom
+            panelBlocker.frame = CGRect(x: 0, y: b.height - bottomOffset - panelH - bottomPad, width: b.width, height: panelH + bottomPad)
+            panelHost.view.frame = CGRect(x: 0, y: 0, width: b.width, height: panelH)
         }
+
+        // 底部可选虚拟鼠标胶囊
+        let vSize = virtualMouseBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        virtualMouseBar.bounds = CGRect(x: 0, y: 0, width: min(b.width - 24, vSize.width), height: max(48, vSize.height))
+        virtualMouseBar.center = CGPoint(x: b.midX, y: b.height - safe.bottom - virtualMouseBar.bounds.height * 0.5 - 12)
+
         game.frame = availableRect()
         game.setNeedsLayout()
-        var safeMenu = view.safeAreaInsets
-        safeMenu.bottom = max(safeMenu.bottom, currentBottomInset())
-        menuButton.layoutIn(b.inset(by: safeMenu))
+
         let bannerSize = bannerHost.view.intrinsicContentSize
         let w = min(b.width - 32, max(bannerSize.width, 10))
-        bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: view.safeAreaInsets.top + 8, width: w, height: max(bannerSize.height, 0))
+        bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: safe.top + 8, width: w, height: max(bannerSize.height, 0))
+
         if let nav = navHost {
-            let hideNav = ui.keyboardMode != .closed || ui.addingShortcut
+            let hideNav = ui.keyboardMode != .closed || recorderHost != nil
             nav.view.isHidden = hideNav
-            let h: CGFloat = 52 + view.safeAreaInsets.bottom
+            let h: CGFloat = 52 + safe.bottom
             nav.view.frame = CGRect(x: 0, y: b.height - h - keyboardHeight, width: b.width, height: h)
         }
+
+        edgeMenu.frame = b
+        edgeMenu.setSafeArea(safe, bottomExtra: currentBottomInset())
+        drawerView.frame = b
+        drawerView.updateSafeArea(safe)
+
         layoutVideo()
     }
 
     private func currentBottomInset() -> CGFloat {
         let landscape = view.bounds.width > view.bounds.height
-        let barH: CGFloat = landscape ? 36 : 42
-        let contentH: CGFloat = landscape ? 184 : 264
+        let barH: CGFloat = landscape ? 44 : 46
+        let contentH: CGFloat = landscape ? 176 : 244
         switch ui.keyboardMode {
         case .closed:
             if let nav = navHost, !nav.view.isHidden {
@@ -464,23 +1101,19 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             }
             return keyboardHeight
         case .ime:
-            if keyboardHeight > 0 {
-                return keyboardHeight + barH
-            }
-            return barH + 34 + view.safeAreaInsets.bottom
+            if keyboardHeight > 0 { return keyboardHeight + barH }
+            return barH + 30 + view.safeAreaInsets.bottom
         case .shortcuts, .pcKeyboard:
-            return barH + contentH + view.safeAreaInsets.bottom
+            return contentH + view.safeAreaInsets.bottom
         }
     }
 
-    /// 画面能用的区域：去掉底部键盘面板和导航键
     private func availableRect() -> CGRect {
         var r = view.bounds
         r.size.height -= currentBottomInset()
         return r
     }
 
-    /// 画面整个按比例放进可用区域（适应屏幕）
     private func fittedRect() -> CGRect {
         let avail = availableRect()
         guard let vs = session.videoSize, vs.width > 0, vs.height > 0 else { return avail }
@@ -489,14 +1122,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         return CGRect(x: avail.midX - size.width / 2, y: avail.midY - size.height / 2, width: size.width, height: size.height)
     }
 
-    /// 画面现在显示在哪里（放大、移动之后）
     private var contentRect: CGRect {
         let fit = fittedRect()
         let size = CGSize(width: fit.width * zoom, height: fit.height * zoom)
         return CGRect(x: fit.midX - size.width / 2 + offset.x, y: fit.midY - size.height / 2 + offset.y, width: size.width, height: size.height)
     }
 
-    /// 放大后画面不留空边：能铺满的方向上不让移出去
     private func clampOffset() {
         let avail = availableRect()
         let fit = fittedRect()
@@ -517,37 +1148,61 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         CATransaction.setDisableActions(true)
         video.frame = contentRect.integral
         CATransaction.commit()
-        updateCursorLayer()
+        updateCursorOverlay(moved: false)
     }
 
-    // ───────────────────────────── 方向、模式 ─────────────────────────────
+    // ───────────────────────────── 方向（#153）、模式 ─────────────────────────────
 
-    /// 手机上跟着对方的画面横 / 竖（菜单里可以转）
     private func updateOrientation() {
-        guard UIDevice.current.userInterfaceIdiom == .phone, !manualOrientation else { return }
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        guard SessionOrientationMode.of(app.settings.sessionOrientation) == .auto else { return }
         if let vs = session.videoSize, vs.width > 0, vs.height > 0 {
-            // 对方转了屏（手机），这边也跟着转
-            apply(vs.height > vs.width)
+            applyAutoOrientation(vs.height > vs.width)
         } else if orientationPortrait == nil, session.os.isPhone {
-            apply(true)
+            applyAutoOrientation(true)
         }
     }
 
-    private func apply(_ portrait: Bool) {
+    private func applyAutoOrientation(_ portrait: Bool) {
         if orientationPortrait == portrait { return }
         orientationPortrait = portrait
-        AppDelegate.orientationLock = portrait ? .portrait : .landscape
+        applyOrientationMask(portrait ? .portrait : .landscape)
+    }
+
+    private func applyOrientationPreference() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        switch SessionOrientationMode.of(app.settings.sessionOrientation) {
+        case .portrait:
+            orientationPortrait = true
+            applyOrientationMask(.portrait)
+        case .landscape:
+            orientationPortrait = false
+            applyOrientationMask(.landscape)
+        case .auto:
+            orientationPortrait = nil
+            updateOrientation()
+            if orientationPortrait == nil {
+                applyOrientationMask(.all)
+            }
+        }
+    }
+
+    private func applyOrientationMask(_ mask: UIInterfaceOrientationMask) {
+        AppDelegate.orientationLock = mask
         setNeedsUpdateOfSupportedInterfaceOrientations()
-        view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: portrait ? .portrait : .landscape)) { _ in }
+        view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
     }
 
-    /// 菜单里的“旋转画面”：之后不再跟着对方的画面自动转
-    func rotate() {
-        manualOrientation = true
-        apply(!(orientationPortrait ?? (view.bounds.height > view.bounds.width)))
+    func setOrientationMode(_ mode: SessionOrientationMode) {
+        app.settings.sessionOrientation = mode.rawValue
+        applyOrientationPreference()
     }
 
-    /// 操作方式：手机（能接收触摸就多点触摸，否则直通），电脑按设置（自动 = 触控板）或者菜单里的选择
+    func toggleOrientation() {
+        let isCurrentlyPortrait = view.bounds.height > view.bounds.width
+        setOrientationMode(isCurrentlyPortrait ? .landscape : .portrait)
+    }
+
     private func updateMode() {
         let os = session.os
         if os.isPhone {
@@ -559,7 +1214,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         gestures.relative = relative
         ui.effectiveMode = gestures.mode == .touch ? "touch" : (gestures.mode == .trackpad ? "trackpad" : "phone")
         setNeedsUpdateOfPrefersPointerLocked()
-        updateCursorLayer()
+        updateCursorOverlay(moved: false)
     }
 
     func setMode(_ m: String) {
@@ -577,14 +1232,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             }))
             h.view.backgroundColor = .clear
             addChild(h)
-            view.addSubview(h.view)
+            view.insertSubview(h.view, belowSubview: panelBlocker)
             h.didMove(toParent: self)
             navHost = h
-            view.bringSubviewToFront(panelHost.view)
-            view.bringSubviewToFront(menuButton)
-            view.bringSubviewToFront(bannerHost.view)
-            view.bringSubviewToFront(overlayHost.view)
-            if let r = recorderHost { view.bringSubviewToFront(r.view) }
+            view.setNeedsLayout()
         } else if !show, let h = navHost {
             h.willMove(toParent: nil)
             h.view.removeFromSuperview()
@@ -593,79 +1244,46 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
     }
 
-    // ───────────────────────────── 光标 ─────────────────────────────
-
-    private static let defaultCursor: CGImage = {
-        let r = UIGraphicsImageRenderer(size: CGSize(width: 18, height: 26))
-        let img = r.image { ctx in
-            let p = UIBezierPath()
-            p.move(to: CGPoint(x: 1, y: 1))
-            p.addLine(to: CGPoint(x: 1, y: 21))
-            p.addLine(to: CGPoint(x: 6, y: 16.5))
-            p.addLine(to: CGPoint(x: 9.5, y: 24.5))
-            p.addLine(to: CGPoint(x: 12.5, y: 23))
-            p.addLine(to: CGPoint(x: 9, y: 15))
-            p.addLine(to: CGPoint(x: 15.5, y: 15))
-            p.close()
-            UIColor.black.setFill()
-            p.fill()
-            UIColor.white.setStroke()
-            p.lineWidth = 1.4
-            p.stroke()
-        }
-        return img.cgImage!
-    }()
+    // ───────────────────────────── 光标 & 波纹 & 滚动提示 ─────────────────────────────
 
     private func cursorChanged(_ c: CursorState) {
         let was = gestures.relative
         gestures.relative = relative
         if was != gestures.relative {
+            deltaRemainder = .zero
             if !gestures.relative { lockSuspended = false }
             setNeedsUpdateOfPrefersPointerLocked()
         }
-        updateCursorLayer()
+        updateCursorOverlay(moved: false)
     }
 
-    /// 本机画的光标：触控板模式在指针的位置，鼠标在鼠标的位置；对方隐藏了光标、相对移动时不画
-    private func updateCursorLayer() {
+    private func updateCursorOverlay(moved: Bool) {
         let c = session.cursor
         let mouse = hoverPoint != nil
         let show = session.phase == .live && !session.os.isPhone && !relative && c.visible
             && (gestures.mode == .trackpad || mouse) && (!c.inFrame || app.settings.localCursor)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
         guard show else {
-            cursorLayer.isHidden = true
+            cursorOverlay.updateCursor(visible: false, point: .zero, image: nil, size: .zero, hot: .zero, moved: false, dragging: false)
             return
         }
         let rect = contentRect
-        let img: CGImage
-        let size: CGSize
-        let hot: CGPoint
+        let p = hoverPoint ?? CGPoint(x: rect.minX + rect.width * gestures.cursorX, y: rect.minY + rect.height * gestures.cursorY)
+        var size = CGSize(width: 18, height: 26)
+        var hot = CGPoint(x: 1, y: 1)
         if let custom = c.image {
-            // 光标图像是被控端显示器的像素：按画面显示的比例缩放（画面可能比对方的屏幕小）
             let d = session.displays.first { $0.index == session.currentDisplay }
             let srcW = CGFloat(d?.width ?? Int(session.videoSize?.width ?? CGFloat(custom.width)))
             let scale = max(0.5, min(rect.width / max(srcW, 1), 2.5))
-            img = custom
             size = CGSize(width: CGFloat(custom.width) * scale, height: CGFloat(custom.height) * scale)
             hot = CGPoint(x: CGFloat(c.hotX) * scale, y: CGFloat(c.hotY) * scale)
-        } else {
-            img = Self.defaultCursor
-            size = CGSize(width: 18, height: 26)
-            hot = CGPoint(x: 1, y: 1)
         }
-        let p = mouse ? hoverPoint! : CGPoint(x: rect.minX + rect.width * gestures.cursorX, y: rect.minY + rect.height * gestures.cursorY)
-        cursorLayer.contents = img
-        cursorLayer.frame = CGRect(x: p.x - hot.x, y: p.y - hot.y, width: size.width, height: size.height)
-        cursorLayer.isHidden = false
+        let dragging = gestures.pressing || gestures.virtualButtonHeld || mouseButtonDown != nil
+        cursorOverlay.updateCursor(visible: true, point: p, image: c.image, size: size, hot: hot, moved: moved, dragging: dragging)
     }
 
     // ───────────────────────────── 触摸 ─────────────────────────────
 
     func touches(_ set: Set<UITouch>, _ event: UIEvent?, _ phase: UITouch.Phase) {
-        // 只能看的（对方是 iPhone / iPad）也照样处理手势：双指缩放本机的画面，发出去的输入在会话那里丢掉
         guard session.phase == .live else { return }
         var fingers: [UITouch] = []
         for t in set {
@@ -728,10 +1346,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     func move(_ nx: CGFloat, _ ny: CGFloat) {
         guard session.canControl else { return }
         session.input([Input.move(Double(nx), Double(ny))], now: false)
-        if hoverPoint == nil { updateCursorLayer() }
+        if hoverPoint == nil { updateCursorOverlay(moved: true) }
     }
 
-    /// 相对移动：画面宽 / 高的比例 → 对方显示器的像素
     func delta(_ nx: CGFloat, _ ny: CGFloat) {
         guard session.canControl else { return }
         let d = session.displays.first { $0.index == session.currentDisplay }
@@ -751,7 +1368,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         session.input([Input.delta(ix, iy)], now: false)
     }
 
-    /// 游戏按键上的拖动（点）→ 转视角
     private func look(_ dx: CGFloat, _ dy: CGFloat) {
         guard session.canControl, relative else { return }
         let size = contentRect.size
@@ -762,10 +1378,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     func button(_ b: String, _ down: Bool) {
         guard session.canControl else { return }
+        if down {
+            switch b {
+            case "middle": cursorOverlay.addRippleAtCursor(kind: .middle)
+            case "right": cursorOverlay.addRippleAtCursor(kind: .right)
+            case "left": if gestures.mode == .trackpad { cursorOverlay.addRippleAtCursor(kind: .left) }
+            default: break
+            }
+        }
         session.input([Input.button(b, down)])
+        updateCursorOverlay(moved: false)
     }
+
     func wheel(_ dx: Int, _ dy: Int) {
         guard session.canControl else { return }
+        if dy != 0 { cursorOverlay.notifyScroll(dy: dy) }
         session.input([Input.wheel(dx, dy)], now: false)
     }
 
@@ -773,7 +1400,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let old = zoom
         zoom = min(max(zoom * factor, 1), 6)
         let f = zoom / old
-        // 以手指为中心缩放
         let r = contentRect
         let cx = r.midX, cy = r.midY
         offset.x += (focus.x - cx) * (1 - f)
@@ -789,9 +1415,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         layoutVideo()
     }
 
-    /// 触控板模式：指针走到边上时画面跟着走
     func follow() {
-        guard zoom > 1 else { updateCursorLayer(); return }
+        guard zoom > 1 else { updateCursorOverlay(moved: true); return }
         let r = contentRect
         let avail = availableRect().insetBy(dx: 40, dy: 40)
         let p = CGPoint(x: r.minX + r.width * gestures.cursorX, y: r.minY + r.height * gestures.cursorY)
@@ -803,6 +1428,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func zoomChanged() {
+        ui.zoomRatio = zoom
+        zoomPill.showZoom(zoom)
         let r = contentRect
         let s = view.window?.screen.scale ?? UIScreen.main.scale
         session.setZoom(zoom > 1.05, shown: CGSize(width: r.width * s, height: r.height * s))
@@ -822,29 +1449,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     func ripple(_ p: CGPoint) {
         guard session.canControl else { return }
-        let l = CAShapeLayer()
-        l.path = UIBezierPath(ovalIn: CGRect(x: -22, y: -22, width: 44, height: 44)).cgPath
-        l.position = p
-        l.fillColor = UIColor(white: 1, alpha: 0.28).cgColor
-        l.strokeColor = UIColor(white: 1, alpha: 0.6).cgColor
-        l.lineWidth = 1.5
-        l.zPosition = 20
-        view.layer.addSublayer(l)
-        let scale = CABasicAnimation(keyPath: "transform.scale")
-        scale.fromValue = 0.5
-        scale.toValue = 1.3
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        let g = CAAnimationGroup()
-        g.animations = [scale, fade]
-        g.duration = 0.35
-        g.isRemovedOnCompletion = false
-        g.fillMode = .forwards
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { l.removeFromSuperlayer() }
-        l.add(g, forKey: nil)
-        CATransaction.commit()
+        cursorOverlay.addRipple(at: p, kind: .left)
     }
 
     func toggleKeyboard() {
@@ -857,7 +1462,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         session.input([Input.touch(id, phase, Double(nx), Double(ny))], now: phase != "move")
     }
 
-    // ───────────────────────────── 键盘 ─────────────────────────────
+    // ───────────────────────────── 键盘 & 焦点边界修复（#179/#180/#272） ─────────────────────────────
 
     func setKeyboard(_ on: Bool) {
         setKeyboardMode(on ? .ime : .closed)
@@ -865,61 +1470,86 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     func setKeyboardMode(_ mode: KeyboardPanelMode) {
         guard session.canControl || mode == .closed else { return }
-        if mode != .shortcuts { ui.editingShortcuts = false }
-        if mode == .closed { ui.addingShortcut = false; setAddingShortcut(false) }
+        if mode != .ime { keyboard.resetTransient() }
         ui.keyboardMode = mode
         switch mode {
         case .ime:
             game.releaseAll()
+            virtualMouseBar.releaseAll()
             keyField.becomeFirstResponder()
         case .shortcuts, .pcKeyboard:
             game.releaseAll()
+            virtualMouseBar.releaseAll()
             keyField.resignFirstResponder()
             becomeFirstResponder()
         case .closed:
             keyField.resignFirstResponder()
             becomeFirstResponder()
         }
-        game.isHidden = mode != .closed || ui.addingShortcut || keyboardHeight > 0
+        game.isHidden = mode != .closed || recorderHost != nil || keyboardHeight > 0
+        updateVirtualMouseVisibility()
         view.setNeedsLayout()
     }
 
-    private func setAddingShortcut(_ on: Bool) {
-        ui.addingShortcut = on
-        if on {
-            keyField.resignFirstResponder()
-            if recorderHost == nil {
-                let h = UIHostingController(rootView: ShortcutRecorderView(
-                    os: session.os,
-                    onCancel: { [weak self] in self?.setAddingShortcut(false) },
-                    onSave: { [weak self] item in
-                        guard let self else { return }
-                        self.ui.draftShortcuts.append(item)
-                        self.setAddingShortcut(false)
-                    },
-                ))
-                h.view.backgroundColor = UIColor(Theme.bg)
-                h.overrideUserInterfaceStyle = .dark
-                addChild(h)
-                h.view.frame = view.bounds
-                h.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                view.addSubview(h.view)
-                h.didMove(toParent: self)
-                recorderHost = h
-            }
-        } else if let h = recorderHost {
-            h.willMove(toParent: nil)
-            h.view.removeFromSuperview()
-            h.removeFromParent()
-            recorderHost = nil
-            becomeFirstResponder()
+    private func restoreFocus() {
+        guard presentedViewController == nil, !drawerView.isDrawerOpen, recorderHost == nil else { return }
+        if ui.keyboardMode == .ime {
+            if !keyField.isFirstResponder { keyField.becomeFirstResponder() }
+        } else {
+            if !isFirstResponder { becomeFirstResponder() }
         }
-        game.isHidden = ui.keyboardMode != .closed || on || keyboardHeight > 0
+    }
+
+    private func openShortcutEditor(_ existing: ShortcutItem?) {
+        guard session.canControl else { return }
+        releaseAllInputs()
+        keyField.resignFirstResponder()
+        let h = UIHostingController(rootView: ShortcutRecorderView(
+            os: session.os,
+            existing: existing,
+            onCancel: { [weak self] in self?.closeShortcutEditor() },
+            onSave: { [weak self] item in
+                guard let self else { return }
+                var list = self.app.settings.shortcuts
+                if let idx = list.firstIndex(where: { $0.id == item.id }) {
+                    list[idx] = item
+                } else {
+                    list.append(item)
+                }
+                self.app.settings.shortcuts = list
+                self.app.show(L.t("shortcuts_saved"))
+                self.closeShortcutEditor()
+            },
+        ))
+        h.view.backgroundColor = UIColor(red: 14 / 255, green: 15 / 255, blue: 17 / 255, alpha: 1)
+        h.overrideUserInterfaceStyle = .dark
+        addChild(h)
+        h.view.frame = view.bounds
+        h.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(h.view)
+        h.didMove(toParent: self)
+        recorderHost = h
+        game.isHidden = true
+        updateEdgeVisibility()
+        updateVirtualMouseVisibility()
+        view.setNeedsLayout()
+    }
+
+    private func closeShortcutEditor() {
+        guard let h = recorderHost else { return }
+        h.willMove(toParent: nil)
+        h.view.removeFromSuperview()
+        h.removeFromParent()
+        recorderHost = nil
+        game.isHidden = ui.keyboardMode != .closed || keyboardHeight > 0
+        updateEdgeVisibility()
+        updateVirtualMouseVisibility()
+        restoreFocus()
         view.setNeedsLayout()
     }
 
     @objc private func keyboardFrame(_ n: Notification) {
-        if ui.addingShortcut { return }
+        if recorderHost != nil { return }
         var h: CGFloat = 0
         if n.name != UIResponder.keyboardWillHideNotification, let f = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
             let local = view.convert(f, from: nil)
@@ -928,8 +1558,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if h == keyboardHeight { return }
         keyboardHeight = h
         ui.imeKeyboardHeight = h
-        // 打字或开面板时游戏按键收起来
-        game.isHidden = h > 0 || ui.keyboardMode != .closed || ui.addingShortcut
+        game.isHidden = h > 0 || ui.keyboardMode != .closed || recorderHost != nil
         UIView.animate(withDuration: 0.25) {
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
@@ -948,7 +1577,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if !hardwareKeys(presses, false) { super.pressesCancelled(presses, with: event) }
     }
 
-    /// 外接键盘：按物理键发（游戏要按下 / 松开）；长按 Esc 放开锁定的鼠标
     private func hardwareKeys(_ presses: Set<UIPress>, _ down: Bool) -> Bool {
         guard session.phase == .live, session.canControl else { return false }
         var handled = false
@@ -978,6 +1606,25 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             session.input(pressed.map { Input.key($0, false) })
             pressed.removeAll()
         }
+        escDownAt = nil
+    }
+
+    private func releaseAllInputs() {
+        game.releaseAll()
+        virtualMouseBar.releaseAll()
+        gestures.cancel()
+        activeTouches.removeAll()
+        touchIds.removeAll()
+        if let b = mouseButtonDown {
+            session.input([Input.button(b, false)])
+            mouseButtonDown = nil
+        }
+        deltaRemainder = .zero
+        keyboard.resetTransient()
+        releaseKeys()
+        if session.phase == .live && session.canControl {
+            session.input([Input.releaseAll()])
+        }
     }
 
     private func releasePointer() {
@@ -985,13 +1632,19 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         lockSuspended = true
         gestures.relative = relative
         setNeedsUpdateOfPrefersPointerLocked()
-        updateCursorLayer()
+        updateCursorOverlay(moved: false)
     }
 
     @objc private func resignActive() {
-        game.releaseAll()
-        releaseKeys()
-        session.input([Input.releaseAll()])
+        releaseAllInputs()
+    }
+
+    @objc private func didEnterBackground() {
+        releaseAllInputs()
+    }
+
+    @objc private func didBecomeActive() {
+        restoreFocus()
     }
 
     // ───────────────────────────── 鼠标 ─────────────────────────────
@@ -1027,12 +1680,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         setNeedsUpdateOfPrefersPointerLocked()
     }
 
-    /// 没有 GameController 的鼠标时（例如模拟器）：鼠标按下也是一种触摸
     private func mouseTouch(_ t: UITouch, _ e: UIEvent?, _ phase: UITouch.Phase) {
         let p = t.location(in: view)
         hoverPoint = p
         if !relative, let r = toRemote(p) { session.input([Input.move(r.x, r.y)], now: phase != .moved) }
-        updateCursorLayer()
+        updateCursorOverlay(moved: phase == .moved)
         guard mice.isEmpty, session.canControl else { return }
         switch phase {
         case .began:
@@ -1054,10 +1706,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             if session.phase == .live, !relative, session.canControl, let r = toRemote(p) {
                 session.input([Input.move(r.x, r.y)], now: false)
             }
+            updateCursorOverlay(moved: true)
         default:
             hoverPoint = nil
+            updateCursorOverlay(moved: false)
         }
-        updateCursorLayer()
     }
 
     @objc private func scroll(_ g: UIPanGestureRecognizer) {
@@ -1065,7 +1718,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let t = g.translation(in: view)
         g.setTranslation(.zero, in: view)
         let dx = Int(-t.x * Gestures.wheelPerPx), dy = Int(t.y * Gestures.wheelPerPx)
-        if dx != 0 || dy != 0 { session.input([Input.wheel(dx, dy)], now: false) }
+        if dx != 0 || dy != 0 {
+            if dy != 0 { cursorOverlay.notifyScroll(dy: dy) }
+            session.input([Input.wheel(dx, dy)], now: false)
+        }
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -1074,55 +1730,76 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         session.phase == .live && !session.os.isPhone ? .hidden() : nil
     }
 
-    // ───────────────────────────── 菜单 ─────────────────────────────
+    // ───────────────────────────── 抽屉 & 扇形盘动作 ─────────────────────────────
 
-    private func openMenu() {
-        game.releaseAll()
-        releaseKeys()
-        let menu = SessionMenu(app: app, session: session, ui: ui, actions: SessionMenuActions(
-            keyboard: { [weak self] in self?.dismissThen { self?.setKeyboard(true) } },
-            fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
-            rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
-            files: { [weak self] in self?.dismissThen { self?.pickFiles() } },
-            mode: { [weak self] m in self?.setMode(m) },
-            editGame: { [weak self] l in self?.dismissThen { self?.editGame(l) } },
-            tips: { [weak self] in self?.dismissThen { self?.showTips() } },
-            disconnect: { [weak self] in self?.dismissThen { self?.disconnect(confirm: true) } },
-            minimize: { [weak self] in self?.dismissThen { self?.app.showingSession = false } }
-        ))
-        let host = UIHostingController(rootView: menu)
-        host.view.backgroundColor = UIColor(Theme.bg)
-        host.overrideUserInterfaceStyle = .dark
-        if let sheet = host.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
-            sheet.preferredCornerRadius = 24
+    private func openDrawer() {
+        releaseAllInputs()
+        drawerView.open()
+        updateEdgeVisibility()
+        updateVirtualMouseVisibility()
+    }
+
+    private func isRadialActionEnabled(_ action: RadialAction) -> Bool {
+        switch action {
+        case .disconnect, .audio: return true
+        case .keyboard, .pcKeyboard, .virtualMouse, .touchMode, .middleClick: return session.canControl
+        case .privacy: return session.canControl && (session.privacyState?.usable == true)
+        case .resetZoom: return zoom > 1.05
         }
-        host.presentationController?.delegate = self
-        present(host, animated: true)
     }
 
-    /// 菜单被拖下去关掉了：键盘焦点回到画面（外接键盘接着能用）
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        if !keyField.isFirstResponder { becomeFirstResponder() }
+    private func showUnavailableRadialHint(_ action: RadialAction) {
+        let key: String
+        switch action {
+        case .privacy: key = session.canControl ? "radial_unavailable_privacy" : "radial_unavailable_view_only"
+        case .resetZoom: key = "radial_unavailable_zoom"
+        default: key = "radial_unavailable_view_only"
+        }
+        app.show(L.t(key))
     }
 
-    private func dismissThen(_ f: @escaping () -> Void) {
-        if let p = presentedViewController {
-            p.dismiss(animated: true) { [weak self] in
-                if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
-                f()
+    private func executeRadialAction(_ action: RadialAction) {
+        switch action {
+        case .disconnect:
+            disconnect(confirm: true)
+        case .keyboard:
+            setKeyboardMode(ui.keyboardMode == .ime ? .closed : .ime)
+        case .pcKeyboard:
+            setKeyboardMode(ui.keyboardMode == .pcKeyboard ? .closed : .pcKeyboard)
+        case .privacy:
+            if let st = session.privacyState, st.usable, session.canControl {
+                session.setPrivacy(!st.active)
+            } else {
+                showUnavailableRadialHint(action)
             }
-        } else {
-            f()
+        case .virtualMouse:
+            app.settings.virtualMouseBar.toggle()
+        case .touchMode:
+            setMode(ui.effectiveMode == "touch" ? "trackpad" : "touch")
+        case .audio:
+            session.setAudio(!session.audioOn)
+        case .resetZoom:
+            fitScreen()
+        case .middleClick:
+            if session.canControl {
+                cursorOverlay.addRippleAtCursor(kind: .middle)
+                session.input([Input.button("middle", true), Input.button("middle", false)])
+            } else {
+                showUnavailableRadialHint(action)
+            }
         }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        restoreFocus()
     }
 
     private func pickFiles() {
+        releaseAllInputs()
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = filePickerDelegate
+        picker.presentationController?.delegate = self
         present(picker, animated: true)
     }
 
@@ -1131,12 +1808,29 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         ClipFiles.offer(urls, to: self.session)
     }
 
+    private func openGamePage() {
+        releaseAllInputs()
+        let nav = UINavigationController(rootViewController: UIHostingController(
+            rootView: GamePage(app: app, session: session, edit: { [weak self] l in
+                self?.dismiss(animated: true) {
+                    self?.editGame(l)
+                }
+            })
+        ))
+        nav.overrideUserInterfaceStyle = .dark
+        nav.presentationController?.delegate = self
+        present(nav, animated: true)
+    }
+
     private func editGame(_ layout: GameLayout) {
+        releaseAllInputs()
         game.isHidden = true
         let editor = GameEditor(app: app, original: layout, os: session.os, done: { [weak self] in
             guard let self else { return }
-            self.dismiss(animated: true)
-            self.game.isHidden = self.keyboardHeight > 0
+            self.dismiss(animated: true) {
+                self.game.isHidden = self.keyboardHeight > 0 || self.ui.keyboardMode != .closed
+                self.restoreFocus()
+            }
         })
         let host = UIHostingController(rootView: editor)
         host.modalPresentationStyle = .overFullScreen
@@ -1146,6 +1840,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func showTips() {
+        releaseAllInputs()
         let mode: Gestures.Mode = gestures.mode
         let host = UIHostingController(rootView: GestureTips(mode: mode, os: session.os))
         host.overrideUserInterfaceStyle = .dark
@@ -1153,28 +1848,30 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             sheet.detents = [.large()]
             sheet.prefersGrabberVisible = true
         }
+        host.presentationController?.delegate = self
         present(host, animated: true)
     }
 
     func disconnect(confirm: Bool) {
+        releaseAllInputs()
         guard confirm, session.phase == .live else {
             close()
             return
         }
         let a = UIAlertController(title: L.t("disconnect_title"), message: L.t("disconnect_text", session.hostName), preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: L.t("cancel"), style: .cancel))
+        a.addAction(UIAlertAction(title: L.t("cancel"), style: .cancel) { [weak self] _ in self?.restoreFocus() })
         a.addAction(UIAlertAction(title: L.t("disconnect"), style: .destructive) { [weak self] _ in self?.close() })
         present(a, animated: true)
     }
 
     private func close() {
-        game.releaseAll()
-        releaseKeys()
+        releaseAllInputs()
+        AppDelegate.orientationLock = .all
         app.closeSession()
     }
 }
 
-/// 底部 3-Tab 键盘面板模式
+/// 底部键盘面板模式
 enum KeyboardPanelMode: Equatable {
     case closed, ime, shortcuts, pcKeyboard
 }
@@ -1187,11 +1884,9 @@ final class SessionUIState {
     var mode: String?
     var effectiveMode = "trackpad"
     var keyboardMode: KeyboardPanelMode = .closed
-    var editingShortcuts = false
-    var draftShortcuts: [ShortcutItem] = []
-    var addingShortcut = false
     var isLandscape = false
     var imeKeyboardHeight: CGFloat = 0
+    var zoomRatio: CGFloat = 1
 }
 
 final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {
@@ -1200,91 +1895,10 @@ final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { picked(urls) }
 }
 
-/// 可以拖动的小圆钮（松手后贴到左 / 右边），点开是菜单
-final class FloatingMenuButton: UIView {
-    var onTap: () -> Void = {}
-    private let icon = UIImageView(image: UIImage(systemName: "circle.grid.2x2.fill"))
-    private var right = UserDefaults.standard.object(forKey: "menu.right") as? Bool ?? true
-    private var yFraction = UserDefaults.standard.object(forKey: "menu.y") as? CGFloat ?? 0.42
-    private var area: CGRect = .zero
-    private var dragging = false
-    private var grab = CGPoint.zero
-    static let size: CGFloat = 46
-
-    init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.size, height: Self.size))
-        backgroundColor = UIColor(red: 37 / 255, green: 99 / 255, blue: 235 / 255, alpha: 0.92)
-        layer.cornerRadius = Self.size / 2
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.35
-        layer.shadowRadius = 8
-        layer.shadowOffset = CGSize(width: 0, height: 3)
-        icon.tintColor = .white
-        icon.contentMode = .scaleAspectFit
-        addSubview(icon)
-        alpha = 0.85
-        accessibilityLabel = L.t("menu_more")
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        icon.frame = bounds.insetBy(dx: 13, dy: 13)
-    }
-
-    func layoutIn(_ a: CGRect) {
-        area = a
-        guard !dragging else { return }
-        let x = right ? a.maxX - Self.size - 6 : a.minX + 6
-        let y = a.minY + (a.height - Self.size) * min(max(yFraction, 0), 1)
-        frame = CGRect(x: x, y: y, width: Self.size, height: Self.size)
-    }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        grab = touches.first?.location(in: self) ?? .zero
-        dragging = false
-        UIView.animate(withDuration: 0.12) { self.transform = CGAffineTransform(scaleX: 0.92, y: 0.92); self.alpha = 1 }
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touches.first, let sv = superview else { return }
-        let p = t.location(in: sv)
-        if !dragging, hypot(p.x - center.x, p.y - center.y) < 10 { return }
-        dragging = true
-        frame.origin = CGPoint(x: p.x - grab.x, y: p.y - grab.y)
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        UIView.animate(withDuration: 0.12) { self.transform = .identity; self.alpha = 0.85 }
-        if dragging {
-            right = center.x > area.midX
-            yFraction = (frame.minY - area.minY) / max(area.height - Self.size, 1)
-            UserDefaults.standard.set(right, forKey: "menu.right")
-            UserDefaults.standard.set(yFraction, forKey: "menu.y")
-            dragging = false
-            UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.5) { self.layoutIn(self.area) }
-        } else {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onTap()
-        }
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        dragging = false
-        transform = .identity
-        layoutIn(area)
-    }
-}
-
 /// 把远程画面（UIKit）全屏推出来、收回去（AppModel.showingSession 改了就调用）
 enum SessionPresenter {
     static func sync(_ app: AppModel) {
         guard let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first?.rootViewController else { return }
-        var top = root
-        while let p = top.presentedViewController { top = p }
         let current = findSession(root)
         if app.showingSession, let s = app.session {
             if current?.session === s { return }

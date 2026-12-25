@@ -42,10 +42,25 @@ final class Gestures {
     var lookGain: CGFloat?
     let slop: CGFloat
 
+    /// 虚拟鼠标栏按住了左/右/拖拽锁：画布单指仅移动光标（moveOnly），避免误触单击/长按/右键（#351）
+    var virtualButtonHeld = false {
+        didSet {
+            if virtualButtonHeld {
+                moveOnlyGesture = true
+                longTimer?.cancel(); longTimer = nil
+                twoLongTimer?.cancel(); twoLongTimer = nil
+                downTimer?.cancel(); downTimer = nil
+                pendingDown = false
+                dragging = false
+                endMiddleDrag()
+            }
+        }
+    }
+
     private(set) var cursorX: CGFloat = 0.5
     private(set) var cursorY: CGFloat = 0.5
 
-    var pressing: Bool { dragging }
+    var pressing: Bool { dragging || middleDragging }
 
     init(slop: CGFloat = 8) { self.slop = slop }
 
@@ -58,7 +73,7 @@ final class Gestures {
     private var kind = Kind.none
     private var startX: CGFloat = 0, startY: CGFloat = 0, startT: Double = 0
     private var lastX: CGFloat = 0, lastY: CGFloat = 0, lastT: Double = 0
-    private var moved = false, longFired = false, dragging = false, looking = false, doubleTapDrag = false
+    private var moved = false, longFired = false, dragging = false, looking = false, moveOnlyGesture = false
     private var longTimer: DispatchWorkItem?
     private var pendingDown = false
     private var downTimer: DispatchWorkItem?
@@ -66,17 +81,21 @@ final class Gestures {
     private var twoLastSpan: CGFloat = 0, twoLastCx: CGFloat = 0, twoLastCy: CGFloat = 0
     private var twoKind = 0
     private var twoMoved = false
+    private var twoLongTimer: DispatchWorkItem?
+    private var twoLongFired = false
+    private var middleDragging = false
     private var maxFingers = 0
     private var wheelAccX: CGFloat = 0, wheelAccY: CGFloat = 0
     private var velX: CGFloat = 0, velY: CGFloat = 0
     private var flingTimer: DispatchWorkItem?
     private var touchIds: [Int: Int] = [:]
     private var touchPos: [Int: CGPoint] = [:]
-    private var lastTapT: Double = -10_000, lastTapX: CGFloat = 0, lastTapY: CGFloat = 0
 
-    static let longPressMs = 450.0, tapMs = 350.0, doubleTapMs = 300.0, twoTapMs = 300.0, threeTapMs = 400.0, passthroughDelayMs = 60.0
+    static let longPressMs = 350.0, tapMs = 350.0, doubleTapMs = 300.0, twoTapMs = 300.0, threeTapMs = 400.0, passthroughDelayMs = 60.0
     /// 双指滚动：每点多少滚轮单位（120 = 一格，约 13 点一格，和 Android 上约 40 像素一格差不多）
     static let wheelPerPx: CGFloat = 9
+    /// 双指滚动每次发射步进（Windows WHEEL_DELTA = 120 的 1/4），对齐 Android 消除往返漂移
+    static let wheelStep: CGFloat = 30
     private static let frameMs: CGFloat = 16, flingMin: CGFloat = 0.6, flingStop: CGFloat = 0.05, flingDecay: CGFloat = 0.93
 
     /// 指针加速：慢慢移动时精细（0.7×），快速划过时更远（最多 2.4×）
@@ -95,7 +114,8 @@ final class Gestures {
     func down(_ p: P, _ t: Double) {
         stopFling()
         guard let out else { return }
-        if mode == .multitouch {
+        moveOnlyGesture = virtualButtonHeld
+        if mode == .multitouch && !moveOnlyGesture {
             kind = .many
             touchIds.removeAll()
             touchPos.removeAll()
@@ -107,23 +127,24 @@ final class Gestures {
         maxFingers = 1
         startX = p.x; startY = p.y; startT = t
         lastX = p.x; lastY = p.y; lastT = t
-        moved = false; longFired = false; dragging = false; looking = false; doubleTapDrag = false
+        moved = false; longFired = false; dragging = false; looking = false
         switch mode {
         case .multitouch: break
         case .trackpad:
-            doubleTapDrag = t - lastTapT < Self.doubleTapMs && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 4
-            if !doubleTapDrag { longTimer = after(Self.longPressMs) { [weak self] in self?.onLongPress() } }
+            if !moveOnlyGesture { longTimer = after(Self.longPressMs) { [weak self] in self?.onLongPress() } }
         case .touch:
             if !relative, let r = out.toRemote(p.pt) {
                 setCursor(r.x, r.y)
                 out.move(cursorX, cursorY)
             }
-            longTimer = after(Self.longPressMs) { [weak self] in self?.onLongPress() }
+            if !moveOnlyGesture { longTimer = after(Self.longPressMs) { [weak self] in self?.onLongPress() } }
         case .passthrough:
             guard let r = out.toRemote(p.pt) else { return }
             setCursor(r.x, r.y)
-            pendingDown = true
-            downTimer = after(Self.passthroughDelayMs) { [weak self] in self?.commitDown() }
+            if !moveOnlyGesture {
+                pendingDown = true
+                downTimer = after(Self.passthroughDelayMs) { [weak self] in self?.commitDown() }
+            }
         }
     }
 
@@ -139,14 +160,18 @@ final class Gestures {
 
     private func onLongPress() {
         longTimer = nil
-        guard kind == .one, !moved, !turning, let out else { return }
+        guard kind == .one, !moved, !turning, !moveOnlyGesture, !virtualButtonHeld, let out else { return }
         longFired = true
         out.haptic()
         switch mode {
-        case .trackpad: click("right")
+        case .trackpad:
+            // 单指长按 350ms = 按住左键拖拽（对齐 Android Gestures.kt）
+            if !relative { out.move(cursorX, cursorY) }
+            out.button("left", true)
+            dragging = true
         case .touch:
+            // 右键唯一由双指点击触发；触屏长按仅作轻反馈
             out.ripple(CGPoint(x: startX, y: startY))
-            click("right")
         default: break
         }
     }
@@ -166,6 +191,7 @@ final class Gestures {
         longTimer?.cancel(); longTimer = nil
         maxFingers = max(maxFingers, ps.count)
         if ps.count >= 3 {
+            twoLongTimer?.cancel(); twoLongTimer = nil
             endDrag()
             kind = .many
             return
@@ -183,8 +209,28 @@ final class Gestures {
             twoLastCx = cx; twoLastCy = cy; twoLastSpan = span
             twoKind = mode == .passthrough ? 2 : 0
             twoMoved = moved
+            twoLongFired = false
+            middleDragging = false
             wheelAccX = 0; wheelAccY = 0; velX = 0; velY = 0
+            twoLongTimer?.cancel(); twoLongTimer = nil
+            if !moved && !moveOnlyGesture && !virtualButtonHeld && mode != .passthrough {
+                twoLongTimer = after(Self.longPressMs) { [weak self] in self?.onTwoFingerLongPress() }
+            }
         }
+    }
+
+    private func onTwoFingerLongPress() {
+        twoLongTimer = nil
+        guard kind == .two, !twoMoved, twoKind == 0, maxFingers == 2,
+              !moveOnlyGesture, !virtualButtonHeld, mode != .passthrough, mode != .multitouch, let out else { return }
+        twoLongFired = true
+        out.haptic()
+        if mode == .touch && !relative, let r = out.toRemote(CGPoint(x: twoStartCx, y: twoStartCy)) {
+            setCursor(r.x, r.y)
+            out.move(cursorX, cursorY)
+        }
+        out.button("middle", true)
+        middleDragging = true
     }
 
     func move(_ ps: [P], _ t: Double) {
@@ -208,33 +254,30 @@ final class Gestures {
         guard let out else { return }
         let dx = p.x - lastX, dy = p.y - lastY
         let dt = max(1, t - lastT)
+        let moveOnly = moveOnlyGesture || virtualButtonHeld
         if !moved && hypot(p.x - startX, p.y - startY) > slop {
             moved = true
             longTimer?.cancel(); longTimer = nil
-            switch mode {
-            case .trackpad:
-                if doubleTapDrag {
-                    out.haptic()
-                    if !relative { out.move(cursorX, cursorY) }
-                    out.button("left", true)
-                    dragging = true
-                }
-            case .touch:
-                if !longFired {
-                    if relative && lookGain != nil {
-                        looking = true
-                    } else {
-                        if !relative, let r = out.toRemote(CGPoint(x: startX, y: startY)) { out.move(r.x, r.y) }
-                        out.button("left", true)
-                        dragging = true
+            if !moveOnly {
+                switch mode {
+                case .trackpad: break
+                case .touch:
+                    if !longFired {
+                        if relative && lookGain != nil {
+                            looking = true
+                        } else {
+                            if !relative, let r = out.toRemote(CGPoint(x: startX, y: startY)) { out.move(r.x, r.y) }
+                            out.button("left", true)
+                            dragging = true
+                        }
                     }
+                case .passthrough:
+                    if pendingDown {
+                        downTimer?.cancel()
+                        commitDown()
+                    }
+                case .multitouch: break
                 }
-            case .passthrough:
-                if pendingDown {
-                    downTimer?.cancel()
-                    commitDown()
-                }
-            case .multitouch: break
             }
         }
         lastX = p.x; lastY = p.y; lastT = t
@@ -253,12 +296,12 @@ final class Gestures {
             out.move(cursorX, cursorY)
             out.follow()
         case .touch:
-            if dragging || looking {
+            if dragging || looking || moveOnly {
                 if relative {
                     let size = out.contentSize()
                     let g = lookGain ?? 1
                     if size.width > 0, size.height > 0 { out.delta(dx / size.width * g, dy / size.height * g) }
-                } else if dragging, let r = out.toRemote(p.pt) {
+                } else if dragging || moveOnly, let r = out.toRemote(p.pt) {
                     setCursor(r.x, r.y)
                     out.move(cursorX, cursorY)
                 }
@@ -266,7 +309,7 @@ final class Gestures {
         case .passthrough:
             guard let r = out.toRemote(p.pt) else { return }
             setCursor(r.x, r.y)
-            if dragging { out.move(cursorX, cursorY) }
+            if dragging || moveOnly { out.move(cursorX, cursorY) }
         case .multitouch: break
         }
     }
@@ -274,19 +317,57 @@ final class Gestures {
     private func moveTwo(_ ps: [P], _ t: Double) {
         guard let out else { return }
         let (cx, cy, span) = centroid(ps)
-        if twoKind == 0 {
-            if abs(span - twoStartSpan) > slop * 2.5 {
-                twoKind = 2; twoMoved = true
-            } else if hypot(cx - twoStartCx, cy - twoStartCy) > slop {
-                twoKind = 1; twoMoved = true
-            }
-        }
         let dx = cx - twoLastCx, dy = cy - twoLastCy
         let dt = CGFloat(max(1, t - lastT))
+        if middleDragging {
+            twoMoved = true
+            switch mode {
+            case .trackpad:
+                let size = out.contentSize()
+                if size.width > 0, size.height > 0 {
+                    let gain = Self.accel(hypot(dx, dy) / dt)
+                    if relative {
+                        let g = lookGain ?? gain
+                        out.delta(dx / size.width * g, dy / size.height * g)
+                    } else {
+                        setCursor(cursorX + dx / size.width * gain, cursorY + dy / size.height * gain)
+                        out.move(cursorX, cursorY)
+                        out.follow()
+                    }
+                }
+            case .touch:
+                if relative {
+                    let size = out.contentSize()
+                    let g = lookGain ?? 1
+                    if size.width > 0, size.height > 0 { out.delta(dx / size.width * g, dy / size.height * g) }
+                } else if let r = out.toRemote(CGPoint(x: cx, y: cy)) {
+                    setCursor(r.x, r.y)
+                    out.move(cursorX, cursorY)
+                }
+            case .passthrough, .multitouch: break
+            }
+            twoLastCx = cx; twoLastCy = cy; twoLastSpan = span
+            lastT = t
+            return
+        }
+        var enteredScroll = false
+        if twoKind == 0 {
+            if abs(span - twoStartSpan) > slop * 2.5 {
+                twoLongTimer?.cancel(); twoLongTimer = nil
+                twoKind = 2; twoMoved = true
+            } else if hypot(cx - twoStartCx, cy - twoStartCy) > slop {
+                twoLongTimer?.cancel(); twoLongTimer = nil
+                twoKind = 1; twoMoved = true
+                enteredScroll = true
+            }
+        }
         switch twoKind {
         case 1:
-            wheelAccY += dy * Self.wheelPerPx
-            wheelAccX -= dx * Self.wheelPerPx
+            // #331: 双指触控板滚动期间严禁发送任何光标位移；首帧补齐 slop 死区位移以消除往返漂移
+            let sdx = enteredScroll ? (cx - twoStartCx) : dx
+            let sdy = enteredScroll ? (cy - twoStartCy) : dy
+            wheelAccY += sdy * Self.wheelPerPx
+            wheelAccX -= sdx * Self.wheelPerPx
             flushWheel()
             velX = 0.6 * velX + 0.4 * (dx / dt)
             velY = 0.6 * velY + 0.4 * (dy / dt)
@@ -300,11 +381,13 @@ final class Gestures {
     }
 
     private func flushWheel() {
-        let ix = Int(wheelAccX), iy = Int(wheelAccY)
-        if ix != 0 || iy != 0 {
-            out?.wheel(ix, iy)
-            wheelAccX -= CGFloat(ix)
-            wheelAccY -= CGFloat(iy)
+        let step = Int(Self.wheelStep)
+        let sx = Int(wheelAccX / Self.wheelStep) * step
+        let sy = Int(wheelAccY / Self.wheelStep) * step
+        if sx != 0 || sy != 0 {
+            out?.wheel(sx, sy)
+            wheelAccX -= CGFloat(sx)
+            wheelAccY -= CGFloat(sy)
         }
     }
 
@@ -315,8 +398,15 @@ final class Gestures {
             return
         }
         if kind == .two && remaining == 1 {
+            twoLongTimer?.cancel(); twoLongTimer = nil
+            if middleDragging || twoLongFired {
+                endMiddleDrag()
+                twoLongFired = false
+                kind = .done
+                return
+            }
             let tap = !twoMoved && maxFingers == 2 && t - twoStartT < Self.twoTapMs
-            if tap {
+            if tap && !moveOnlyGesture && !virtualButtonHeld {
                 out.haptic()
                 if mode == .touch, let r = out.toRemote(CGPoint(x: twoStartCx, y: twoStartCy)) { setCursor(r.x, r.y) }
                 if mode != .passthrough { click("right") }
@@ -325,7 +415,7 @@ final class Gestures {
             }
             kind = .done
         } else if kind == .many && remaining == 2 {
-            if maxFingers == 3 && t - startT < Self.threeTapMs { out.toggleKeyboard() }
+            if maxFingers == 3 && t - startT < Self.threeTapMs && !moveOnlyGesture && !virtualButtonHeld { out.toggleKeyboard() }
             kind = .done
         }
     }
@@ -334,55 +424,64 @@ final class Gestures {
         guard let out else { return }
         if mode == .multitouch {
             touchUp(p, "up")
-            for (id, pos) in touchPos { touchUp(P(id: id, x: pos.x, y: pos.y), "cancel") }
+            for (id, pos) in Array(touchPos) { touchUp(P(id: id, x: pos.x, y: pos.y), "cancel") }
             kind = .none
             return
         }
         longTimer?.cancel(); longTimer = nil
+        twoLongTimer?.cancel(); twoLongTimer = nil
+        if middleDragging { endMiddleDrag() }
+        twoLongFired = false
         if kind == .one {
             if p.x != lastX || p.y != lastY { moveOne(p, t) }
-            switch mode {
-            case .trackpad:
-                if dragging {
-                    out.button("left", false)
-                } else if !moved && !longFired && t - startT < Self.tapMs {
-                    click("left")
-                    lastTapT = t; lastTapX = p.x; lastTapY = p.y
+            if !moveOnlyGesture && !virtualButtonHeld {
+                switch mode {
+                case .trackpad:
+                    if dragging {
+                        out.button("left", false)
+                    } else if !moved && !longFired && t - startT < Self.tapMs {
+                        click("left")
+                    }
+                case .touch:
+                    if dragging {
+                        out.button("left", false)
+                    } else if !longFired && !looking && !(turning && t - startT >= Self.tapMs) {
+                        out.ripple(CGPoint(x: startX, y: startY))
+                        click("left")
+                    }
+                case .passthrough:
+                    if pendingDown {
+                        pendingDown = false
+                        downTimer?.cancel()
+                        out.ripple(CGPoint(x: startX, y: startY))
+                        if let r = out.toRemote(CGPoint(x: startX, y: startY)) { out.move(r.x, r.y) }
+                        out.button("left", true)
+                        if let r = out.toRemote(p.pt) { out.move(r.x, r.y) }
+                        out.button("left", false)
+                    } else if dragging {
+                        if let r = out.toRemote(p.pt) { out.move(r.x, r.y) }
+                        out.button("left", false)
+                    }
+                case .multitouch: break
                 }
-            case .touch:
-                if dragging {
-                    out.button("left", false)
-                } else if !longFired && !looking && !(turning && t - startT >= Self.tapMs) {
-                    out.ripple(CGPoint(x: startX, y: startY))
-                    click("left")
-                }
-            case .passthrough:
-                if pendingDown {
-                    pendingDown = false
-                    downTimer?.cancel()
-                    out.ripple(CGPoint(x: startX, y: startY))
-                    if let r = out.toRemote(CGPoint(x: startX, y: startY)) { out.move(r.x, r.y) }
-                    out.button("left", true)
-                    if let r = out.toRemote(p.pt) { out.move(r.x, r.y) }
-                    out.button("left", false)
-                } else if dragging {
-                    if let r = out.toRemote(p.pt) { out.move(r.x, r.y) }
-                    out.button("left", false)
-                }
-            case .multitouch: break
             }
         }
         dragging = false
         looking = false
+        moveOnlyGesture = false
         kind = .none
     }
 
     func cancel() {
+        stopFling()
         looking = false
-        for (id, pos) in touchPos { touchUp(P(id: id, x: pos.x, y: pos.y), "cancel") }
-        longTimer?.cancel()
-        downTimer?.cancel()
+        moveOnlyGesture = false
+        for (id, pos) in Array(touchPos) { touchUp(P(id: id, x: pos.x, y: pos.y), "cancel") }
+        longTimer?.cancel(); longTimer = nil
+        twoLongTimer?.cancel(); twoLongTimer = nil
+        downTimer?.cancel(); downTimer = nil
         pendingDown = false
+        twoLongFired = false
         endDrag()
         kind = .none
     }
@@ -406,6 +505,14 @@ final class Gestures {
         if dragging {
             out?.button("left", false)
             dragging = false
+        }
+        endMiddleDrag()
+    }
+
+    private func endMiddleDrag() {
+        if middleDragging {
+            out?.button("middle", false)
+            middleDragging = false
         }
     }
 

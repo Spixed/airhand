@@ -420,7 +420,7 @@ final class RemoteSession {
             }
         case "stats":
             let st = Stats(fps: e.dbl("fps") ?? 0, kbps: e.dbl("kbps") ?? 0, rttMs: e.dbl("rttMs"), width: e.int("width") ?? 0,
-                           height: e.int("height") ?? 0, direct: e.bool("direct"))
+                           height: e.int("height") ?? 0, direct: e.bool("direct"), stallPct: e.dbl("stallPct") ?? 0)
             main { self.stats = st }
         case "notice":
             guard let o = e.obj("notice") else { return }
