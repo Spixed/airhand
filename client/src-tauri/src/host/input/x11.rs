@@ -347,6 +347,9 @@ impl Conn {
     }
 
     fn is_mouse_blocked_on_self(&self) -> bool {
+        if crate::dev_ui_test_enabled() {
+            return false;
+        }
         let Some(ptr) = self.x.conn.query_pointer(self.x.root()).ok().and_then(|c| c.reply().ok()) else {
             return false;
         };
@@ -384,6 +387,9 @@ impl Conn {
     }
 
     fn is_keyboard_blocked_on_self(&self) -> bool {
+        if crate::dev_ui_test_enabled() {
+            return false;
+        }
         let Some(focus) = self.x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()) else {
             return false;
         };

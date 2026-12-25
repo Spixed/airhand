@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "npm run typecheck && node --test tests/*.test.ts",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev -- --bin airhand-dev"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

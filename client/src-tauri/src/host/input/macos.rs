@@ -310,19 +310,21 @@ impl MacInjector {
                         continue;
                     }
                     if *down {
-                        let p = self.cursor();
-                        let windows = visible_windows();
-                        let hit = classify_mac_mouse_hit(
-                            &windows,
-                            p,
-                            std::process::id(),
-                            crate::host::popup::current_window_number(),
-                        );
-                        match hit {
-                            MacSelfHit::None | MacSelfHit::MainTrafficLights => {}
-                            MacSelfHit::MainBody | MacSelfHit::OtherSelf => {
-                                debug!("blocked remote mouse click targeting Airhand window on macOS");
-                                continue;
+                        if !crate::dev_ui_test_enabled() {
+                            let p = self.cursor();
+                            let windows = visible_windows();
+                            let hit = classify_mac_mouse_hit(
+                                &windows,
+                                p,
+                                std::process::id(),
+                                crate::host::popup::current_window_number(),
+                            );
+                            match hit {
+                                MacSelfHit::None | MacSelfHit::MainTrafficLights => {}
+                                MacSelfHit::MainBody | MacSelfHit::OtherSelf => {
+                                    debug!("blocked remote mouse click targeting Airhand window on macOS");
+                                    continue;
+                                }
                             }
                         }
                         self.buttons.insert(*button);
@@ -336,7 +338,7 @@ impl MacInjector {
                     let Some(kc) = mackeys::lookup(code) else {
                         continue;
                     };
-                    if *down {
+                    if *down && !crate::dev_ui_test_enabled() {
                         let windows = visible_windows();
                         if is_mac_keyboard_self_focused(&windows, std::process::id()) {
                             debug!("blocked remote keyboard input targeting Airhand window on macOS");
@@ -357,10 +359,12 @@ impl MacInjector {
                     self.key(kc, *down, repeat);
                 }
                 InputEvent::Text { text } => {
-                    let windows = visible_windows();
-                    if is_mac_keyboard_self_focused(&windows, std::process::id()) {
-                        debug!("blocked remote text input targeting Airhand window on macOS");
-                        continue;
+                    if !crate::dev_ui_test_enabled() {
+                        let windows = visible_windows();
+                        if is_mac_keyboard_self_focused(&windows, std::process::id()) {
+                            debug!("blocked remote text input targeting Airhand window on macOS");
+                            continue;
+                        }
                     }
                     self.type_text(text);
                 }

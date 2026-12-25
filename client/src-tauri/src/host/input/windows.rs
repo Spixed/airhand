@@ -459,6 +459,9 @@ enum SelfWindowKind {
 }
 
 fn classify_self_window(hwnd: HWND, point: Option<(i32, i32)>) -> SelfWindowKind {
+    if crate::dev_ui_test_enabled() {
+        return SelfWindowKind::None;
+    }
     if hwnd.0.is_null() {
         return SelfWindowKind::None;
     }
@@ -661,6 +664,9 @@ fn cached_tray_rects_with(
 }
 
 fn cached_tray_rects() -> Vec<(i32, i32, i32, i32)> {
+    if crate::dev_ui_test_enabled() {
+        return Vec::new();
+    }
     cached_tray_rects_with(
         &TRAY_RECTS_CACHE,
         Instant::now(),
@@ -723,6 +729,9 @@ struct WinPopupOps;
 
 impl PopupPassthroughOps for WinPopupOps {
     fn popup_at(&self, x: i32, y: i32) -> Option<isize> {
+        if crate::dev_ui_test_enabled() {
+            return None;
+        }
         if let Some(popup) = find_host_popup_hwnd()
             && unsafe { IsWindowVisible(popup).as_bool() && !IsIconic(popup).as_bool() }
             && window_rect(popup).is_some_and(|(l, t, r, b)| x >= l && x < r && y >= t && y < b)
