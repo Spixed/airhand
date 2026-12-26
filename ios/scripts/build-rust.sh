@@ -11,11 +11,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLATFORM="${1:-${PLATFORM_NAME:-all}}"
 PROFILE="${2:-release}"
 
-# Xcode 的构建环境里没有用户的 PATH
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-# Xcode 会设置这些，影响 cargo 给 Mac 编译构建脚本（build.rs）
 unset SDKROOT IPHONEOS_DEPLOYMENT_TARGET MACOSX_DEPLOYMENT_TARGET TARGET_DEVICE_PLATFORM_NAME || true
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
+
+SIM_TARGET="aarch64-apple-ios-sim"
+[ "$(uname -m)" = "x86_64" ] && SIM_TARGET="x86_64-apple-ios"
 
 build() {
   local target="$1" out="$2"
@@ -27,8 +28,6 @@ build() {
 }
 
 case "$PLATFORM" in
-  SIM_TARGET="aarch64-apple-ios-sim"
-  [ "$(uname -m)" = "x86_64" ] && SIM_TARGET="x86_64-apple-ios"
   iphoneos) build aarch64-apple-ios iphoneos ;;
   iphonesimulator) build "$SIM_TARGET" iphonesimulator ;;
   all)
