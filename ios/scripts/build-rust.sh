@@ -27,11 +27,13 @@ build() {
 }
 
 case "$PLATFORM" in
+  SIM_TARGET="aarch64-apple-ios-sim"
+  [ "$(uname -m)" = "x86_64" ] && SIM_TARGET="x86_64-apple-ios"
   iphoneos) build aarch64-apple-ios iphoneos ;;
-  iphonesimulator) build aarch64-apple-ios-sim iphonesimulator ;;
+  iphonesimulator) build "$SIM_TARGET" iphonesimulator ;;
   all)
     build aarch64-apple-ios iphoneos
-    build aarch64-apple-ios-sim iphonesimulator
+    build "$SIM_TARGET" iphonesimulator
     ;;
   *) echo "unknown platform $PLATFORM" >&2; exit 1 ;;
 esac
