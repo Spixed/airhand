@@ -14,6 +14,7 @@ import app.airhand.android.core.SessionPermissions
 import app.airhand.android.core.ShortcutItem
 import app.airhand.android.core.ThemeMode
 import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.UpdateSource
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -151,6 +152,8 @@ data class Settings(
     val cursorFeedback: Boolean = true,
     /** 底部虚拟鼠标胶囊栏（默认关闭） */
     val virtualMouseBar: Boolean = false,
+    /** PC 虚拟键盘轻透模式（默认关闭，开启后使用约 80% alpha 纯色，无模糊） */
+    val keyboardTranslucent: Boolean = false,
     /** 贴边细线把手是否贴在右侧（false 为左侧） */
     val edgeHandleAtEnd: Boolean = true,
     /** 贴边细线把手的纵向位置比例（0..1，默认 0.35） */
@@ -196,6 +199,10 @@ data class Settings(
     val identity: String = "",
     /** 更新通道：正式版（默认）/ 预发布版（见 core/Update.kt） */
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
+    /** 更新源策略：自动镜像（默认）/ 仅 GitHub / 自定义镜像 */
+    val updateSource: UpdateSource = UpdateSource.AUTO,
+    /** 自定义镜像地址（仅 [UpdateSource.CUSTOM] 生效） */
+    val updateMirrorUrl: String = "",
     /** 打开 Airhand 时自动检查更新（最多 6 小时一次） */
     val checkUpdates: Boolean = true,
     /** 允许他人远程协助本机（被控端总开关） */
@@ -269,6 +276,7 @@ data class Settings(
         .put("statsMode", effectiveStatsMode().id)
         .put("cursorFeedback", cursorFeedback)
         .put("virtualMouseBar", virtualMouseBar)
+        .put("keyboardTranslucent", keyboardTranslucent)
         .put("edgeHandleAtEnd", edgeHandleAtEnd)
         .put("edgeHandleYFraction", edgeHandleYFraction.toDouble())
         .put("radialUp", radialUp.id)
@@ -288,6 +296,8 @@ data class Settings(
         .put("tipsSeen", JSONArray(tipsSeen.toList()))
         .put("identity", identity)
         .put("updateChannel", updateChannel.id)
+        .put("updateSource", updateSource.id)
+        .put("updateMirrorUrl", updateMirrorUrl)
         .put("checkUpdates", checkUpdates)
         .put("allowRemoteAssist", allowRemoteAssist)
 
@@ -338,6 +348,7 @@ data class Settings(
                 statsMode = parsedStatsMode,
                 cursorFeedback = o.optBoolean("cursorFeedback", d.cursorFeedback),
                 virtualMouseBar = o.optBoolean("virtualMouseBar", d.virtualMouseBar),
+                keyboardTranslucent = o.optBoolean("keyboardTranslucent", d.keyboardTranslucent),
                 edgeHandleAtEnd = o.optBoolean("edgeHandleAtEnd", d.edgeHandleAtEnd),
                 edgeHandleYFraction = safeHandleY,
                 radialUp = RadialAction.of(o.optStringOrNull("radialUp"), d.radialUp),
@@ -357,6 +368,8 @@ data class Settings(
                 tipsSeen = if (tips == null) emptySet() else (0 until tips.length()).map { tips.getString(it) }.toSet(),
                 identity = o.optString("identity", ""),
                 updateChannel = UpdateChannel.of(o.optStringOrNull("updateChannel")),
+                updateSource = UpdateSource.of(o.optStringOrNull("updateSource")),
+                updateMirrorUrl = o.optString("updateMirrorUrl", d.updateMirrorUrl).trim().trimEnd('/'),
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
                 allowRemoteAssist = o.optBoolean("allowRemoteAssist", d.allowRemoteAssist),
             )

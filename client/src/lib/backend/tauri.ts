@@ -69,6 +69,8 @@ const updates: Updates = {
   install: () => invoke<void>("update_install"),
   openPage: () => invoke<void>("update_open_page"),
   setChannel: (channel) => invoke<void>("update_set_channel", { channel }),
+  setSource: (source) => invoke<void>("update_set_source", { source }),
+  setMirrorUrl: (url) => invoke<void>("update_set_mirror_url", { url }),
   setAutoCheck: (on) => invoke<void>("update_set_auto_check", { on }),
 };
 

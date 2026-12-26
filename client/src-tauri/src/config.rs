@@ -472,6 +472,10 @@ pub struct Settings {
     /// 更新通道（`update_channel`，见 [`crate::update`]）：正式版（默认）或者预发布版。模板里没有它：在托盘菜单、
     /// 控制台里切换时写入（[`save_update`]，马上生效）
     pub update_channel: crate::update::Channel,
+    /// 更新源策略（`update_source`）：auto（默认）/ github / custom
+    pub update_source: crate::update::UpdateSource,
+    /// 自定义镜像地址（`update_mirror_url`，仅 custom 模式生效）
+    pub update_mirror_url: String,
     /// 自动检查更新（`check_updates`）。同上
     pub check_updates: bool,
     /// 允许他人远程协助总开关（关闭时拒绝新入站连接，不暴露可用控制码）
@@ -521,6 +525,8 @@ impl Default for Settings {
             prevent_sleep: false,
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
+            update_source: crate::update::UpdateSource::Auto,
+            update_mirror_url: String::new(),
             check_updates: true,
             allow_remote_assist: true,
             require_local_confirm: false,
@@ -662,6 +668,15 @@ fn parse(text: &str) -> Result<Settings> {
             Some(c) => s.update_channel = c,
             None => warn!("config.toml: unknown update_channel {v:?}, using the stable channel"),
         }
+    }
+    if let Some(v) = doc.get("update_source").and_then(|v| v.as_str()) {
+        match crate::update::UpdateSource::from_code(v) {
+            Some(src) => s.update_source = src,
+            None => warn!("config.toml: unknown update_source {v:?}, using auto"),
+        }
+    }
+    if let Some(v) = doc.get("update_mirror_url").and_then(|v| v.as_str()) {
+        s.update_mirror_url = v.trim().trim_end_matches('/').to_string();
     }
     if let Some(v) = doc.get("check_updates").and_then(|v| v.as_bool()) {
         s.check_updates = v;
@@ -1224,6 +1239,16 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_update_channel(&mut doc, c);
     }
+    if let Some(src) = old
+        .get("update_source")
+        .and_then(Item::as_str)
+        .and_then(crate::update::UpdateSource::from_code)
+    {
+        put_update_source(&mut doc, src);
+    }
+    if let Some(url) = old.get("update_mirror_url").and_then(Item::as_str) {
+        put_update_mirror_url(&mut doc, url);
+    }
     if let Some(on) = old.get("check_updates").and_then(Item::as_bool) {
         put_check_updates(&mut doc, on);
     }
@@ -1629,13 +1654,55 @@ fn pause_awdl_note() -> String {
     )
 }
 
-/// 保存更新的设置：更新通道、要不要自动检查（托盘菜单、控制台里切换的，见 [`crate::update`]）
-pub fn save_update(channel: crate::update::Channel, check: bool) -> Result<()> {
+/// 保存更新的设置：更新通道、更新源、自定义镜像地址、要不要自动检查
+pub fn save_update(
+    channel: crate::update::Channel,
+    source: crate::update::UpdateSource,
+    mirror_url: &str,
+    check: bool,
+) -> Result<()> {
     edit(|doc| {
         put_update_channel(doc, channel);
+        put_update_source(doc, source);
+        put_update_mirror_url(doc, mirror_url);
         put_check_updates(doc, check);
         Ok(())
     })
+}
+
+/// 写入 `update_source`
+fn put_update_source(doc: &mut DocumentMut, source: crate::update::UpdateSource) {
+    put_setting(
+        doc,
+        "update_source",
+        toml_edit::value(source.code()),
+        update_source_note,
+    );
+}
+
+/// 写入 `update_mirror_url`
+fn put_update_mirror_url(doc: &mut DocumentMut, raw: &str) {
+    let url = raw.trim().trim_end_matches('/');
+    put_setting(
+        doc,
+        "update_mirror_url",
+        toml_edit::value(url),
+        update_mirror_url_note,
+    );
+}
+
+fn update_source_note() -> String {
+    tr!(
+        "# 更新源策略：\"auto\"（优先内置镜像，失败回退 GitHub，默认）、\"github\"（仅 GitHub）或 \"custom\"（自定义镜像/反代前缀）\n",
+        "# Update source: \"auto\" (prefer built-in mirror with GitHub fallback, default), \"github\" (GitHub only), or \"custom\" (custom mirror or proxy prefix)\n"
+    )
+}
+
+fn update_mirror_url_note() -> String {
+    tr!(
+        "# 自定义更新镜像地址（仅 update_source = \"custom\" 时生效，如 https://dl.example.com/airhand 或 https://gh-proxy.org）\n",
+        "# Custom update mirror URL (used only when update_source = \"custom\", e.g. https://dl.example.com/airhand or https://gh-proxy.org)\n"
+    )
 }
 
 /// 写入 `update_channel`（模板里没有：默认正式版。加上时带一段说明）

@@ -202,12 +202,17 @@ export type UpdateProblem =
   | { kind: "noPermission" }
   | { kind: "install"; detail: string };
 
+/** 更新源策略（update::UpdateSource） */
+export type UpdateSource = "auto" | "github" | "custom";
+
 /** 自动更新的状态（update::UpdateStatus，只有桌面版） */
 export type UpdateStatus = {
   /** 这个构建有更新源；没有时不显示更新的选项 */
   enabled: boolean;
   current: string;
   channel: UpdateChannel;
+  source: UpdateSource;
+  mirrorUrl: string;
   autoCheck: boolean;
   /** 能自己装新版本；不能的话"更新"打开发布页面 */
   canInstall: boolean;
@@ -230,6 +235,8 @@ export interface Updates {
   /** 在浏览器里打开发布页面 */
   openPage(): Promise<void>;
   setChannel(channel: UpdateChannel): Promise<void>;
+  setSource(source: UpdateSource): Promise<void>;
+  setMirrorUrl(url: string): Promise<void>;
   setAutoCheck(on: boolean): Promise<void>;
 }
 

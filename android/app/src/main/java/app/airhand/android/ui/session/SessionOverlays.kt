@@ -497,7 +497,7 @@ internal class GestureTipsOverlay(
     private val divider: View
     private val edgeTitleTv: TextView
     private val edgeDescTv: TextView
-    private val okBtn: dev.spixed.motion.LensButton
+    private val okBtn: dev.spixed.atelier.LensButton
 
     init {
         isClickable = true

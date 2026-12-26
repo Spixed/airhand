@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 界面为纯原生 Android View + dev.spixed.motion，这里只管启动时的窗口背景和系统栏 -->
+    <!-- 界面为纯原生 Android View + dev.spixed.atelier，这里只管启动时的窗口背景和系统栏 -->
     <style name="Theme.Airhand" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

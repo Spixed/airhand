@@ -103,3 +103,22 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
   docker run -d --name airhand-server --restart unless-stopped \
     -p 4433:4433/udp -v "$PWD/data:/data" ghcr.io/spixed/airhand-server:latest
   ```
+
+## 配置更新镜像（Cloudflare R2 / S3 兼容存储）
+
+发布流程（`.github/workflows/release.yml`）可选地将每次发布的安装包、`SHA256SUMS.txt` 和 `updates.json` 清单同步到 Cloudflare R2（或任意 S3 兼容对象存储），以便客户端优先从镜像检查与下载更新。同步失败不会阻断 GitHub Release 本身的发布。
+
+1. **创建存储桶并绑定自定义域名**（如 `dl.example.com`），确保通过 HTTPS 对外提供访问。
+2. **创建最小权限 API Token**：仅授予该存储桶的对象读写权限（Object Read & Write）。
+3. **配置 GitHub Actions Variables 与 Secrets**（`Settings → Secrets and variables → Actions`）：
+   - **Variables**：
+     - `AIRHAND_UPDATE_MIRROR`：编译进客户端的镜像根地址，如 `https://dl.example.com/airhand`。URL 的路径部分（此处为 `airhand`）会自动作为 R2 桶内目录前缀，无需单独配置前缀变量（无路径时直接存放在桶根目录）。
+     - `R2_BUCKET`：R2 存储桶名称。
+   - **Secrets**：
+     - `R2_ACCOUNT_ID`：Cloudflare 账户 ID。
+     - `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`：S3 兼容 API Token 凭据。
+
+桶内目录结构（`<prefix>` 取自 `AIRHAND_UPDATE_MIRROR` 的 URL path，无 path 时省略）：
+
+- `<prefix>/updates.json`：更新清单（`schema: 1`，`Cache-Control: public, max-age=300`），按版本号保留最近 10 条并确保最新 `stable` 和最新 `prerelease` 均在列。
+- `<prefix>/<tag>/<file>`：安装包与 `SHA256SUMS.txt`（如 `airhand/v0.6.0/Airhand_0.6.0_windows-x64-setup.exe`）。

@@ -181,6 +181,7 @@ class AirhandApp : Application() {
         settings.update(f)
         val now = settings.value
         if (old.updateChannel != now.updateChannel) updater.channelChanged()
+        if (old.updateSource != now.updateSource || old.updateMirrorUrl != now.updateMirrorUrl) updater.sourceChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {

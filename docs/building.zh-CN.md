@@ -40,6 +40,8 @@ sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-d
 
 不设置时不检查更新，也没有更新的选项：发布的安装包里编译进去的是发布者的中转服务器，自己部署了服务器、自己构建的客户端如果从官方发布更新，就连到别人的服务器上去了。要给自己的构建发布更新，在 fork 里运行发布流程（推一个 tag）就行；客户端按 `Airhand_<版本>_<平台>` 的文件名找安装包（见 release.yml 开头）。格式不对时桌面版、Android 的构建直接报错（iOS 当作没有设置）。Android 的更新要一直用同一个密钥签名，否则系统装不上。
 
+此外，可选设置环境变量 `AIRHAND_UPDATE_MIRROR`（必须为空或合法 `https://` 地址，如 `https://dl.example.com/airhand`，自动去除末尾 `/`），将默认更新镜像地址编译进客户端，供「自动」更新源模式优先使用。留空时仅走 GitHub Releases。桶内目录结构与 CI 配置见[部署 → 配置更新镜像](deploy.zh-CN.md#配置更新镜像cloudflare-r2--s3-兼容存储)。
+
 ### 构建
 
 Windows（PowerShell）：
@@ -121,7 +123,8 @@ export AIRHAND_SERVER_FP=<服务器证书指纹>
 
 生成 `android/app/build/outputs/apk/release/Airhand-<版本>-release.apk`（约 12 MB，含 arm64-v8a / armeabi-v7a / x86_64）。
 
-- 一个 APK 同时支持手机和电视（Android 7.0 及以上）；只要某一种 CPU 时用 `-Pairhand.abis=arm64-v8a` 可以编得更快、更小
+- 支持 **Android 12+** 手机与平板（`minSdk 31`）；只要某一种 CPU 时用 `-Pairhand.abis=arm64-v8a`（PowerShell 下需加引号：`"-Pairhand.abis=arm64-v8a"`）可以编得更快、更小
+- 开启 `-Pairhand.splitApks=true`（PowerShell 下需加引号：`"-Pairhand.splitApks=true"`）可让 `cargoBuild` 只运行一次并拆出 `universal`、`arm64-v8a`、`armeabi-v7a`、`x86_64` 四个 Release APK
 - **签名**：设置了 `AIRHAND_KEYSTORE`（以及 `AIRHAND_KEYSTORE_PASSWORD`、`AIRHAND_KEY_ALIAS`、`AIRHAND_KEY_PASSWORD`）就用你的密钥签名；没设置时用本机的调试密钥签名，生成的 APK 也能直接安装。要发给别人长期使用（覆盖安装升级），请始终用同一个自己的密钥
 - `./gradlew assembleDebug` 生成调试版（包名 `app.airhand.android.debug`，可以和正式版同时安装）
 - 指纹写错了构建会直接报错（规则和桌面版相同）

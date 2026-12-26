@@ -103,3 +103,22 @@ Both Compose files use `latest`, the newest stable release, by default. `docker 
   docker run -d --name airhand-server --restart unless-stopped \
     -p 4433:4433/udp -v "$PWD/data:/data" ghcr.io/spixed/airhand-server:latest
   ```
+
+## Update mirror (Cloudflare R2 / S3-compatible storage)
+
+Optionally, the release workflow (`.github/workflows/release.yml`) can sync every release's installers, `SHA256SUMS.txt` and an `updates.json` manifest to Cloudflare R2 (or any S3-compatible bucket) so clients can check and download updates without relying solely on GitHub. Sync failures never block the GitHub Release itself.
+
+1. **Create a bucket and bind a custom domain** (e.g. `dl.example.com`) so objects are served over HTTPS.
+2. **Create a least-privilege API Token** with Object Read & Write access limited to that bucket.
+3. **Configure GitHub Actions Variables and Secrets** (`Settings → Secrets and variables → Actions`):
+   - **Variables**:
+     - `AIRHAND_UPDATE_MIRROR`: mirror base URL compiled into clients, e.g. `https://dl.example.com/airhand`. The URL path (here `airhand`) is automatically used as the prefix inside the R2 bucket (no separate prefix variable is needed; leave the path empty to store at the bucket root).
+     - `R2_BUCKET`: the R2 bucket name.
+   - **Secrets**:
+     - `R2_ACCOUNT_ID`: Cloudflare account ID.
+     - `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: S3-compatible API token credentials.
+
+Bucket layout (with prefix `<prefix>`, omitted when the URL has no path):
+
+- `<prefix>/updates.json`: update manifest (`schema: 1`, `Cache-Control: public, max-age=300`), retaining the 10 most recent releases and always including the latest `stable` and latest `prerelease` tags.
+- `<prefix>/<tag>/<file>`: release installers and `SHA256SUMS.txt` (e.g. `airhand/v0.6.0/Airhand_0.6.0_windows-x64-setup.exe`).

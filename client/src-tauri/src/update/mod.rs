@@ -36,6 +36,20 @@ pub const REPO: Option<&str> = match option_env!("AIRHAND_UPDATE_REPO") {
     _ => None,
 };
 
+/// 构建期默认更新镜像根地址（可选），构建时用环境变量 `AIRHAND_UPDATE_MIRROR` 指定。
+/// 必须为空或合法 `https://` URL，自动去除末尾 `/`
+pub const MIRROR: Option<&str> = match option_env!("AIRHAND_UPDATE_MIRROR") {
+    Some(raw) => {
+        let trimmed = trim_mirror_const(raw);
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+    None => None,
+};
+
 // 写错了在编译时就报错（拼进 URL 里，只允许 GitHub 用户名、仓库名里的字符）
 const _: () = assert!(
     match REPO {
@@ -44,6 +58,70 @@ const _: () = assert!(
     },
     "AIRHAND_UPDATE_REPO must be a GitHub repository like sqlpxc/airhand"
 );
+
+const _: () = assert!(
+    match MIRROR {
+        Some(m) => mirror_is_valid_const(m),
+        None => true,
+    },
+    "AIRHAND_UPDATE_MIRROR must be empty or a valid https:// URL"
+);
+
+const fn trim_mirror_const(s: &str) -> &str {
+    let mut b = s.as_bytes();
+    while let [first, rest @ ..] = b {
+        if first.is_ascii_whitespace() {
+            b = rest;
+        } else {
+            break;
+        }
+    }
+    while let [rest @ .., last] = b {
+        if last.is_ascii_whitespace() || *last == b'/' {
+            b = rest;
+        } else {
+            break;
+        }
+    }
+    match std::str::from_utf8(b) {
+        Ok(v) => v,
+        Err(_) => panic!("AIRHAND_UPDATE_MIRROR must be valid UTF-8"),
+    }
+}
+
+const fn mirror_is_valid_const(s: &str) -> bool {
+    let b = s.as_bytes();
+    // 必须以 "https://" 开头
+    if b.len() <= 8 {
+        return false;
+    }
+    let prefix = b"https://";
+    let mut i = 0;
+    while i < prefix.len() {
+        if b[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    let mut host_len = 0;
+    while i < b.len() && b[i] != b'/' {
+        if b[i].is_ascii_whitespace() || b[i] == b'?' || b[i] == b'#' {
+            return false;
+        }
+        host_len += 1;
+        i += 1;
+    }
+    if host_len == 0 {
+        return false;
+    }
+    while i < b.len() {
+        if b[i].is_ascii_whitespace() || b[i] == b'?' || b[i] == b'#' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 const fn repo_is_valid(s: &str) -> bool {
     let b = s.as_bytes();
@@ -114,6 +192,38 @@ impl Channel {
     }
 }
 
+/// 更新源策略
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateSource {
+    /// 优先使用内置镜像，失败时自动回退 GitHub（默认）
+    #[default]
+    Auto,
+    /// 强制仅走 GitHub 官方 API 与下载地址
+    Github,
+    /// 使用用户配置的自定义镜像或反代前缀
+    Custom,
+}
+
+impl UpdateSource {
+    pub fn code(self) -> &'static str {
+        match self {
+            UpdateSource::Auto => "auto",
+            UpdateSource::Github => "github",
+            UpdateSource::Custom => "custom",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<UpdateSource> {
+        match code.trim() {
+            "auto" => Some(UpdateSource::Auto),
+            "github" => Some(UpdateSource::Github),
+            "custom" => Some(UpdateSource::Custom),
+            _ => None,
+        }
+    }
+}
+
 /// 找到的新版本
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +249,9 @@ pub struct Asset {
     pub sha256: Option<[u8; 32]>,
     /// 同一个发布里的 SHA256SUMS.txt
     pub sums: Option<String>,
+    /// 镜像下载或校验失败时回退的 GitHub 原地址（仅 auto 模式从镜像命中时填入）
+    pub fallback_url: Option<String>,
+    pub fallback_sums: Option<String>,
 }
 
 /// 更新的状态（托盘菜单、控制台显示）
@@ -218,6 +331,10 @@ pub struct UpdateStatus {
     /// 现在的版本
     pub current: String,
     pub channel: Channel,
+    /// 更新源策略（auto / github / custom）
+    pub source: UpdateSource,
+    /// 自定义镜像地址（仅 custom 模式生效）
+    pub mirror_url: String,
     /// 自动检查更新
     pub auto_check: bool,
     /// 这一份 Airhand 能自己装新版本；不能的话"更新"打开发布页面
@@ -262,6 +379,177 @@ pub fn parse_tag(tag: &str) -> Option<Version> {
 fn parse_digest(d: &str) -> Option<[u8; 32]> {
     let hex = d.trim().strip_prefix("sha256:")?;
     airhand_link::secure::unhex32(&hex.to_ascii_lowercase())
+}
+
+/// 静态镜像的 `updates.json`（schema == 1）
+#[derive(Debug, Deserialize)]
+pub struct Manifest {
+    pub schema: u32,
+    #[serde(default)]
+    pub releases: Vec<ManifestRelease>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ManifestRelease {
+    pub tag: String,
+    #[serde(default)]
+    pub prerelease: bool,
+    #[serde(default)]
+    pub html_url: String,
+    #[serde(default)]
+    pub assets: Vec<ManifestAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ManifestAsset {
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    pub path: String,
+}
+
+/// 校验并归一化镜像地址：内置镜像只允许 `https://`，自定义镜像允许 `https://` 或 `http://`
+pub fn normalize_mirror_url(raw: &str, allow_http: bool) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let rest = if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else if allow_http {
+        trimmed.strip_prefix("http://")?
+    } else {
+        return None;
+    };
+    let host = rest.split('/').next()?;
+    if host.is_empty()
+        || host.contains(char::is_whitespace)
+        || host.contains('?')
+        || host.contains('#')
+        || trimmed.contains(char::is_whitespace)
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// 反代前缀改写：`<custom>/<github_download_url>`
+pub fn rewrite_proxy_url(custom_base: &str, github_url: &str) -> String {
+    format!("{}/{}", custom_base.trim().trim_end_matches('/'), github_url)
+}
+
+/// 判断响应头是否为 HTML（防止失效镜像返回错误网页）
+pub fn is_html_content_type(ct: Option<&str>) -> bool {
+    let Some(mime) = ct.and_then(|s| s.split(';').next()).map(|s| s.trim().to_ascii_lowercase())
+    else {
+        return false;
+    };
+    mime == "text/html" || mime == "application/xhtml+xml"
+}
+
+fn safe_relative_path(raw: &str) -> Option<&str> {
+    let p = raw.trim();
+    if p.is_empty()
+        || p.starts_with('/')
+        || p.contains("://")
+        || p.contains('\\')
+        || p.contains('?')
+        || p.contains('#')
+    {
+        return None;
+    }
+    if p.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return None;
+    }
+    Some(p)
+}
+
+/// 从 `updates.json`（`schema == 1`）里挑选本平台最新可用版本
+pub fn pick_from_manifest(
+    manifest: Manifest,
+    mirror_base: &str,
+    channel: Channel,
+    current: &Version,
+    repo: Option<&str>,
+    suffix: &str,
+    fallback_to_github: bool,
+) -> Option<Release> {
+    if manifest.schema != 1 {
+        return None;
+    }
+    let base = mirror_base.trim().trim_end_matches('/');
+    let page_prefix = repo.map(|r| format!("https://github.com/{r}/releases/"));
+    let gh_download = repo.map(|r| format!("https://github.com/{r}/releases/download/"));
+    manifest
+        .releases
+        .into_iter()
+        .filter_map(|r| {
+            let v = parse_tag(&r.tag)?;
+            let pre = r.prerelease || !v.pre.is_empty();
+            if (channel == Channel::Stable && pre) || v <= *current {
+                return None;
+            }
+            let name = format!("Airhand_{v}_{suffix}");
+            let a = r
+                .assets
+                .iter()
+                .find(|a| a.name == name && safe_relative_path(&a.path).is_some())?;
+            let rel_path = safe_relative_path(&a.path)?;
+            let sums_rel = r
+                .assets
+                .iter()
+                .find(|a| a.name == "SHA256SUMS.txt")
+                .and_then(|a| safe_relative_path(&a.path));
+            let sha256 = a
+                .sha256
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .and_then(|h| airhand_link::secure::unhex32(&h));
+            let page = match (&page_prefix, repo) {
+                (Some(prefix), _) if r.html_url.starts_with(prefix) => r.html_url.clone(),
+                (_, Some(rp)) => format!("https://github.com/{rp}/releases/tag/{}", r.tag),
+                _ => format!("{base}/{rel_path}"),
+            };
+            let fallback_url = if fallback_to_github {
+                gh_download
+                    .as_ref()
+                    .map(|prefix| format!("{prefix}{}/{name}", r.tag))
+            } else {
+                None
+            };
+            let fallback_sums = if fallback_to_github {
+                sums_rel.and_then(|_| {
+                    gh_download
+                        .as_ref()
+                        .map(|prefix| format!("{prefix}{}/SHA256SUMS.txt", r.tag))
+                })
+            } else {
+                None
+            };
+            Some((
+                v,
+                Release {
+                    version: a.name.clone().split('_').nth(1).unwrap_or("").to_string(),
+                    prerelease: pre,
+                    page,
+                    asset: Asset {
+                        name,
+                        url: format!("{base}/{rel_path}"),
+                        size: a.size,
+                        sha256,
+                        sums: sums_rel.map(|s| format!("{base}/{s}")),
+                        fallback_url,
+                        fallback_sums,
+                    },
+                },
+            ))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(v, mut r)| {
+            r.version = v.to_string();
+            r
+        })
 }
 
 /// 从 `releases` 里挑出这个通道上比 `current` 新、有本平台安装包（`Airhand_<版本>_<suffix>`）的最新版本。
@@ -310,6 +598,8 @@ pub fn pick(
                     size: a.size,
                     sha256: a.digest.as_deref().and_then(parse_digest),
                     sums,
+                    fallback_url: None,
+                    fallback_sums: None,
                 },
             };
             Some((v, release))
@@ -383,6 +673,33 @@ impl Updater {
         }
     }
 
+    /// 换更新源策略（auto / github / custom）。记进配置文件由调用方做
+    pub fn set_source(&self, source: UpdateSource) {
+        let changed = self.hub.send_if_modified(|s| {
+            let changed = s.update.source != source;
+            s.update.source = source;
+            changed
+        });
+        if changed {
+            info!(source = source.code(), "update source changed");
+            let _ = self.tx.send(Cmd::Recheck);
+        }
+    }
+
+    /// 换自定义镜像地址（自动去除末尾 `/`）。记进配置文件由调用方做
+    pub fn set_mirror_url(&self, raw: String) {
+        let url = raw.trim().trim_end_matches('/').to_string();
+        let changed = self.hub.send_if_modified(|s| {
+            let changed = s.update.mirror_url != url;
+            s.update.mirror_url = url;
+            changed
+        });
+        if changed {
+            info!("update mirror url changed");
+            let _ = self.tx.send(Cmd::Recheck);
+        }
+    }
+
     /// 打开、关掉自动检查。记进配置文件由调用方做
     pub fn set_auto_check(&self, on: bool) {
         let changed = self.hub.send_if_modified(|s| {
@@ -416,23 +733,28 @@ fn page_of(release: Option<&Release>) -> String {
 pub fn initial(target: &Target) -> UpdateStatus {
     let s = crate::config::settings();
     UpdateStatus {
-        enabled: REPO.is_some(),
+        enabled: REPO.is_some() || MIRROR.is_some(),
         current: crate::config::VERSION.to_string(),
         channel: s.update_channel,
+        source: s.update_source,
+        mirror_url: s.update_mirror_url.clone(),
         auto_check: s.check_updates,
         can_install: target.can_install(),
         state: UpdateState::Idle,
     }
 }
 
-/// 启动更新线程。没有更新源（[`REPO`]）时返回 `None`。`restart`：macOS / Linux 换好了新版本之后退出
+/// 启动更新线程。没有更新源（[`REPO`] 与 [`MIRROR`] 均为空）时返回 `None`。`restart`：macOS / Linux 换好了新版本之后退出
 /// （重新打开由 [`install`] 安排好了）
 pub fn start(
     hub: StatusHub,
     target: Target,
     restart: impl Fn() + Send + 'static,
 ) -> Option<Updater> {
-    let repo = REPO?;
+    let repo = REPO;
+    if repo.is_none() && MIRROR.is_none() {
+        return None;
+    }
     let (tx, rx) = mpsc::channel();
     let worker = Worker {
         hub: hub.clone(),
@@ -440,6 +762,8 @@ pub fn start(
         target,
         restart: Box::new(restart),
         agent: install::agent(),
+        mirror_agent: install::mirror_agent(false),
+        custom_agent: install::mirror_agent(true),
     };
     let spawned = std::thread::Builder::new()
         .name("airhand-update".into())
@@ -453,10 +777,12 @@ pub fn start(
 
 struct Worker {
     hub: StatusHub,
-    repo: &'static str,
+    repo: Option<&'static str>,
     target: Target,
     restart: Box<dyn Fn() + Send>,
     agent: ureq::Agent,
+    mirror_agent: ureq::Agent,
+    custom_agent: ureq::Agent,
 }
 
 impl Worker {
@@ -517,25 +843,44 @@ impl Worker {
 
     /// 检查。自动检查失败时不打扰：之前找到的新版本、已经是最新的结果留着
     fn check(&self, manual: bool) {
-        let before = self.hub.borrow().update.state.clone();
+        let (before, channel, source, mirror_url) = {
+            let u = &self.hub.borrow().update;
+            (
+                u.state.clone(),
+                u.channel,
+                u.source,
+                u.mirror_url.clone(),
+            )
+        };
         if matches!(
             before,
             UpdateState::Downloading { .. } | UpdateState::Installing { .. }
         ) {
             return;
         }
-        let channel = self.hub.borrow().update.channel;
         self.set(UpdateState::Checking);
         let current = Version::parse(crate::config::VERSION).expect("CARGO_PKG_VERSION is semver");
-        match install::releases(&self.agent, self.repo, channel) {
-            Ok(list) => {
-                let found = pick(list, channel, &current, self.repo, ASSET_SUFFIX);
+        let res = install::resolve_release(
+            &self.agent,
+            &self.mirror_agent,
+            &self.custom_agent,
+            self.repo,
+            MIRROR,
+            source,
+            &mirror_url,
+            channel,
+            &current,
+            ASSET_SUFFIX,
+        );
+        match res {
+            Ok(found) => {
                 match &found {
-                    Some(r) => info!(version = r.version, "a new version is available"),
-                    None => info!(channel = channel.code(), "Airhand is up to date"),
+                    Some(r) => info!(version = r.version, source = source.code(), "a new version is available"),
+                    None => info!(channel = channel.code(), source = source.code(), "Airhand is up to date"),
                 }
-                // 检查期间换了通道：这次的结果不算，按新的通道再查（Recheck 已经排着了）
-                if self.hub.borrow().update.channel != channel {
+                // 检查期间换了通道或更新源：这次的结果不算，按新的设置再查（Recheck 已经排着了）
+                let cur = &self.hub.borrow().update;
+                if cur.channel != channel || cur.source != source || cur.mirror_url != mirror_url {
                     return;
                 }
                 self.set(match found {
@@ -605,7 +950,14 @@ impl Worker {
                 release: Some(release.clone()),
             });
         };
-        let file = match install::download(&self.agent, &release.asset, progress) {
+        let download_agent = if self.hub.borrow().update.source == UpdateSource::Custom
+            && release.asset.url.starts_with("http://")
+        {
+            &self.custom_agent
+        } else {
+            &self.agent
+        };
+        let file = match install::download(download_agent, &self.agent, &release.asset, progress) {
             Ok(f) => f,
             Err(p) => return failed(p),
         };
@@ -843,7 +1195,7 @@ mod tests {
         let list = install::releases(&agent, REPO, Channel::Prerelease).unwrap();
         let r = pick(list, Channel::Prerelease, &old, REPO, ASSET_SUFFIX).unwrap();
         let mut last = 0;
-        let file = install::download(&agent, &r.asset, |got, total| {
+        let file = install::download(&agent, &agent, &r.asset, |got, total| {
             assert!(got >= last && got <= total);
             last = got;
         })
@@ -852,12 +1204,12 @@ mod tests {
         // 没有 digest 时按 SHA256SUMS.txt 校验
         let mut by_sums = r.asset.clone();
         by_sums.sha256 = None;
-        let again = install::download(&agent, &by_sums, |_, _| {}).unwrap();
+        let again = install::download(&agent, &agent, &by_sums, |_, _| {}).unwrap();
         // 校验值对不上：不要
         let mut wrong = r.asset.clone();
         wrong.sha256 = Some([0; 32]);
         assert_eq!(
-            install::download(&agent, &wrong, |_, _| {}),
+            install::download(&agent, &agent, &wrong, |_, _| {}),
             Err(UpdateProblem::Corrupted)
         );
         for f in [file, again] {
@@ -871,6 +1223,8 @@ mod tests {
             enabled: true,
             current: "0.4.0".into(),
             channel: Channel::Prerelease,
+            source: UpdateSource::Auto,
+            mirror_url: String::new(),
             auto_check: true,
             can_install: true,
             state: UpdateState::Failed {
@@ -883,8 +1237,120 @@ mod tests {
         let v = serde_json::to_value(&st).unwrap();
         assert_eq!(v["state"], "failed");
         assert_eq!(v["channel"], "prerelease");
+        assert_eq!(v["source"], "auto");
         assert_eq!(v["autoCheck"], true);
         assert_eq!(v["problem"]["kind"], "network");
         assert_eq!(v["problem"]["detail"], "timeout");
+    }
+
+    #[test]
+    fn mirror_manifest_and_helpers() {
+        let json = r#"{
+            "schema": 1,
+            "repo": "sqlpxc/airhand",
+            "generated_at": "2026-12-26T00:00:00Z",
+            "releases": [
+                {
+                    "tag": "v0.6.0",
+                    "version": "0.6.0",
+                    "prerelease": false,
+                    "html_url": "https://github.com/sqlpxc/airhand/releases/tag/v0.6.0",
+                    "assets": [
+                        {
+                            "name": "Airhand_0.6.0_windows-x64-setup.exe",
+                            "size": 12345678,
+                            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "path": "v0.6.0/Airhand_0.6.0_windows-x64-setup.exe"
+                        },
+                        {
+                            "name": "SHA256SUMS.txt",
+                            "size": 256,
+                            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                            "path": "v0.6.0/SHA256SUMS.txt"
+                        }
+                    ]
+                }
+            ]
+        }"#;
+        let manifest: Manifest = serde_json::from_str(json).unwrap();
+        let picked = pick_from_manifest(
+            manifest,
+            "https://dl.example.com/airhand/",
+            Channel::Stable,
+            &Version::parse("0.5.0").unwrap(),
+            Some(REPO),
+            SUFFIX,
+            true,
+        )
+        .unwrap();
+        assert_eq!(picked.version, "0.6.0");
+        assert_eq!(
+            picked.asset.url,
+            "https://dl.example.com/airhand/v0.6.0/Airhand_0.6.0_windows-x64-setup.exe"
+        );
+        assert_eq!(
+            picked.asset.sums.as_deref(),
+            Some("https://dl.example.com/airhand/v0.6.0/SHA256SUMS.txt")
+        );
+        assert_eq!(picked.asset.sha256, Some([0xaa; 32]));
+        assert_eq!(
+            picked.asset.fallback_url.as_deref(),
+            Some("https://github.com/sqlpxc/airhand/releases/download/v0.6.0/Airhand_0.6.0_windows-x64-setup.exe")
+        );
+
+        let bad_schema: Manifest = serde_json::from_str(r#"{"schema":2,"releases":[]}"#).unwrap();
+        assert_eq!(
+            pick_from_manifest(
+                bad_schema,
+                "https://dl.example.com",
+                Channel::Stable,
+                &Version::parse("0.5.0").unwrap(),
+                Some(REPO),
+                SUFFIX,
+                false,
+            ),
+            None
+        );
+
+        let traversal: Manifest = serde_json::from_str(
+            r#"{"schema":1,"releases":[{"tag":"v0.6.0","prerelease":false,"assets":[{"name":"Airhand_0.6.0_windows-x64-setup.exe","size":1,"path":"../evil.exe"}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pick_from_manifest(
+                traversal,
+                "https://dl.example.com",
+                Channel::Stable,
+                &Version::parse("0.5.0").unwrap(),
+                Some(REPO),
+                SUFFIX,
+                false,
+            ),
+            None
+        );
+
+        assert_eq!(
+            normalize_mirror_url("https://dl.example.com/airhand///", false),
+            Some("https://dl.example.com/airhand".into())
+        );
+        assert_eq!(
+            normalize_mirror_url("http://dl.example.com/airhand", false),
+            None
+        );
+        assert_eq!(
+            normalize_mirror_url("http://localhost:8080/airhand/", true),
+            Some("http://localhost:8080/airhand".into())
+        );
+        assert_eq!(
+            rewrite_proxy_url(
+                "https://gh-proxy.org/",
+                "https://github.com/sqlpxc/airhand/releases/download/v0.6.0/a.exe"
+            ),
+            "https://gh-proxy.org/https://github.com/sqlpxc/airhand/releases/download/v0.6.0/a.exe"
+        );
+        assert!(is_html_content_type(Some("text/html; charset=utf-8")));
+        assert!(!is_html_content_type(Some("application/octet-stream")));
+        assert_eq!(UpdateSource::from_code("custom"), Some(UpdateSource::Custom));
+        assert_eq!(UpdateSource::from_code("bad"), None);
     }
 }

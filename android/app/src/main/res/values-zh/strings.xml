@@ -274,11 +274,22 @@
     <string name="update_channel_stable_desc">只更新到正式发布的版本（推荐）</string>
     <string name="update_channel_prerelease">预发布版</string>
     <string name="update_channel_prerelease_desc">也更新到正在测试的版本（-rc）：新功能来得早，可能不稳定。换回正式版不会降级</string>
+    <string name="update_source">更新源</string>
+    <string name="update_source_auto">自动（优先镜像）</string>
+    <string name="update_source_auto_desc">优先使用内置镜像，失败时自动回退 GitHub</string>
+    <string name="update_source_github">仅 GitHub</string>
+    <string name="update_source_github_desc">仅使用 GitHub 官方接口与下载地址</string>
+    <string name="update_source_custom">自定义镜像</string>
+    <string name="update_source_custom_desc">填写静态镜像地址或 GitHub 反代前缀</string>
+    <string name="update_mirror_url">自定义镜像地址</string>
+    <string name="update_mirror_url_empty">未设置</string>
+    <string name="update_mirror_url_hint">支持静态镜像（如 https://dl.example.com/airhand）或 gh-proxy 反代前缀（如 https://gh-proxy.org）</string>
+    <string name="update_mirror_url_invalid">请输入合法的 https:// 或 http:// 地址</string>
     <string name="update_auto">自动检查更新</string>
     <string name="update_auto_desc">打开 Airhand 时检查（最多 6 小时一次）。点了“更新”才会安装</string>
     <string name="update_found">Airhand 有新版本 %1$s</string>
     <string name="update_now">更新</string>
-    <string name="update_problem_network">连不上 GitHub（%1$s）</string>
+    <string name="update_problem_network">连不上更新服务器（%1$s）</string>
     <string name="update_problem_corrupted">下载的文件校验不对</string>
     <string name="update_problem_declined">安装被取消了</string>
     <string name="update_problem_conflict">新版本的签名和装着的不一样。请先卸载 Airhand，再从发布页面安装</string>
@@ -735,4 +746,7 @@
     <string name="shortcuts_restore_defaults">恢复默认</string>
     <string name="kb_page_fn_sym">Fn / 符号</string>
     <string name="kb_page_abc_123">ABC / 123</string>
+    <string name="kb_translucent_toggle">轻透键盘</string>
+    <string name="kb_translucent_on">已开启轻透模式</string>
+    <string name="kb_translucent_off">已恢复实色模式</string>
 </resources>

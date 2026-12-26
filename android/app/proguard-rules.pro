@@ -4,9 +4,9 @@
     native <methods>;
 }
 
-# dev.spixed.motion custom views, theme builders, keys, and enums
--keep public class dev.spixed.motion.** { *; }
--keepclassmembers enum dev.spixed.motion.** {
+# dev.spixed.atelier custom views, theme builders, keys, and enums
+-keep public class dev.spixed.atelier.** { *; }
+-keepclassmembers enum dev.spixed.atelier.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }

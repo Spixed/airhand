@@ -26,6 +26,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 
@@ -54,6 +55,23 @@ enum class UpdateChannel(val id: String) {
 
     companion object {
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: STABLE
+    }
+}
+
+/** 更新源策略 */
+enum class UpdateSource(val id: String) {
+    /** 优先使用内置镜像，失败时自动回退 GitHub（默认） */
+    AUTO("auto"),
+
+    /** 仅使用 GitHub 官方 API 与下载地址 */
+    GITHUB("github"),
+
+    /** 使用用户配置的自定义镜像或反代前缀 */
+    CUSTOM("custom"),
+    ;
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
 
@@ -113,6 +131,9 @@ data class UpdateRelease(
     val sha256: String?,
     /** 同一个发布里的 SHA256SUMS.txt */
     val sums: String?,
+    /** 镜像下载或校验失败时回退的 GitHub 原地址（仅 auto 模式下从镜像命中时填入） */
+    val fallbackUrl: String? = null,
+    val fallbackSums: String? = null,
 )
 
 /** 为什么没能更新 */
@@ -163,8 +184,35 @@ object UpdateCheck {
 
     private fun isSha256(s: String) = s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' }
 
+    /** 按设备 ABI 优先级生成候选文件名，末尾始终回退通用包 `Airhand_<版本>_<suffix>` */
+    fun assetCandidates(version: AppVersion, abis: List<String>, suffix: String = ASSET_SUFFIX): List<String> {
+        val base = "Airhand_${version}_$suffix"
+        val out = mutableListOf<String>()
+        val dot = suffix.lastIndexOf('.')
+        if (dot > 0) {
+            val stem = suffix.substring(0, dot)
+            val ext = suffix.substring(dot)
+            for (abi in abis) {
+                val clean = abi.trim()
+                if (clean.isNotEmpty()) {
+                    val name = "Airhand_${version}_$stem-$clean$ext"
+                    if (name !in out) out += name
+                }
+            }
+        }
+        out += base
+        return out
+    }
+
     /** 从 GitHub API 回答的发布列表里挑出这个通道上比 [current] 新、有 APK 的最新版本。文件必须在 [repo] 的下载地址下面 */
-    fun pick(releases: JSONArray, channel: UpdateChannel, current: AppVersion, repo: String, suffix: String = ASSET_SUFFIX): UpdateRelease? {
+    fun pick(
+        releases: JSONArray,
+        channel: UpdateChannel,
+        current: AppVersion,
+        repo: String,
+        suffix: String = ASSET_SUFFIX,
+        abis: List<String> = emptyList(),
+    ): UpdateRelease? {
         val download = "https://github.com/$repo/releases/download/"
         val pages = "https://github.com/$repo/releases/"
         var best: Pair<AppVersion, UpdateRelease>? = null
@@ -176,11 +224,12 @@ object UpdateCheck {
             val pre = r.optBoolean("prerelease") || v.prerelease
             if ((channel == UpdateChannel.STABLE && pre) || v <= current) continue
             if (best != null && v <= best.first) continue
-            val name = "Airhand_${v}_$suffix"
             val assets = r.optJSONArray("assets") ?: JSONArray()
             fun asset(n: String): JSONObject? = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
                 .firstOrNull { it.optString("name") == n && it.optString("browser_download_url").startsWith(download) }
-            val apk = asset(name) ?: continue
+            val candidates = assetCandidates(v, abis, suffix)
+            val matched = candidates.firstNotNullOfOrNull { name -> asset(name)?.let { name to it } } ?: continue
+            val (name, apk) = matched
             val html = r.optString("html_url")
             best = v to UpdateRelease(
                 version = v.toString(),
@@ -194,6 +243,95 @@ object UpdateCheck {
             )
         }
         return best?.second
+    }
+
+    /** 校验是否为合法的 `schema == 1` 更新清单 */
+    fun isValidManifest(manifest: JSONObject): Boolean =
+        manifest.optInt("schema", -1) == 1 && manifest.optJSONArray("releases") != null
+
+    /** 从镜像 `updates.json`（schema == 1）中按通道与 ABI 挑选最新版本 */
+    fun pickFromManifest(
+        manifest: JSONObject,
+        mirrorBase: String,
+        channel: UpdateChannel,
+        current: AppVersion,
+        repo: String?,
+        suffix: String = ASSET_SUFFIX,
+        abis: List<String> = emptyList(),
+        fallbackToGithub: Boolean = false,
+    ): UpdateRelease? {
+        if (!isValidManifest(manifest)) return null
+        val base = mirrorBase.trim().trimEnd('/')
+        val releases = manifest.optJSONArray("releases") ?: return null
+        val pages = repo?.let { "https://github.com/$it/releases/" }
+        val ghDownload = repo?.let { "https://github.com/$it/releases/download/" }
+        var best: Pair<AppVersion, UpdateRelease>? = null
+        for (i in 0 until releases.length()) {
+            val r = releases.optJSONObject(i) ?: continue
+            val tag = r.optString("tag")
+            val v = tag.takeIf { it.startsWith("v") }?.let { AppVersion.parse(it) } ?: continue
+            val pre = r.optBoolean("prerelease") || v.prerelease
+            if ((channel == UpdateChannel.STABLE && pre) || v <= current) continue
+            if (best != null && v <= best.first) continue
+            val assets = r.optJSONArray("assets") ?: JSONArray()
+            fun asset(n: String): JSONObject? = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
+                .firstOrNull { a ->
+                    a.optString("name") == n && safeRelativePath(a.optString("path")) != null
+                }
+            val matched = assetCandidates(v, abis, suffix).firstNotNullOfOrNull { name -> asset(name)?.let { name to it } } ?: continue
+            val (name, apk) = matched
+            val relPath = safeRelativePath(apk.optString("path")) ?: continue
+            val sumsRel = asset("SHA256SUMS.txt")?.optString("path")?.let(::safeRelativePath)
+            val rawSha = apk.optStringOrNull("sha256")?.trim()?.lowercase()
+            val html = r.optString("html_url")
+            val page = when {
+                pages != null && html.startsWith(pages) -> html
+                repo != null -> "https://github.com/$repo/releases/tag/$tag"
+                else -> "$base/$relPath"
+            }
+            best = v to UpdateRelease(
+                version = v.toString(),
+                prerelease = pre,
+                page = page,
+                assetName = name,
+                url = "$base/$relPath",
+                size = apk.optLong("size"),
+                sha256 = rawSha?.takeIf(::isSha256),
+                sums = sumsRel?.let { "$base/$it" },
+                fallbackUrl = if (fallbackToGithub && ghDownload != null) "$ghDownload$tag/$name" else null,
+                fallbackSums = if (fallbackToGithub && ghDownload != null && sumsRel != null) "${ghDownload}$tag/SHA256SUMS.txt" else null,
+            )
+        }
+        return best?.second
+    }
+
+    /** 校验并归一化镜像地址：内置镜像只允许 `https://`，自定义镜像允许 `https://` 或 `http://` */
+    fun normalizeMirrorUrl(raw: String?, allowHttp: Boolean = false): String? {
+        val trimmed = raw?.trim()?.trimEnd('/') ?: return null
+        if (trimmed.isEmpty()) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val okScheme = scheme == "https" || (allowHttp && scheme == "http")
+        if (!okScheme || uri.host.isNullOrBlank()) return null
+        return trimmed
+    }
+
+    /** 将 GitHub 下载地址改写为反代前缀形态：`<custom>/<github_url>` */
+    fun rewriteProxyUrl(customBase: String, githubUrl: String): String =
+        "${customBase.trim().trimEnd('/')}/$githubUrl"
+
+    /** 判断响应头是否为网页（防止失效镜像返回 HTML 错误页） */
+    fun isHtmlContentType(contentType: String?): Boolean {
+        val mime = contentType?.substringBefore(';')?.trim()?.lowercase() ?: return false
+        return mime == "text/html" || mime == "application/xhtml+xml"
+    }
+
+    private fun safeRelativePath(raw: String?): String? {
+        val p = raw?.trim() ?: return null
+        if (p.isEmpty() || p.startsWith("/") || p.contains("://") || p.contains('\\') || p.contains('?') || p.contains('#')) return null
+        val parts = p.split('/')
+        if (parts.any { it.isEmpty() || it == "." || it == ".." }) return null
+        return p
     }
 
     /** SHA256SUMS.txt（`sha256sum` 的输出）里 [name] 的校验值 */
@@ -235,7 +373,7 @@ class Updater(context: Context, private val settings: SettingsStore) {
     }
 
     /** 这个构建有更新源 */
-    val enabled: Boolean get() = REPO != null
+    val enabled: Boolean get() = REPO != null || MIRROR != null
 
     /** 能自己装新版本：发布版（调试版的包名多了 .debug，发布的 APK 是另一个应用） */
     val canInstall: Boolean get() = app.packageName == RELEASE_PACKAGE
@@ -263,27 +401,32 @@ class Updater(context: Context, private val settings: SettingsStore) {
      * `auto`：定时的自动检查，找到了新版本首页提示一次（[announce]）
      */
     fun check(manual: Boolean = true, auto: Boolean = false) {
-        val repo = REPO ?: return
+        if (!enabled) return
         if (_state.value.busy) return
         val before = _state.value
         val channel = settings.value.updateChannel
+        val source = settings.value.updateSource
+        val mirrorUrl = settings.value.updateMirrorUrl
         lastWasAuto = auto
         _state.value = UpdateState.Checking
         job = scope.launch {
             try {
-                val found = UpdateCheck.pick(releases(repo, channel), channel, CURRENT, repo)
-                Log.i(TAG, if (found != null) "version ${found.version} is available" else "Airhand is up to date (${channel.id})")
-                // 检查期间换了通道：按新的通道再查一次
-                if (settings.value.updateChannel != channel) {
+                val found = resolveRelease(source, mirrorUrl, channel, Build.SUPPORTED_ABIS.toList())
+                Log.i(TAG, if (found != null) "version ${found.version} is available (${source.id})" else "Airhand is up to date (${channel.id}, ${source.id})")
+                // 检查期间换了通道或更新源：按新的设置再查一次
+                if (settings.value.updateChannel != channel ||
+                    settings.value.updateSource != source ||
+                    settings.value.updateMirrorUrl != mirrorUrl
+                ) {
                     _state.value = before
                     check(manual, auto)
                     return@launch
                 }
                 _state.value = if (found != null) UpdateState.Available(found) else UpdateState.UpToDate
             } catch (e: Exception) {
-                // 网络错误（IOException）、GitHub 的回答不对（JSONException）……都不能让应用崩溃
+                // 网络错误（IOException）、JSON 解析失败等都不能让应用崩溃
                 Log.w(TAG, "checking for updates failed: $e")
-                val detail = if (e is IOException) describe(e) else "unexpected answer from GitHub"
+                val detail = if (e is IOException) describe(e) else "unexpected answer from update server"
                 val keep = !manual && (before is UpdateState.Available || before == UpdateState.UpToDate)
                 _state.value = if (keep) before else UpdateState.Failed(UpdateProblem.Network(detail), null)
             }
@@ -292,6 +435,12 @@ class Updater(context: Context, private val settings: SettingsStore) {
 
     /** 换了通道（设置已经改了）：检查过的话按新的通道再查一次 */
     fun channelChanged() {
+        if (_state.value.busy) return
+        if (_state.value != UpdateState.Idle || settings.value.checkUpdates) check(manual = false)
+    }
+
+    /** 换了更新源或自定义镜像地址：检查过的话按新的源再查一次 */
+    fun sourceChanged() {
         if (_state.value.busy) return
         if (_state.value != UpdateState.Idle || settings.value.checkUpdates) check(manual = false)
     }
@@ -337,8 +486,9 @@ class Updater(context: Context, private val settings: SettingsStore) {
 
     /** 在浏览器里打开发布页面（找到了新版本时是它的页面） */
     fun openPage(context: Context) {
-        val repo = REPO ?: return
-        val url = _state.value.release?.page ?: "https://github.com/$repo/releases"
+        val url = _state.value.release?.page
+            ?: REPO?.let { "https://github.com/$it/releases" }
+            ?: return
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure { Log.w(TAG, "can't open $url: $it") }
@@ -346,24 +496,91 @@ class Updater(context: Context, private val settings: SettingsStore) {
 
     // ───────────── 网络 ─────────────
 
-    private fun open(url: String, accept: String? = null): HttpURLConnection {
+    private fun open(url: String, accept: String? = null, connectTimeoutMs: Int = 20_000, readTimeoutMs: Int = 60_000): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 20_000
-        // 一分钟收不到数据算断了（下载不限总时长）
-        c.readTimeout = 60_000
+        c.connectTimeout = connectTimeoutMs
+        c.readTimeout = readTimeoutMs
         c.instanceFollowRedirects = true
         c.setRequestProperty("User-Agent", "Airhand/${BuildConfig.VERSION_NAME} (android)")
         accept?.let { c.setRequestProperty("Accept", it) }
         return c
     }
 
-    private fun HttpURLConnection.text(limit: Int): String {
+    private fun HttpURLConnection.text(limit: Int, rejectHtml: Boolean = false): String {
         val code = responseCode
         if (code !in 200..299) throw HttpError(code)
+        if (rejectHtml && UpdateCheck.isHtmlContentType(contentType)) throw IOException("unexpected HTML response")
         return inputStream.use { s ->
             val bytes = s.readNBytesCompat(limit + 1)
             if (bytes.size > limit) throw IOException("answer too large")
             String(bytes, Charsets.UTF_8)
+        }
+    }
+
+    private fun fetchManifest(base: String): JSONObject? {
+        val c = open("$base/updates.json", "application/json", connectTimeoutMs = MIRROR_TIMEOUT_MS, readTimeoutMs = MIRROR_TIMEOUT_MS)
+        return try {
+            val text = c.text(4 shl 20, rejectHtml = true)
+            val obj = JSONObject(text)
+            obj.takeIf { UpdateCheck.isValidManifest(it) }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun resolveRelease(source: UpdateSource, customRaw: String, channel: UpdateChannel, abis: List<String>): UpdateRelease? {
+        return when (source) {
+            UpdateSource.GITHUB -> {
+                val repo = REPO ?: throw IOException("GitHub update repository is not configured")
+                UpdateCheck.pick(releases(repo, channel), channel, CURRENT, repo, abis = abis)
+            }
+            UpdateSource.AUTO -> {
+                val mirror = MIRROR
+                if (mirror != null) {
+                    val manifest = runCatching { fetchManifest(mirror) }
+                        .onFailure { Log.w(TAG, "mirror manifest check failed, falling back to GitHub: $it") }
+                        .getOrNull()
+                    if (manifest != null) {
+                        return UpdateCheck.pickFromManifest(
+                            manifest,
+                            mirrorBase = mirror,
+                            channel = channel,
+                            current = CURRENT,
+                            repo = REPO,
+                            abis = abis,
+                            fallbackToGithub = REPO != null,
+                        )
+                    }
+                }
+                val repo = REPO ?: throw IOException("mirror unavailable and GitHub repository is not configured")
+                UpdateCheck.pick(releases(repo, channel), channel, CURRENT, repo, abis = abis)
+            }
+            UpdateSource.CUSTOM -> {
+                val custom = UpdateCheck.normalizeMirrorUrl(customRaw, allowHttp = true)
+                    ?: throw IOException("invalid custom mirror URL")
+                val manifest = runCatching { fetchManifest(custom) }
+                    .onFailure { Log.i(TAG, "custom mirror has no schema=1 manifest, trying gh-proxy mode: $it") }
+                    .getOrNull()
+                if (manifest != null) {
+                    return UpdateCheck.pickFromManifest(
+                        manifest,
+                        mirrorBase = custom,
+                        channel = channel,
+                        current = CURRENT,
+                        repo = REPO,
+                        abis = abis,
+                        fallbackToGithub = false,
+                    )
+                }
+                val repo = REPO ?: throw IOException("custom mirror has no valid updates.json")
+                val picked = UpdateCheck.pick(releases(repo, channel), channel, CURRENT, repo, abis = abis) ?: return null
+                picked.copy(
+                    url = UpdateCheck.rewriteProxyUrl(custom, picked.url),
+                    sums = picked.sums?.let { UpdateCheck.rewriteProxyUrl(custom, it) },
+                    fallbackUrl = null,
+                    fallbackSums = null,
+                )
+            }
         }
     }
 
@@ -385,12 +602,23 @@ class Updater(context: Context, private val settings: SettingsStore) {
         }
     }
 
-    /** 下载 APK，边下边算 SHA-256，对不上就不要 */
+    /** 下载 APK，边下边算 SHA-256，对不上就不要；auto 模式下镜像失败或校验失败自动回退 GitHub 原地址一次 */
     private fun download(r: UpdateRelease): File {
-        val expected = r.sha256 ?: r.sums?.let { url ->
-            val c = open(url)
+        return try {
+            downloadFrom(r, r.url, r.sums)
+        } catch (e: Exception) {
+            val fallbackUrl = r.fallbackUrl ?: throw e
+            Log.w(TAG, "mirror download failed ($e), falling back to GitHub")
+            _state.value = UpdateState.Downloading(r, 0, r.size)
+            downloadFrom(r, fallbackUrl, r.fallbackSums ?: r.sums)
+        }
+    }
+
+    private fun downloadFrom(r: UpdateRelease, url: String, sumsUrl: String?): File {
+        val expected = r.sha256 ?: sumsUrl?.let { sUrl ->
+            val c = open(sUrl)
             try {
-                UpdateCheck.sumOf(c.text(1 shl 20), r.assetName)
+                UpdateCheck.sumOf(c.text(1 shl 20, rejectHtml = true), r.assetName)
             } finally {
                 c.disconnect()
             }
@@ -398,10 +626,11 @@ class Updater(context: Context, private val settings: SettingsStore) {
         dir.deleteRecursively()
         dir.mkdirs()
         val file = File(dir, r.assetName)
-        val c = open(r.url)
+        val c = open(url)
         try {
             val code = c.responseCode
             if (code !in 200..299) throw HttpError(code)
+            if (UpdateCheck.isHtmlContentType(c.contentType)) throw IOException("unexpected HTML response")
             val total = c.contentLengthLong.takeIf { it > 0 } ?: r.size
             if (total > MAX_SIZE) throw Corrupt()
             val md = MessageDigest.getInstance("SHA-256")
@@ -432,6 +661,9 @@ class Updater(context: Context, private val settings: SettingsStore) {
                 throw Corrupt()
             }
             return file
+        } catch (e: Exception) {
+            file.delete()
+            throw e
         } finally {
             c.disconnect()
         }
@@ -517,12 +749,16 @@ class Updater(context: Context, private val settings: SettingsStore) {
 
         const val ACTION_INSTALL_RESULT = "app.airhand.android.UPDATE_INSTALLED"
         private const val AUTO_EVERY_MS = 6 * 3600 * 1000L
+        private const val MIRROR_TIMEOUT_MS = 8_000
 
         /** APK 不会有这么大：超过了就不是它 */
         private const val MAX_SIZE = 512L shl 20
 
-        /** 更新源：构建时的 AIRHAND_UPDATE_REPO，没有设置（或者格式不对）时为 null：不检查更新 */
+        /** 更新源：构建时的 AIRHAND_UPDATE_REPO，没有设置（或者格式不对）时为 null */
         val REPO: String? = BuildConfig.UPDATE_REPO.trim().takeIf { UpdateCheck.validRepo(it) }
+
+        /** 构建期默认镜像地址（只允许 https://），未设置或非法时为 null */
+        val MIRROR: String? = UpdateCheck.normalizeMirrorUrl(BuildConfig.UPDATE_MIRROR, allowHttp = false)
 
         /** 现在的版本 */
         val CURRENT: AppVersion = AppVersion.parse(BuildConfig.VERSION_NAME) ?: AppVersion(0, 0, 0, emptyList())

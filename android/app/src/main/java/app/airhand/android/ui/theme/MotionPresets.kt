@@ -4,15 +4,15 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import app.airhand.android.core.ThemeMode
-import dev.spixed.motion.ComponentTheme
-import dev.spixed.motion.MotionSpec
-import dev.spixed.motion.MotionTheme
+import dev.spixed.atelier.ComponentTheme
+import dev.spixed.atelier.MotionSpec
+import dev.spixed.atelier.MotionTheme
 import kotlin.math.roundToInt
 
 /**
  * 「晴湾」配色锚点与「明快」动效基准。
  *
- * 亮/暗语义色板驱动 `dev.spixed.motion` 原生 Views 与全部远程会话原生组件，
+ * 亮/暗语义色板驱动 `dev.spixed.atelier` 原生 Views 与全部远程会话原生组件，
  * 确保主界面与远控会话保持完全一致的色温与节奏。
  */
 object QingwanPalette {
@@ -175,6 +175,7 @@ object MotionPresets {
             .color(ComponentTheme.Color.FIELD_ACCENT, scheme.accent)
             .color(ComponentTheme.Color.NOTICE_SURFACE, scheme.noticeSurface)
             .color(ComponentTheme.Color.NOTICE_TEXT_COLOR, scheme.noticeText)
+            .color(ComponentTheme.Color.DESTRUCTIVE, scheme.danger)
             .color(ComponentTheme.Color.FLYOUT_VEIL, QingwanPalette.withAlpha(0xFF000000.toInt(), if (scheme.dark) 0.50f else 0.18f))
             .build()
 

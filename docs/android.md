@@ -1,15 +1,17 @@
-# Android (phones / tablets / TVs)
+# Android (phones / tablets)
 
 [← Back to README](../README.md) · [简体中文](android.zh-CN.md)
 
-One APK (`android/`, see [building](building.md#android-apk)) for phones, tablets and TVs. The same app shows a different interface depending on how it's opened:
+Requires **Android 12+** (`minSdk 31`, `android/`, see [building](building.md#android-apk)). Releases publish four APKs so you can pick the smallest build for your device:
 
-| Opened from | Interface | What it does |
+| File | Architecture | Notes |
 |---|---|---|
-| A phone / tablet home screen | Phone interface (three tabs) | **Control others**: watch and operate computers or other phones<br>**Be controlled**: share this phone's screen so others can watch and operate it |
-| A TV home screen (Android TV / Google TV / TV boxes) | TV interface, everything works with the remote | **Watch only** (computers or phones); no control, can't be controlled |
+| `Airhand_<version>_android-arm64-v8a.apk` | `arm64-v8a` | Recommended for most modern phones and tablets |
+| `Airhand_<version>_android.apk` | `universal` | Universal APK containing all ABIs (pick this if unsure) |
+| `Airhand_<version>_android-armeabi-v7a.apk` | `armeabi-v7a` | Older 32-bit ARM devices (in Release **Assets**) |
+| `Airhand_<version>_android-x86_64.apk` | `x86_64` | x86_64 emulators / tablets (in Release **Assets**) |
 
-On a TV, the phone entry point also switches to the TV interface.
+The phone / tablet interface has three tabs: **Control others** (watch and operate computers or other phones) and **Be controlled** (share this device's screen so others can watch and operate it). In-app updates automatically prefer the APK matching `Build.SUPPORTED_ABIS` and fall back to the universal `android.apk`.
 
 ## Phone: Remote
 
@@ -109,7 +111,8 @@ Settings come in categories, each showing its main settings underneath; tap one 
 Like on computers, Airhand checks GitHub Releases ([Spixed/airhand](https://github.com/Spixed/airhand/releases)) for new versions. The options are in Settings → About & data (on TVs, at the bottom of Settings):
 
 - **Update channel**: **Stable** (the default) only updates to released versions; **Pre-release** also updates to versions being tested (`-rc.N`). Updates only go forward; switching back to stable doesn't downgrade
-- **Check automatically** (on by default): when Airhand opens, at most every 6 hours. When there's a new version, the phone's home screen says so once (tap Update to install it), and the TV shows it on the Settings button
+- **Update source**: **Auto** (default, prefers built-in mirror and falls back to GitHub), **GitHub only**, or **Custom mirror** (static `updates.json` mirror or `gh-proxy`-style prefix). Auto updates match your device's ABI (`Build.SUPPORTED_ABIS`) first and fall back to `android.apk`
+- **Check automatically** (on by default): when Airhand opens, at most every 6 hours. When there's a new version, the phone's home screen says so once (tap Update to install it)
 - **Installing**: tap "Update to vX.Y.Z" to download the APK, which is checked against the SHA-256 GitHub records and handed to the system installer. The system asks once (the first time it also asks you to allow Airhand to "install unknown apps"; from Android 12, it may stop asking once Airhand has updated itself). Installing closes Airhand, ending remote sessions and screen sharing; open it again afterwards
 - The new APK must be signed with the same key as the installed one (released APKs always are); a copy you built with another key can't be updated over, and you're told to uninstall first and install from the release page. Debug builds (package name ending in `.debug`) don't update themselves and just open the release page
 - Only released APKs check for updates; your own builds have no update options by default, see [Building → Updates](building.md#updates)

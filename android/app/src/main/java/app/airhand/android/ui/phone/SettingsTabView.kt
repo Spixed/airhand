@@ -27,7 +27,9 @@ import app.airhand.android.core.Quality
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.ThemeMode
 import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.UpdateCheck
 import app.airhand.android.core.UpdateProblem
+import app.airhand.android.core.UpdateSource
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.OrientationMode
 import app.airhand.android.data.SavedDevice
@@ -43,15 +45,15 @@ import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
-import dev.spixed.motion.ChoiceRail
-import dev.spixed.motion.CollapsiblePane
-import dev.spixed.motion.ComponentTheme
-import dev.spixed.motion.EntryField
-import dev.spixed.motion.FormSheet
-import dev.spixed.motion.LensButton
-import dev.spixed.motion.Level
-import dev.spixed.motion.OptionRow
-import dev.spixed.motion.Pane
+import dev.spixed.atelier.ChoiceRail
+import dev.spixed.atelier.CollapsiblePane
+import dev.spixed.atelier.ComponentTheme
+import dev.spixed.atelier.EntryField
+import dev.spixed.atelier.FormSheet
+import dev.spixed.atelier.LensButton
+import dev.spixed.atelier.Level
+import dev.spixed.atelier.OptionRow
+import dev.spixed.atelier.Pane
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -59,7 +61,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
- * 「设置」页原生 View（使用 `dev.spixed.motion`）。
+ * 「设置」页原生 View（使用 `dev.spixed.atelier`）。
  * - 默认画质：3×2 等宽预设网格 + 码率滑杆 + 可折叠「自定义画质参数」（分辨率 3+2 等宽、帧率单行 ChoiceRail、自适应开关、编码格式单行等宽）。
  * - 画面与显示：2×2 等宽方向网格 + 顶部状态信息开关。
  * - 宽屏（`>= 600dp`）：自动切换双列 Bento 自适应布局，旋转不丢状态、不重建控件。
@@ -88,6 +90,7 @@ internal class SettingsTabView(
 
     private var isDraggingSlider = false
     private var isWideLayout = false
+    private var constrainSingleColumn = false
     private var lastDynamicUpdateKey: Any? = null
 
     private val cards = mutableListOf<Pane>()
@@ -104,7 +107,7 @@ internal class SettingsTabView(
     private lateinit var headerBar: LinearLayout
     private lateinit var headerDivider: View
     private lateinit var pageTitle: TextView
-    private lateinit var bodySlot: LinearLayout
+    private lateinit var bodySlot: NativeUi.MaxWidthLinearLayout
 
     // 卡片块引用（供宽窄屏切换无损重排）
     private lateinit var themeCard: Pane
@@ -185,6 +188,9 @@ internal class SettingsTabView(
     private var updateNotesDivider: View? = null
     private var updateNotesRow: ActionRowRef? = null
     private var updateChannelRow: ActionRowRef? = null
+    private var updateSourceRow: ActionRowRef? = null
+    private var updateMirrorDivider: View? = null
+    private var updateMirrorRow: ActionRowRef? = null
     private var updateAutoSwitch: SwitchRowRef? = null
 
     init {
@@ -218,6 +224,7 @@ internal class SettingsTabView(
         }
 
         container.orientation = LinearLayout.VERTICAL
+        container.gravity = Gravity.CENTER_HORIZONTAL
         container.clipChildren = true
         container.clipToPadding = true
         container.setPadding(0, 0, 0, NativeUi.dp(context, 32f))
@@ -232,9 +239,10 @@ internal class SettingsTabView(
         bindValues()
     }
 
-    fun setWideLayout(wide: Boolean) {
-        if (wide == isWideLayout) return
-        isWideLayout = wide
+    fun setLayoutMode(twoColumn: Boolean, constrainSingle: Boolean) {
+        if (twoColumn == isWideLayout && constrainSingle == constrainSingleColumn) return
+        isWideLayout = twoColumn
+        constrainSingleColumn = constrainSingle
         rebuildBodyLayout()
     }
 
@@ -247,7 +255,7 @@ internal class SettingsTabView(
         headerBar.addView(pageTitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         headerBar.addView(headerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
 
-        bodySlot = LinearLayout(ctx).apply {
+        bodySlot = NativeUi.MaxWidthLinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
@@ -773,6 +781,14 @@ internal class SettingsTabView(
                 showUpdateChannelSheet()
             }.also { aboutCol.addView(it.root) }
             aboutCol.addView(createDivider())
+            updateSourceRow = createActionRow(ctx.getString(R.string.update_source), "") {
+                showUpdateSourceSheet()
+            }.also { aboutCol.addView(it.root) }
+            updateMirrorDivider = createDivider().also { aboutCol.addView(it) }
+            updateMirrorRow = createActionRow(ctx.getString(R.string.update_mirror_url), "") {
+                showUpdateMirrorSheet()
+            }.also { aboutCol.addView(it.root) }
+            aboutCol.addView(createDivider())
             updateAutoSwitch = createSwitchRow(ctx.getString(R.string.update_auto), ctx.getString(R.string.update_auto_desc)) { v ->
                 app.updateSettings { it.copy(checkUpdates = v) }
             }.also { aboutCol.addView(it.root) }
@@ -804,6 +820,7 @@ internal class SettingsTabView(
             }
 
         if (isWideLayout) {
+            bodySlot.maxWidthPx = 0
             bodySlot.orientation = LinearLayout.HORIZONTAL
             bodySlot.setPadding(dp(16f), dp(4f), dp(16f), 0)
             val leftCol = LinearLayout(context).apply {
@@ -849,6 +866,7 @@ internal class SettingsTabView(
             })
             bodySlot.addView(rightCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         } else {
+            bodySlot.maxWidthPx = if (constrainSingleColumn) dp(680f) else 0
             val h = dp(16f)
             bodySlot.orientation = LinearLayout.VERTICAL
             bodySlot.setPadding(0, 0, 0, 0)
@@ -1080,6 +1098,11 @@ internal class SettingsTabView(
             updateNotesDivider?.visibility = if (showNotes) View.VISIBLE else View.GONE
             updateNotesRow?.root?.visibility = if (showNotes) View.VISIBLE else View.GONE
             updateChannelRow?.subTv?.text = updateChannelName(ctx, s.updateChannel)
+            updateSourceRow?.subTv?.text = updateSourceName(ctx, s.updateSource)
+            val showMirror = s.updateSource == UpdateSource.CUSTOM
+            updateMirrorDivider?.visibility = if (showMirror) View.VISIBLE else View.GONE
+            updateMirrorRow?.root?.visibility = if (showMirror) View.VISIBLE else View.GONE
+            updateMirrorRow?.subTv?.text = s.updateMirrorUrl.ifBlank { ctx.getString(R.string.update_mirror_url_empty) }
             updateAutoSwitch?.let { setSwitchChecked(it.row, s.checkUpdates) }
         }
 
@@ -1347,6 +1370,73 @@ internal class SettingsTabView(
             }
             NativeUi.styleOptionCard(row, scheme, theme)
         }
+        sheet.show()
+    }
+
+    private fun showUpdateSourceSheet() {
+        val ctx = context
+        val sheet = FormSheet(rootHost, theme, ctx.getString(R.string.update_source), scheme.surface, scheme.textPrimary, scheme.accent)
+        sheet.fitContent(true)
+        NativeUi.applyOptionCardToSheet(sheet, scheme, theme)
+        UpdateSource.entries.forEach { src ->
+            val row = sheet.option(updateSourceName(ctx, src), OptionRow.Kind.RADIO, s.updateSource == src) {
+                app.updateSettings { it.copy(updateSource = src) }
+                sheet.dismiss()
+            }
+            NativeUi.styleOptionCard(row, scheme, theme)
+        }
+        sheet.show()
+    }
+
+    private fun showUpdateMirrorSheet() {
+        val ctx = context
+        val dp = { v: Float -> NativeUi.dp(ctx, v) }
+        val sheet = FormSheet(rootHost, theme, ctx.getString(R.string.update_mirror_url), scheme.surface, scheme.textPrimary, scheme.accent)
+        sheet.fitContent(true)
+        val content = sheet.content()
+        val field = EntryField(ctx).apply {
+            applyTheme(theme)
+            palette(scheme.surfaceRaised, scheme.textPrimary, scheme.accent)
+            input().apply {
+                setText(s.updateMirrorUrl)
+                setSelection(s.updateMirrorUrl.length)
+                hint = "https://dl.example.com/airhand"
+                setHintTextColor(QingwanPalette.withAlpha(scheme.textSecondary, 0.72f))
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                isSingleLine = true
+            }
+        }
+        content.addView(field, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val helper = NativeUi.makeText(ctx, ctx.getString(R.string.update_mirror_url_hint), 12f, scheme.textSecondary)
+        helper.setPadding(dp(4f), dp(6f), dp(4f), dp(16f))
+        content.addView(helper)
+        val btns = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val cancelBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.cancel), scheme, theme, NativeUi.ButtonStyle.SECONDARY) {
+            sheet.dismiss()
+        }
+        val saveBtn = NativeUi.makeButton(ctx, ctx.getString(R.string.save), scheme, theme, NativeUi.ButtonStyle.PRIMARY) {
+            val raw = field.input().text?.toString().orEmpty().trim()
+            if (raw.isEmpty()) {
+                app.updateSettings { it.copy(updateMirrorUrl = "") }
+                sheet.dismiss()
+                return@makeButton
+            }
+            val normalized = UpdateCheck.normalizeMirrorUrl(raw, allowHttp = true)
+            if (normalized == null) {
+                helper.text = ctx.getString(R.string.update_mirror_url_invalid)
+                helper.setTextColor(scheme.danger)
+                return@makeButton
+            }
+            app.updateSettings { it.copy(updateMirrorUrl = normalized) }
+            sheet.dismiss()
+        }
+        btns.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        btns.addView(cancelBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8f) })
+        btns.addView(saveBtn)
+        content.addView(btns)
         sheet.show()
     }
 

@@ -88,18 +88,62 @@ final class UpdateTests: XCTestCase {
         for bad in ["", "airhand", "/airhand", "sqlpxc/", "a/b/c", "a b/c"] { XCTAssertFalse(UpdateCheck.validRepo(bad), bad) }
     }
 
-    /// 更新的设置：默认正式版、自动检查；旧的设置文件里没有也读得出；认不出来的通道当作正式版
+    /// 更新的设置：默认正式版、自动镜像、自动检查；旧的设置文件里没有也读得出；认不出来的枚举回退默认值
     func testSettings() throws {
         let def = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
         XCTAssertEqual(def.updateChannel, "stable")
+        XCTAssertEqual(def.updateSource, "auto")
+        XCTAssertEqual(def.updateMirrorUrl, "")
         XCTAssertTrue(def.checkUpdates)
         var s = AppSettings()
         s.updateChannel = "prerelease"
+        s.updateSource = "custom"
+        s.updateMirrorUrl = "https://dl.example.com/airhand"
         s.checkUpdates = false
         let back = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(s))
         XCTAssertEqual(back.updateChannel, "prerelease")
+        XCTAssertEqual(back.updateSource, "custom")
+        XCTAssertEqual(back.updateMirrorUrl, "https://dl.example.com/airhand")
         XCTAssertFalse(back.checkUpdates)
-        let odd = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"updateChannel":"beta"}"#.utf8))
+        let odd = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"updateChannel":"beta","updateSource":"ftp","updateMirrorUrl":"https://dl.example.com/airhand/"}"#.utf8))
         XCTAssertEqual(odd.updateChannel, "stable")
+        XCTAssertEqual(odd.updateSource, "auto")
+        XCTAssertEqual(odd.updateMirrorUrl, "https://dl.example.com/airhand")
+    }
+
+    func testManifestAndMirrorHelpers() {
+        let manifest: JSON = [
+            "schema": 1,
+            "repo": repo,
+            "releases": [[
+                "tag": "v0.6.0",
+                "version": "0.6.0",
+                "prerelease": false,
+                "html_url": "https://github.com/\(repo)/releases/tag/v0.6.0",
+                "assets": [[
+                    "name": "Airhand_0.6.0_ios-unsigned.ipa",
+                    "size": 12_345_678,
+                    "sha256": String(repeating: "a", count: 64),
+                    "path": "v0.6.0/Airhand_0.6.0_ios-unsigned.ipa",
+                ]],
+            ]],
+        ]
+        let picked = UpdateCheck.pickFromManifest(manifest, mirrorBase: "https://dl.example.com/airhand/", channel: .stable, current: v("0.5.0"), repo: repo)!
+        XCTAssertEqual(picked.version, "0.6.0")
+        XCTAssertEqual(picked.page, "https://github.com/\(repo)/releases/tag/v0.6.0")
+
+        let noRepoPicked = UpdateCheck.pickFromManifest(manifest, mirrorBase: "https://dl.example.com/airhand/", channel: .stable, current: v("0.5.0"), repo: nil)!
+        XCTAssertEqual(noRepoPicked.page, "https://dl.example.com/airhand/v0.6.0/Airhand_0.6.0_ios-unsigned.ipa")
+
+        XCTAssertNil(UpdateCheck.pickFromManifest(["schema": 2, "releases": []], mirrorBase: "https://dl.example.com", channel: .stable, current: v("0.5.0"), repo: repo))
+        let traversal: JSON = ["schema": 1, "releases": [["tag": "v0.6.0", "prerelease": false, "assets": [["name": "Airhand_0.6.0_ios-unsigned.ipa", "path": "../evil.ipa"]]]]]
+        XCTAssertNil(UpdateCheck.pickFromManifest(traversal, mirrorBase: "https://dl.example.com", channel: .stable, current: v("0.5.0"), repo: repo))
+
+        XCTAssertEqual(UpdateCheck.normalizeMirrorUrl("https://dl.example.com/airhand///"), "https://dl.example.com/airhand")
+        XCTAssertNil(UpdateCheck.normalizeMirrorUrl("http://dl.example.com/airhand", allowHttp: false))
+        XCTAssertEqual(UpdateCheck.normalizeMirrorUrl("http://localhost:8080/airhand/", allowHttp: true), "http://localhost:8080/airhand")
+        XCTAssertEqual(UpdateCheck.rewriteProxyUrl("https://gh-proxy.org/", "https://github.com/a/b/c.ipa"), "https://gh-proxy.org/https://github.com/a/b/c.ipa")
+        XCTAssertTrue(UpdateCheck.isHtmlContentType("text/html; charset=utf-8"))
+        XCTAssertFalse(UpdateCheck.isHtmlContentType("application/json"))
     }
 }

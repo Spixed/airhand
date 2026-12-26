@@ -947,8 +947,11 @@ struct NavKeysBar: View {
 
 /// 底部键盘面板（对齐 Android NativeKeyboardView.kt）：
 /// - IME 模式：横向可滚动基础键 + AppSettings.shortcuts 快捷条，右侧固定「PC 键盘切换」与「收起」双图标钮；
-/// - PC 键盘模式：左右并排跟手滑动双页（ABC/123 ↔ Fn/符号，零淡入淡出），支持组合键锁定与 Shift 符号联动；
-/// - 全区域实色 + 完整消费触摸，绝不透传到底层画布。
+/// - PC 键盘模式：
+///   - 可用宽度 >= 680pt 且可用高度 >= 480pt 时自动切换为单页 6 行标准 ANSI/75% 物理键盘（隐藏翻页钮）；
+///   - 窄屏保持左右并排跟手滑动双页（ABC/123 ↔ Fn/符号，零淡入淡出）；
+///   - 顶栏提供轻透模式切换图标钮（默认 100% 实色，开启后约 80% alpha 纯色，零模糊）；
+/// - 全区域完整消费触摸，绝不透传到底层画布。
 struct KeyboardBottomPanel: View {
     @Bindable var app: AppModel
     let session: RemoteSession
@@ -956,9 +959,18 @@ struct KeyboardBottomPanel: View {
     @Bindable var keyboard: KeyboardState
     let onSelectMode: (KeyboardPanelMode) -> Void
     let onClose: () -> Void
+    var onToggleTranslucent: ((Bool) -> Void)? = nil
 
     var body: some View {
-        let contentH: CGFloat = ui.isLandscape ? 176 : 244
+        let size = ui.viewportSize.width > 0 ? ui.viewportSize : UIScreen.main.bounds.size
+        let isPcMode = ui.keyboardMode == .pcKeyboard || ui.keyboardMode == .shortcuts
+        let translucent = isPcMode && app.settings.keyboardTranslucent
+        let contentH = PcKeyboardLayout.panelHeight(
+            width: size.width,
+            height: size.height,
+            landscape: ui.isLandscape,
+            hasShortcuts: !app.settings.shortcuts.isEmpty
+        )
 
         VStack(spacing: 0) {
             if ui.keyboardMode == .ime, !keyboard.composing.isEmpty {
@@ -996,7 +1008,16 @@ struct KeyboardBottomPanel: View {
                     PcKeyboardSwipeView(
                         os: session.os,
                         keyboard: keyboard,
+                        shortcuts: app.settings.shortcuts,
                         landscape: ui.isLandscape,
+                        availableWidth: size.width,
+                        availableHeight: size.height,
+                        translucent: translucent,
+                        onToggleTranslucent: {
+                            let next = !app.settings.keyboardTranslucent
+                            app.settings.keyboardTranslucent = next
+                            onToggleTranslucent?(next)
+                        },
                         onSwitchIme: { onSelectMode(.ime) },
                         onClose: onClose,
                     )
@@ -1005,7 +1026,7 @@ struct KeyboardBottomPanel: View {
                     EmptyView()
                 }
             }
-            .background(KeyPalette.panelBg)
+            .background(isPcMode ? Color.clear : KeyPalette.panelBg)
             .contentShape(Rectangle())
         }
         .preferredColorScheme(.dark)
@@ -1146,17 +1167,25 @@ private struct PcKeyDef: Identifiable {
 
 private struct KeyCapButtonStyle: ButtonStyle {
     var corner: CGFloat = 7
+    var translucent: Bool = false
+    var active: Bool = false
     var onPress: (Bool) -> Void
 
     func makeBody(configuration: Configuration) -> some View {
+        let fill: Color = (configuration.isPressed || active)
+            ? KeyPalette.keyPressed
+            : (translucent ? KeyPalette.keyBg.opacity(0.84) : KeyPalette.keyBg)
+        let stroke: Color = (configuration.isPressed || active)
+            ? KeyPalette.blueAccent
+            : KeyPalette.panelBorder
         configuration.label
             .background(
                 RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .fill(configuration.isPressed ? KeyPalette.keyPressed : KeyPalette.keyBg)
+                    .fill(fill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .stroke(configuration.isPressed ? KeyPalette.blueAccent : KeyPalette.panelBorder, lineWidth: 1)
+                    .stroke(stroke, lineWidth: 1)
             )
             .onChange(of: configuration.isPressed) { _, next in
                 onPress(next)
@@ -1168,6 +1197,9 @@ private struct PcKeyButton: View {
     let def: PcKeyDef
     let shifted: Bool
     let height: CGFloat
+    var translucent: Bool = false
+    var active: Bool = false
+    var fullLayout: Bool = false
     let onFire: () -> Void
 
     @State private var isPressed = false
@@ -1187,17 +1219,17 @@ private struct PcKeyButton: View {
                     let secondary = shifted ? def.label : def.sub
                     VStack(spacing: 0) {
                         Text(secondary)
-                            .font(.system(size: 9))
-                            .foregroundStyle(isPressed ? .white : KeyPalette.muted)
+                            .font(.system(size: fullLayout ? 9.5 : 9))
+                            .foregroundStyle((isPressed || active) ? .white : KeyPalette.muted)
                             .lineLimit(1)
                         Text(primary)
-                            .font(.system(size: 11.5, weight: .bold))
+                            .font(.system(size: fullLayout ? 12 : 11.5, weight: .bold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                     }
                 } else {
                     Text(primary)
-                        .font(.system(size: primary.count >= 4 ? 10 : 12.5, weight: .bold))
+                        .font(.system(size: primary.count >= 4 ? (fullLayout ? 11 : 10) : (fullLayout ? 13.5 : 12.5), weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
@@ -1208,7 +1240,7 @@ private struct PcKeyButton: View {
             .frame(height: height)
             .contentShape(Rectangle())
         }
-        .buttonStyle(KeyCapButtonStyle { next in isPressed = next })
+        .buttonStyle(KeyCapButtonStyle(translucent: translucent, active: active) { next in isPressed = next })
         .task(id: isPressed) {
             guard isPressed else { return }
             didRepeat = false
@@ -1223,11 +1255,16 @@ private struct PcKeyButton: View {
     }
 }
 
-/// 真正左右并排跟手滑动双页 PC 键盘（零淡入淡出，alpha 始终 1）
+/// 大屏单页 6 行 ANSI/75% 标准物理键盘 + 窄屏左右并排跟手滑动双页 PC 键盘（零淡入淡出，零模糊）
 private struct PcKeyboardSwipeView: View {
     let os: OsKind
     @Bindable var keyboard: KeyboardState
+    let shortcuts: [ShortcutItem]
     let landscape: Bool
+    let availableWidth: CGFloat
+    let availableHeight: CGFloat
+    let translucent: Bool
+    let onToggleTranslucent: () -> Void
     let onSwitchIme: () -> Void
     let onClose: () -> Void
 
@@ -1242,27 +1279,98 @@ private struct PcKeyboardSwipeView: View {
         (comboMode && comboMods.contains("ShiftLeft")) || keyboard.state("ShiftLeft") != .off
     }
 
+    private var isFullLayout: Bool {
+        PcKeyboardLayout.usesFullLayout(width: availableWidth, height: availableHeight)
+    }
+
+    private func canonicalMod(_ code: String) -> String? {
+        switch code {
+        case "ControlLeft", "ControlRight": return "ControlLeft"
+        case "ShiftLeft", "ShiftRight": return "ShiftLeft"
+        case "AltLeft", "AltRight": return "AltLeft"
+        case "MetaLeft", "MetaRight": return "MetaLeft"
+        default: return nil
+        }
+    }
+
+    private func isGridModActive(_ code: String) -> Bool {
+        guard let mod = canonicalMod(code) else { return false }
+        return (comboMode && comboMods.contains(mod)) || keyboard.state(mod) != .off
+    }
+
     var body: some View {
-        let gap: CGFloat = landscape ? 3 : 4
-        let modH: CGFloat = landscape ? 28 : 34
-        let keyH: CGFloat = landscape ? 28 : 38
+        let full = isFullLayout
+        let gap: CGFloat = full ? 4 : (landscape ? 3 : 4)
+        let modH: CGFloat = full ? 30 : (landscape ? 28 : 34)
+        let compactKeyH: CGFloat = landscape ? 28 : 38
         let metaLabel = os == .mac ? "⌘" : "Win"
+        let keyFill = translucent ? KeyPalette.keyBg.opacity(0.84) : KeyPalette.keyBg
 
         VStack(spacing: gap) {
-            // 顶部极简栏：切回 IME / 切页按钮 / 收起
+            // 顶部极简栏：切回 IME /（窄屏）切页按钮 / 轻透切换图标 / 收起
             HStack(spacing: 6) {
-                miniHeaderButton(L.t("kb_strip_ime"), action: onSwitchIme)
-                miniHeaderButton(L.t(page == 0 ? "kb_page_fn_sym" : "kb_page_abc_123")) {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
-                        page = page == 0 ? 1 : 0
-                        dragTx = 0
+                miniHeaderButton(L.t("kb_strip_ime"), keyFill: keyFill, action: onSwitchIme)
+                if !full {
+                    miniHeaderButton(L.t(page == 0 ? "kb_page_fn_sym" : "kb_page_abc_123"), keyFill: keyFill) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                            page = page == 0 ? 1 : 0
+                            dragTx = 0
+                        }
                     }
                 }
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onToggleTranslucent()
+                } label: {
+                    Image(systemName: "circle.lefthalf.filled")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(translucent ? KeyPalette.blueAccent : KeyPalette.muted)
+                        .frame(width: 34, height: 28)
+                        .background(
+                            translucent ? KeyPalette.blueSoft : keyFill,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(translucent ? KeyPalette.blueAccent : KeyPalette.panelBorder, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L.t("kb_translucent_toggle"))
                 Spacer(minLength: 0)
-                miniHeaderButton(L.t("kb_strip_hide"), action: onClose)
+                miniHeaderButton(L.t("kb_strip_hide"), keyFill: keyFill, action: onClose)
             }
             .padding(.horizontal, 2)
+
+            // 自定义快捷键条（与 IME 横条共用 AppSettings.shortcuts）
+            if !shortcuts.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(shortcuts) { item in
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                if item.keys.count == 1 {
+                                    keyboard.press(item.keys[0])
+                                } else {
+                                    keyboard.chord(item.keys)
+                                }
+                            } label: {
+                                Text(item.label)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 9)
+                                    .frame(minWidth: 38, height: 26)
+                                    .background(keyFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(KeyPalette.panelBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+                .frame(height: 26)
+            }
 
             // 固定共享修饰键行（翻页不跟随移动）
             HStack(spacing: gap) {
@@ -1276,7 +1384,7 @@ private struct PcKeyboardSwipeView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .frame(height: modH)
-                        .background(comboMode ? KeyPalette.blueAccent : KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(comboMode ? KeyPalette.blueAccent : keyFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(comboMode ? KeyPalette.blueAccent : KeyPalette.panelBorder, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
@@ -1301,97 +1409,110 @@ private struct PcKeyboardSwipeView: View {
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .frame(height: modH)
-                            .background(selected ? KeyPalette.blueAccent : KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .background(selected ? KeyPalette.blueAccent : keyFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(selected ? KeyPalette.blueAccent : KeyPalette.panelBorder, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
             }
 
-            // 双页水平并排容器（1:1 跟手平移，零 alpha 淡出）
+            // 键盘主体：大屏单页 6 行 ANSI/75%，窄屏双页水平跟手平移（零 alpha 淡出）
             GeometryReader { geo in
                 let w = max(1, geo.size.width)
-                let baseOffset = page == 0 ? 0 : -w
-                let totalOffset = baseOffset + dragTx
-                HStack(spacing: 0) {
-                    keyGrid(PcKeyboardLayout.page1, width: w, keyH: keyH, gap: gap)
-                    keyGrid(PcKeyboardLayout.page2, width: w, keyH: keyH, gap: gap)
+                if full {
+                    let rows = PcKeyboardLayout.fullAnsiRows(os: os)
+                    let heights = PcKeyboardLayout.fullRowHeights(availableHeight: availableHeight)
+                    keyGrid(rows, width: w, rowHeights: heights, gap: gap, fullLayout: true)
+                } else {
+                    let baseOffset = page == 0 ? 0 : -w
+                    let totalOffset = baseOffset + dragTx
+                    HStack(spacing: 0) {
+                        keyGrid(PcKeyboardLayout.page1, width: w, rowHeights: Array(repeating: compactKeyH, count: PcKeyboardLayout.page1.count), gap: gap, fullLayout: false)
+                        keyGrid(PcKeyboardLayout.page2, width: w, rowHeights: Array(repeating: compactKeyH, count: PcKeyboardLayout.page2.count), gap: gap, fullLayout: false)
+                    }
+                    .frame(width: w * 2, alignment: .leading)
+                    .offset(x: totalOffset)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 14, coordinateSpace: .local)
+                            .onChanged { value in
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                guard abs(dx) > abs(dy) * 1.2 || dragTx != 0 else { return }
+                                let raw = baseOffset + dx
+                                if raw > 0 {
+                                    dragTx = (raw * 0.22) - baseOffset
+                                } else if raw < -w {
+                                    dragTx = (-w + (raw + w) * 0.22) - baseOffset
+                                } else {
+                                    dragTx = dx
+                                }
+                            }
+                            .onEnded { value in
+                                let dx = value.translation.width
+                                let predicted = value.predictedEndTranslation.width
+                                let threshold = w * 0.25
+                                var nextPage = page
+                                if page == 0 && (dx <= -threshold || predicted <= -w * 0.45) {
+                                    nextPage = 1
+                                } else if page == 1 && (dx >= threshold || predicted >= w * 0.45) {
+                                    nextPage = 0
+                                }
+                                if nextPage != page {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                }
+                                withAnimation(.spring(duration: 0.28, bounce: 0.1)) {
+                                    page = nextPage
+                                    dragTx = 0
+                                }
+                            }
+                    )
                 }
-                .frame(width: w * 2, alignment: .leading)
-                .offset(x: totalOffset)
-                .contentShape(Rectangle())
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 14, coordinateSpace: .local)
-                        .onChanged { value in
-                            let dx = value.translation.width
-                            let dy = value.translation.height
-                            guard abs(dx) > abs(dy) * 1.2 || dragTx != 0 else { return }
-                            let raw = baseOffset + dx
-                            if raw > 0 {
-                                dragTx = (raw * 0.22) - baseOffset
-                            } else if raw < -w {
-                                dragTx = (-w + (raw + w) * 0.22) - baseOffset
-                            } else {
-                                dragTx = dx
-                            }
-                        }
-                        .onEnded { value in
-                            let dx = value.translation.width
-                            let predicted = value.predictedEndTranslation.width
-                            let threshold = w * 0.25
-                            var nextPage = page
-                            if page == 0 && (dx <= -threshold || predicted <= -w * 0.45) {
-                                nextPage = 1
-                            } else if page == 1 && (dx >= threshold || predicted >= w * 0.45) {
-                                nextPage = 0
-                            }
-                            if nextPage != page {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            }
-                            withAnimation(.spring(duration: 0.28, bounce: 0.1)) {
-                                page = nextPage
-                                dragTx = 0
-                            }
-                        }
-                )
             }
             .clipped()
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, landscape ? 4 : 6)
-        .background(KeyPalette.panelBg)
+        .padding(.vertical, full ? 6 : (landscape ? 4 : 6))
+        .background(Color.clear)
         .contentShape(Rectangle())
     }
 
-    private func miniHeaderButton(_ label: String, action: @escaping () -> Void) -> some View {
+    private func miniHeaderButton(_ label: String, keyFill: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
                 .font(.system(size: 11.5, weight: .bold))
                 .foregroundStyle(KeyPalette.muted)
                 .padding(.horizontal, 10)
                 .frame(height: 28)
-                .background(KeyPalette.keyBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(keyFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(KeyPalette.panelBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
 
-    private func keyGrid(_ rows: [[PcKeyDef]], width: CGFloat, keyH: CGFloat, gap: CGFloat) -> some View {
-        let rowSpacing = gap
+    private func keyGrid(_ rows: [[PcKeyDef]], width: CGFloat, rowHeights: [CGFloat], gap: CGFloat, fullLayout: Bool) -> some View {
         return VStack(spacing: gap) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                let rowH = rowHeights.indices.contains(rIdx) ? rowHeights[rIdx] : (rowHeights.last ?? 38)
                 let totalWeight = row.reduce(CGFloat(0)) { $0 + $1.weight }
-                let usableW = max(1, width - rowSpacing * CGFloat(max(0, row.count - 1)))
-                HStack(spacing: rowSpacing) {
+                let usableW = max(1, width - gap * CGFloat(max(0, row.count - 1)))
+                HStack(spacing: gap) {
                     ForEach(row) { key in
                         let kw = usableW * (key.weight / max(totalWeight, 1))
                         if key.code.isEmpty {
-                            Color.clear.frame(width: kw, height: keyH)
+                            Color.clear.frame(width: kw, height: rowH)
                         } else {
-                            PcKeyButton(def: key, shifted: shifted, height: keyH) {
+                            PcKeyButton(
+                                def: key,
+                                shifted: shifted,
+                                height: rowH,
+                                translucent: translucent,
+                                active: isGridModActive(key.code),
+                                fullLayout: fullLayout
+                            ) {
                                 sendKey(key.code)
                             }
-                            .frame(width: kw, height: keyH)
+                            .frame(width: kw, height: rowH)
                         }
                     }
                 }
@@ -1403,6 +1524,10 @@ private struct PcKeyboardSwipeView: View {
 
     private func sendKey(_ code: String) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let mod = canonicalMod(code), comboMode {
+            if comboMods.contains(mod) { comboMods.remove(mod) } else { comboMods.insert(mod) }
+            return
+        }
         if comboMode, !comboMods.isEmpty {
             let mods = modOrder.filter { comboMods.contains($0) }
             keyboard.chord(mods + [code])
@@ -1583,6 +1708,105 @@ struct ShortcutRecorderView: View {
 }
 
 enum PcKeyboardLayout {
+    static let fullMinWidth: CGFloat = 680
+    static let fullMinHeight: CGFloat = 480
+
+    static func usesFullLayout(width: CGFloat, height: CGFloat) -> Bool {
+        width >= fullMinWidth && height >= fullMinHeight
+    }
+
+    static func fullRowHeights(availableHeight: CGFloat) -> [CGFloat] {
+        let fnH: CGFloat = availableHeight >= 600 ? 38 : 36
+        let mainH: CGFloat
+        if availableHeight >= 760 {
+            mainH = 48
+        } else if availableHeight >= 620 {
+            mainH = 44
+        } else {
+            mainH = 40
+        }
+        return [fnH, mainH, mainH, mainH, mainH, mainH]
+    }
+
+    static func panelHeight(width: CGFloat, height: CGFloat, landscape: Bool, hasShortcuts: Bool) -> CGFloat {
+        let shortcutH: CGFloat = hasShortcuts ? 30 : 0
+        if usesFullLayout(width: width, height: height) {
+            let rowHeights = fullRowHeights(availableHeight: height)
+            let gap: CGFloat = 4
+            let headerH: CGFloat = 28
+            let modH: CGFloat = 30
+            let rowsTotal = rowHeights.reduce(0, +) + gap * CGFloat(max(0, rowHeights.count - 1))
+            let chrome = headerH + shortcutH + modH + gap * (hasShortcuts ? 3 : 2) + 12
+            return rowsTotal + chrome
+        }
+        return (landscape ? 176 : 244) + shortcutH
+    }
+
+    fileprivate static func fullAnsiRows(os: OsKind) -> [[PcKeyDef]] {
+        let metaLabel = os == .mac ? "⌘" : "Win"
+        return [
+            // Row 1: Esc, F1-F12, Del
+            [PcKeyDef(code: "Escape", label: "Esc", weight: 1.1)]
+                + (1...12).map { PcKeyDef(code: "F\($0)", label: "F\($0)", weight: 1.0) }
+                + [PcKeyDef(code: "Delete", label: "Del", weight: 1.1)],
+            // Row 2: `~, 1-0, -=, Backspace (1.6x)
+            [
+                PcKeyDef(code: "Backquote", label: "`", sub: "~", shiftLabel: "~"),
+                PcKeyDef(code: "Digit1", label: "1", sub: "!", shiftLabel: "!"),
+                PcKeyDef(code: "Digit2", label: "2", sub: "@", shiftLabel: "@"),
+                PcKeyDef(code: "Digit3", label: "3", sub: "#", shiftLabel: "#"),
+                PcKeyDef(code: "Digit4", label: "4", sub: "$", shiftLabel: "$"),
+                PcKeyDef(code: "Digit5", label: "5", sub: "%", shiftLabel: "%"),
+                PcKeyDef(code: "Digit6", label: "6", sub: "^", shiftLabel: "^"),
+                PcKeyDef(code: "Digit7", label: "7", sub: "&", shiftLabel: "&"),
+                PcKeyDef(code: "Digit8", label: "8", sub: "*", shiftLabel: "*"),
+                PcKeyDef(code: "Digit9", label: "9", sub: "(", shiftLabel: "("),
+                PcKeyDef(code: "Digit0", label: "0", sub: ")", shiftLabel: ")"),
+                PcKeyDef(code: "Minus", label: "-", sub: "_", shiftLabel: "_"),
+                PcKeyDef(code: "Equal", label: "=", sub: "+", shiftLabel: "+"),
+                PcKeyDef(code: "Backspace", label: "⌫", weight: 1.6, repeatable: true),
+            ],
+            // Row 3: Tab (1.4x), Q-P, [, ], \ (1.2x)
+            [PcKeyDef(code: "Tab", label: "Tab", weight: 1.4)]
+                + ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"].map { PcKeyDef(code: "Key\($0)", label: $0.lowercased(), shiftLabel: $0) }
+                + [
+                    PcKeyDef(code: "BracketLeft", label: "[", sub: "{", shiftLabel: "{"),
+                    PcKeyDef(code: "BracketRight", label: "]", sub: "}", shiftLabel: "}"),
+                    PcKeyDef(code: "Backslash", label: "\\", sub: "|", shiftLabel: "|", weight: 1.2),
+                ],
+            // Row 4: Caps (1.6x), A-L, ;, ', Enter (1.8x)
+            [PcKeyDef(code: "CapsLock", label: "Caps", weight: 1.6)]
+                + ["A", "S", "D", "F", "G", "H", "J", "K", "L"].map { PcKeyDef(code: "Key\($0)", label: $0.lowercased(), shiftLabel: $0) }
+                + [
+                    PcKeyDef(code: "Semicolon", label: ";", sub: ":", shiftLabel: ":"),
+                    PcKeyDef(code: "Quote", label: "'", sub: "\"", shiftLabel: "\""),
+                    PcKeyDef(code: "Enter", label: "↵", weight: 1.8),
+                ],
+            // Row 5: Shift (2.0x), Z-M, ,, ., /, Shift (1.4x), ↑
+            [PcKeyDef(code: "ShiftLeft", label: "Shift", weight: 2.0)]
+                + ["Z", "X", "C", "V", "B", "N", "M"].map { PcKeyDef(code: "Key\($0)", label: $0.lowercased(), shiftLabel: $0) }
+                + [
+                    PcKeyDef(code: "Comma", label: ",", sub: "<", shiftLabel: "<"),
+                    PcKeyDef(code: "Period", label: ".", sub: ">", shiftLabel: ">"),
+                    PcKeyDef(code: "Slash", label: "/", sub: "?", shiftLabel: "?"),
+                    PcKeyDef(code: "ShiftRight", label: "Shift", weight: 1.4),
+                    PcKeyDef(code: "ArrowUp", label: "↑", repeatable: true),
+                ],
+            // Row 6: Ctrl, Win/⌘, Alt, Space, Alt, Ctrl, ←, ↓, →
+            [
+                PcKeyDef(code: "ControlLeft", label: "Ctrl", weight: 1.2),
+                PcKeyDef(code: "MetaLeft", label: metaLabel, weight: 1.1),
+                PcKeyDef(code: "AltLeft", label: "Alt", weight: 1.1),
+                PcKeyDef(code: "Space", label: "Space", weight: 5.4),
+                PcKeyDef(code: "AltRight", label: "Alt", weight: 1.1),
+                PcKeyDef(code: "ControlRight", label: "Ctrl", weight: 1.2),
+                PcKeyDef(code: "ArrowLeft", label: "←", repeatable: true),
+                PcKeyDef(code: "ArrowDown", label: "↓", repeatable: true),
+                PcKeyDef(code: "ArrowRight", label: "→", repeatable: true),
+            ],
+        ]
+    }
+
     fileprivate static let page1: [[PcKeyDef]] = [
         [
             PcKeyDef(code: "Digit1", label: "1", shiftLabel: "!"),

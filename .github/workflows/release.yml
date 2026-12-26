@@ -30,6 +30,12 @@
 #                      ANDROID_KEYSTORE_PASSWORD
 #                      ANDROID_KEY_ALIAS
 #                      ANDROID_KEY_PASSWORD
+#   Cloudflare R2 更新镜像（可选，配置后正式发布会同步产物与 updates.json，失败不阻断 GitHub Release）：
+#     Variables：      AIRHAND_UPDATE_MIRROR  镜像根地址，如 https://dl.spixed.icu/airhand（URL 路径自动作为 R2 目录前缀）
+#                      R2_BUCKET              R2 存储桶名称
+#     Secrets：        R2_ACCOUNT_ID
+#                      R2_ACCESS_KEY_ID
+#                      R2_SECRET_ACCESS_KEY
 name: Release
 
 on:
@@ -81,6 +87,8 @@ env:
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
   # 自动更新从当前仓库的 Releases 检查新版本
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
+  # 可选的构建期默认更新镜像地址（未配置时为空串）
+  AIRHAND_UPDATE_MIRROR: ${{ vars.AIRHAND_UPDATE_MIRROR }}
   CARGO_TERM_COLOR: always
   # 优先选择的 Xcode 版本（不存在时自动回退到 runner 默认 Xcode）
   XCODE_VERSION: "27.2"
@@ -471,14 +479,32 @@ jobs:
           AIRHAND_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           AIRHAND_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           AIRHAND_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease -Pkotlin.compiler.execution.strategy=in-process
+        run: ./gradlew assembleRelease -Pairhand.splitApks=true -Pkotlin.compiler.execution.strategy=in-process
 
       - name: Collect
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/*.apk "dist/Airhand_${VERSION}_android.apk"
+          apk_dir="android/app/build/outputs/apk/release"
+          pick_apk() {
+            local abi="$1"
+            local dst="$2"
+            local matches=()
+            for f in "$apk_dir"/*-"${abi}"-release.apk; do
+              [ -f "$f" ] && matches+=("$f")
+            done
+            if [ "${#matches[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly 1 APK for $abi in $apk_dir, found ${#matches[@]}"
+              ls -la "$apk_dir" || true
+              exit 1
+            fi
+            cp "${matches[0]}" "dist/$dst"
+          }
+          pick_apk "universal" "Airhand_${VERSION}_android.apk"
+          pick_apk "arm64-v8a" "Airhand_${VERSION}_android-arm64-v8a.apk"
+          pick_apk "armeabi-v7a" "Airhand_${VERSION}_android-armeabi-v7a.apk"
+          pick_apk "x86_64" "Airhand_${VERSION}_android-x86_64.apk"
           rm -f "$RUNNER_TEMP/release.jks"
-          ls -l dist
+          ls -lh dist
 
       - uses: actions/upload-artifact@v7
         with:
@@ -803,19 +829,13 @@ jobs:
 
           changelog_zh="$(extract_changelog CHANGELOG.zh-CN.md)"
           changelog_en="$(extract_changelog CHANGELOG.md)"
-          changelog_body=""
-          if [ -n "$changelog_zh" ] && [ -n "$changelog_en" ]; then
-            changelog_body="${changelog_zh}"$'\n\n'"<details>"$'\n'"<summary>English Changelog</summary>"$'\n\n'"${changelog_en}"$'\n\n'"</details>"
-          elif [ -n "$changelog_en" ]; then
-            changelog_body="$changelog_en"
-          elif [ -n "$changelog_zh" ]; then
-            changelog_body="$changelog_zh"
-          else
+          git_notes=""
+          if [ -z "$changelog_zh" ] && [ -z "$changelog_en" ]; then
             prev_tag="$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -n 1 || true)"
             if [ -n "$prev_tag" ]; then
-              changelog_body="$(git log "${prev_tag}..HEAD" --no-merges --pretty=format:"- %s (\`%h\`)" -n 25 || true)"
+              git_notes="$(git log "${prev_tag}..HEAD" --no-merges --pretty=format:"- %s (\`%h\`)" -n 25 || true)"
             else
-              changelog_body="$(git log -n 15 --no-merges --pretty=format:"- %s (\`%h\`)" || true)"
+              git_notes="$(git log -n 15 --no-merges --pretty=format:"- %s (\`%h\`)" || true)"
             fi
           fi
 
@@ -831,15 +851,41 @@ jobs:
           }
 
           {
-            echo "## ✨ 更新日志 / Changelog"
-            echo ""
-            if [ -n "$changelog_body" ]; then
-              echo "$changelog_body"
+            if [ -n "$changelog_zh" ] && [ -n "$changelog_en" ]; then
+              echo "[中文](#更新日志) · [English](#changelog) · [下载 / Downloads](#下载--downloads)"
+              echo ""
+              echo "## 更新日志"
+              echo ""
+              echo "$changelog_zh"
+              echo ""
+              echo "## Changelog"
+              echo ""
+              echo "$changelog_en"
+            elif [ -n "$changelog_zh" ]; then
+              echo "[中文](#更新日志) · [下载 / Downloads](#下载--downloads)"
+              echo ""
+              echo "## 更新日志"
+              echo ""
+              echo "$changelog_zh"
+            elif [ -n "$changelog_en" ]; then
+              echo "[English](#changelog) · [下载 / Downloads](#下载--downloads)"
+              echo ""
+              echo "## Changelog"
+              echo ""
+              echo "$changelog_en"
             else
-              echo "- 常规维护与构建更新 / Routine maintenance and build updates"
+              echo "[Changelog](#changelog) · [下载 / Downloads](#下载--downloads)"
+              echo ""
+              echo "## Changelog"
+              echo ""
+              if [ -n "$git_notes" ]; then
+                echo "$git_notes"
+              else
+                echo "- 常规维护与构建更新 / Routine maintenance and build updates"
+              fi
             fi
             echo ""
-            echo "## 📦 客户端下载 / Downloads"
+            echo "## 下载 / Downloads"
             echo ""
             echo "| 平台 / Platform | 安装包 / File | 说明 / Notes |"
             echo "|---|---|---|"
@@ -848,10 +894,13 @@ jobs:
             row "macOS (Intel)" "Airhand_${v}_macos-x64.dmg" "macOS 13+（需解除隔离 / clear quarantine）"
             row "Linux (x64)" "Airhand_${v}_linux-x64.deb" "Debian 12+ / Ubuntu 24.04+"
             row "Linux (arm64)" "Airhand_${v}_linux-arm64.deb" "Debian 12+ / Ubuntu 24.04+"
-            row "Android" "Airhand_${v}_android.apk" "Android 7+（手机 / 平板 / TV）"
+            row "Android (arm64-v8a)" "Airhand_${v}_android-arm64-v8a.apk" "Android 12+（推荐，绝大多数手机 / 平板 / Recommended）"
+            row "Android (universal)" "Airhand_${v}_android.apk" "Android 12+（通用包，不确定架构时选此项 / Universal）"
             row "iOS / iPadOS" "Airhand_${v}_ios-unsigned.ipa" "iOS 17+（未签名 / unsigned IPA）"
             echo ""
-            echo "## 🖥️ 自建中转与网页控制台 / Relay & Web Console"
+            echo "旧款 32 位设备（\`armeabi-v7a\`）或 x86 模拟器 / 平板（\`x86_64\`）请在底部 **Assets** 中下载对应架构包（Older 32-bit \`armeabi-v7a\` or \`x86_64\` devices: see **Assets** below）。"
+            echo ""
+            echo "## 自建中转与网页控制台 / Relay & Web Console"
             echo ""
             echo "| 组件 / Component | 文件或镜像 / File or Image | 平台 / Platform |"
             echo "|---|---|---|"
@@ -866,19 +915,17 @@ jobs:
             fi
             echo ""
             echo "<details>"
-            echo "<summary>💡 安装说明与校验 / Install Guide & Checksums</summary>"
+            echo "<summary>安装说明与校验 / Install Guide & Checksums</summary>"
             echo ""
             echo "**中文说明**"
             echo "- **macOS**：采用 ad-hoc 签名（未公证）。拖入「应用程序」后在终端运行一次：\`xattr -dr com.apple.quarantine /Applications/Airhand.app\`"
             echo "- **Linux**：\`sudo apt install ./Airhand_${v}_linux-x64.deb\`"
-            echo "- **Android TV / Google TV**：与手机共用同一 APK，支持 \`adb install\` 侧载"
             echo "- **iOS**：未签名 IPA，需通过 Sideloadly、AltStore 或自有证书重签安装"
             echo "- **自建中转**：证书与数据库位于 \`data/\`；Docker 升级前请先备份 \`data/\`，详见 [部署文档](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#images-and-upgrades)"
             echo ""
             echo "**English**"
             echo "- **macOS**: Ad-hoc signed (not notarized). After dragging to Applications, run once: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`"
             echo "- **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\`"
-            echo "- **Android TV / Google TV**: Same APK; sideload via \`adb install\`"
             echo "- **iOS**: Unsigned IPA; re-sign with Sideloadly, AltStore, or your own certificate"
             echo "- **Relay server**: Stores cert & DB in \`data/\`; back up \`data/\` before upgrading Docker images ([Deploy Guide](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#images-and-upgrades))"
             echo ""
@@ -913,3 +960,159 @@ jobs:
           gh release upload "$TAG" dist/* --clobber
           if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi
           gh release edit "$TAG" --notes-file notes.md --draft=false --prerelease="$PRERELEASE" --latest="$latest"
+
+      - name: Sync artifacts and updates.json to Cloudflare R2
+        continue-on-error: true
+        env:
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          if [ -z "${R2_BUCKET:-}" ] || [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "R2 mirror variables/secrets are incomplete; skipping R2 sync."
+            exit 0
+          fi
+
+          prefix="$(node -e '
+            const raw = (process.env.AIRHAND_UPDATE_MIRROR || "").trim();
+            if (!raw) process.exit(0);
+            try {
+              const p = new URL(raw).pathname.replace(/^\/+|\/+$/g, "");
+              process.stdout.write(p);
+            } catch (e) {
+              console.error("Invalid AIRHAND_UPDATE_MIRROR URL:", raw);
+              process.exit(1);
+            }
+          ')"
+          if [ -n "$prefix" ]; then
+            r2_root="s3://${R2_BUCKET}/${prefix}"
+          else
+            r2_root="s3://${R2_BUCKET}"
+          fi
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+          echo "Syncing dist/ to ${r2_root}/${TAG}/"
+          aws s3 cp dist/ "${r2_root}/${TAG}/" --recursive --endpoint-url "$endpoint"
+
+          existing_file="$(mktemp)"
+          if ! aws s3 cp "${r2_root}/updates.json" "$existing_file" --endpoint-url "$endpoint" 2>/dev/null; then
+            echo '{"schema":1,"releases":[]}' > "$existing_file"
+          fi
+
+          node - "$existing_file" "updates.json" <<'NODE'
+          const fs = require("fs");
+          const path = require("path");
+
+          const [existingPath, outPath] = process.argv.slice(2);
+          const tag = process.env.TAG;
+          const version = process.env.VERSION;
+          const prerelease = process.env.PRERELEASE === "true";
+          const repo = process.env.GH_REPO;
+          const distDir = "dist";
+
+          let existing = { schema: 1, releases: [] };
+          try {
+            const parsed = JSON.parse(fs.readFileSync(existingPath, "utf8"));
+            if (parsed && parsed.schema === 1 && Array.isArray(parsed.releases)) {
+              existing = parsed;
+            }
+          } catch (_) {}
+
+          const sums = new Map();
+          const sumsPath = path.join(distDir, "SHA256SUMS.txt");
+          if (fs.existsSync(sumsPath)) {
+            for (const line of fs.readFileSync(sumsPath, "utf8").split(/\r?\n/)) {
+              const m = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line.trim());
+              if (m) sums.set(m[2].trim(), m[1].toLowerCase());
+            }
+          }
+
+          const assets = fs.readdirSync(distDir)
+            .filter((name) => fs.statSync(path.join(distDir, name)).isFile())
+            .sort()
+            .map((name) => ({
+              name,
+              size: fs.statSync(path.join(distDir, name)).size,
+              sha256: sums.get(name) || null,
+              path: `${tag}/${name}`,
+            }));
+
+          const entry = {
+            tag,
+            version,
+            prerelease,
+            html_url: `https://github.com/${repo}/releases/tag/${tag}`,
+            assets,
+          };
+
+          const parseVer = (v) => {
+            const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(v || "").trim());
+            if (!m) return null;
+            return {
+              major: Number(m[1]),
+              minor: Number(m[2]),
+              patch: Number(m[3]),
+              pre: m[4] ? m[4].split(".") : [],
+            };
+          };
+
+          const cmpVer = (aRaw, bRaw) => {
+            const a = parseVer(aRaw);
+            const b = parseVer(bRaw);
+            if (!a && !b) return 0;
+            if (!a) return -1;
+            if (!b) return 1;
+            for (const k of ["major", "minor", "patch"]) {
+              if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1;
+            }
+            if (a.pre.length === 0 || b.pre.length === 0) {
+              return (b.pre.length === 0 ? 0 : 1) - (a.pre.length === 0 ? 0 : 1);
+            }
+            for (let i = 0; i < Math.min(a.pre.length, b.pre.length); i++) {
+              const x = a.pre[i];
+              const y = b.pre[i];
+              if (x === y) continue;
+              const xn = /^\d+$/.test(x) ? Number(x) : null;
+              const yn = /^\d+$/.test(y) ? Number(y) : null;
+              if (xn !== null && yn !== null) return xn < yn ? -1 : 1;
+              if (xn !== null) return -1;
+              if (yn !== null) return 1;
+              return x < y ? -1 : 1;
+            }
+            return a.pre.length === b.pre.length ? 0 : (a.pre.length < b.pre.length ? -1 : 1);
+          };
+
+          const byTag = new Map();
+          for (const r of existing.releases) {
+            if (r && typeof r.tag === "string") byTag.set(r.tag, r);
+          }
+          byTag.set(tag, entry);
+
+          const sorted = Array.from(byTag.values()).sort((a, b) => cmpVer(b.version || b.tag, a.version || a.tag));
+          const latestStable = sorted.find((r) => !r.prerelease);
+          const latestPre = sorted.find((r) => r.prerelease);
+          const kept = sorted.slice(0, 10);
+          for (const must of [latestStable, latestPre]) {
+            if (must && !kept.some((r) => r.tag === must.tag)) {
+              kept.push(must);
+            }
+          }
+          kept.sort((a, b) => cmpVer(b.version || b.tag, a.version || a.tag));
+
+          const manifest = {
+            schema: 1,
+            repo,
+            generated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            releases: kept,
+          };
+          fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n");
+          NODE
+
+          rm -f "$existing_file"
+          aws s3 cp updates.json "${r2_root}/updates.json" \
+            --endpoint-url "$endpoint" \
+            --content-type "application/json" \
+            --cache-control "public, max-age=300"
+          echo "Uploaded ${r2_root}/updates.json"

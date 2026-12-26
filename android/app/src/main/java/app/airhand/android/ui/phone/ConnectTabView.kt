@@ -32,15 +32,15 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
-import dev.spixed.motion.CodeField
-import dev.spixed.motion.ComponentTheme
-import dev.spixed.motion.Flyout
-import dev.spixed.motion.FormSheet
-import dev.spixed.motion.LensButton
-import dev.spixed.motion.Pane
+import dev.spixed.atelier.CodeField
+import dev.spixed.atelier.ComponentTheme
+import dev.spixed.atelier.Flyout
+import dev.spixed.atelier.FormSheet
+import dev.spixed.atelier.LensButton
+import dev.spixed.atelier.Pane
 
 /**
- * 「远程」页原生 View（使用 `dev.spixed.motion`）。
+ * 「远程」页原生 View（使用 `dev.spixed.atelier`）。
  */
 internal class ConnectTabView(
     context: Context,
@@ -92,6 +92,7 @@ internal class ConnectTabView(
 
     private var ignoringCodeWatch = false
     private var isWideLayout = false
+    private var constrainSingleColumn = false
     private var lastDevicesRenderKey: Any? = null
     private var lastActiveKey: Any? = null
     private var lastProblemKey: Any? = null
@@ -99,7 +100,7 @@ internal class ConnectTabView(
     private lateinit var headerView: LinearLayout
     private lateinit var headerBar: LinearLayout
     private lateinit var headerDivider: View
-    private lateinit var bodySlot: LinearLayout
+    private lateinit var bodySlot: NativeUi.MaxWidthLinearLayout
 
     init {
         clipChildren = true
@@ -132,6 +133,7 @@ internal class ConnectTabView(
         }
 
         container.orientation = LinearLayout.VERTICAL
+        container.gravity = Gravity.CENTER_HORIZONTAL
         container.clipChildren = true
         container.clipToPadding = true
         container.setPadding(0, 0, 0, NativeUi.dp(context, 32f))
@@ -332,7 +334,7 @@ internal class ConnectTabView(
             orientation = LinearLayout.VERTICAL
             clipChildren = false
         }
-        bodySlot = LinearLayout(ctx).apply {
+        bodySlot = NativeUi.MaxWidthLinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
@@ -341,9 +343,10 @@ internal class ConnectTabView(
         rebuildBodyLayout()
     }
 
-    fun setWideLayout(wide: Boolean) {
-        if (wide == isWideLayout) return
-        isWideLayout = wide
+    fun setLayoutMode(twoColumn: Boolean, constrainSingle: Boolean) {
+        if (twoColumn == isWideLayout && constrainSingle == constrainSingleColumn) return
+        isWideLayout = twoColumn
+        constrainSingleColumn = constrainSingle
         rebuildBodyLayout()
     }
 
@@ -361,6 +364,7 @@ internal class ConnectTabView(
         bodySlot.removeAllViews()
 
         if (isWideLayout) {
+            bodySlot.maxWidthPx = 0
             bodySlot.orientation = LinearLayout.HORIZONTAL
             bodySlot.setPadding(dp(16f), dp(4f), dp(16f), 0)
             val leftCol = LinearLayout(context).apply {
@@ -388,6 +392,7 @@ internal class ConnectTabView(
             })
             bodySlot.addView(rightCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         } else {
+            bodySlot.maxWidthPx = if (constrainSingleColumn) dp(680f) else 0
             bodySlot.orientation = LinearLayout.VERTICAL
             bodySlot.setPadding(0, 0, 0, 0)
             bodySlot.addView(connectCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

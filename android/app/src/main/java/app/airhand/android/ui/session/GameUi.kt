@@ -36,10 +36,11 @@ import app.airhand.android.data.KeyMode
 import app.airhand.android.ui.phone.NativeUi
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
-import dev.spixed.motion.InputPrompt
-import dev.spixed.motion.LensButton
-import dev.spixed.motion.Level
-import dev.spixed.motion.OptionRow
+import dev.spixed.atelier.ConfirmSheet
+import dev.spixed.atelier.InputPrompt
+import dev.spixed.atelier.LensButton
+import dev.spixed.atelier.Level
+import dev.spixed.atelier.OptionRow
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -77,7 +78,7 @@ private fun makeIconButton(
     @DrawableRes iconRes: Int,
     contentDesc: String,
     scheme: QingwanPalette.Scheme,
-    theme: dev.spixed.motion.ComponentTheme,
+    theme: dev.spixed.atelier.ComponentTheme,
     enabled: Boolean = true,
     sizeDp: Float = 40f,
     iconDp: Float = 20f,
@@ -114,7 +115,7 @@ private fun makeSwitchRow(
     desc: String?,
     checked: Boolean,
     scheme: QingwanPalette.Scheme,
-    theme: dev.spixed.motion.ComponentTheme,
+    theme: dev.spixed.atelier.ComponentTheme,
     enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
 ): LinearLayout {
@@ -355,7 +356,7 @@ internal class GameManagerOverlay(
     private val bodyCol = LinearLayout(context)
 
     private var activeSheet: ModalCardSheet? = null
-    private var activeConfirm: NativeUi.ConfirmSheet? = null
+    private var activeConfirm: ConfirmSheet? = null
     private var activePrompt: InputPrompt? = null
 
     private val spring = MotionSpring(this, MotionPresets.EXPAND_SPEC, 0f) { v ->
@@ -846,7 +847,7 @@ internal class GameEditOverlayView(
     private var panelOnLeft = false
 
     private var activePickSheet: ModalCardSheet? = null
-    private var activeConfirm: NativeUi.ConfirmSheet? = null
+    private var activeConfirm: ConfirmSheet? = null
     private var activePrompt: InputPrompt? = null
 
     private val toolbarColumn = LinearLayout(context)

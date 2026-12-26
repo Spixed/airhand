@@ -84,6 +84,10 @@ struct AppSettings: Codable, Equatable {
     var tipsShown: Bool = false
     /// 更新通道：stable（默认）/ prerelease（见 Updater.swift 的 UpdateChannel）
     var updateChannel: String = "stable"
+    /// 更新源策略：auto（默认）/ github / custom
+    var updateSource: String = "auto"
+    /// 自定义更新镜像地址（仅 updateSource == "custom" 生效）
+    var updateMirrorUrl: String = ""
     /// 回到 Airhand 时自动检查更新（最多 6 小时一次）
     var checkUpdates: Bool = true
     /// 允许他人远程协助本机
@@ -94,6 +98,8 @@ struct AppSettings: Codable, Equatable {
     var osdLevel: Int = 0
     /// 可选底部虚拟鼠标胶囊栏（默认关闭，对应 #351）
     var virtualMouseBar: Bool = false
+    /// PC 虚拟键盘轻透模式（默认关闭，开启后使用约 80% alpha 纯色，无模糊）
+    var keyboardTranslucent: Bool = false
     /// 贴边细线把手停靠边：left / right
     var edgeHandleSide: String = "right"
     /// 贴边细线把手纵向停靠比例（0.15...0.85）
@@ -132,6 +138,10 @@ struct AppSettings: Codable, Equatable {
         localCursor = (try? c.decode(Bool.self, forKey: .localCursor)) ?? d.localCursor
         tipsShown = (try? c.decode(Bool.self, forKey: .tipsShown)) ?? d.tipsShown
         updateChannel = (try? c.decode(String.self, forKey: .updateChannel)).flatMap { ["stable", "prerelease"].contains($0) ? $0 : nil } ?? d.updateChannel
+        updateSource = (try? c.decode(String.self, forKey: .updateSource)).flatMap { ["auto", "github", "custom"].contains($0) ? $0 : nil } ?? d.updateSource
+        updateMirrorUrl = ((try? c.decode(String.self, forKey: .updateMirrorUrl)) ?? d.updateMirrorUrl)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         checkUpdates = (try? c.decode(Bool.self, forKey: .checkUpdates)) ?? d.checkUpdates
         allowRemoteAssist = (try? c.decode(Bool.self, forKey: .allowRemoteAssist)) ?? d.allowRemoteAssist
         sessionOrientation = (try? c.decode(String.self, forKey: .sessionOrientation))
@@ -139,6 +149,7 @@ struct AppSettings: Codable, Equatable {
         let rawOsd = (try? c.decode(Int.self, forKey: .osdLevel)) ?? d.osdLevel
         osdLevel = min(max(rawOsd, 0), 2)
         virtualMouseBar = (try? c.decode(Bool.self, forKey: .virtualMouseBar)) ?? d.virtualMouseBar
+        keyboardTranslucent = (try? c.decode(Bool.self, forKey: .keyboardTranslucent)) ?? d.keyboardTranslucent
         edgeHandleSide = (try? c.decode(String.self, forKey: .edgeHandleSide))
             .flatMap { Self.validHandleSides.contains($0) ? $0 : nil } ?? d.edgeHandleSide
         let rawY = (try? c.decode(Double.self, forKey: .edgeHandleY)) ?? d.edgeHandleY

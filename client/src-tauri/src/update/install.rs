@@ -18,7 +18,11 @@ use std::time::Duration;
 
 use tracing::{debug, warn};
 
-use super::{Asset, Channel, GhRelease, UpdateProblem, sum_of};
+use super::{
+    Asset, Channel, GhRelease, Manifest, Release, UpdateProblem, UpdateSource,
+    is_html_content_type, normalize_mirror_url, pick, pick_from_manifest, rewrite_proxy_url,
+    sum_of,
+};
 
 /// 下载目录的前缀（见 [`download_root`]）
 pub(super) const DIR_PREFIX: &str = "airhand-update-";
@@ -118,6 +122,39 @@ pub(super) fn agent() -> ureq::Agent {
         .new_agent()
 }
 
+/// 镜像清单检查用的 HTTP 客户端（8 秒短超时，避免失效镜像卡住回退）
+pub(super) fn mirror_agent(allow_http: bool) -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig};
+    ureq::Agent::config_builder()
+        .https_only(!allow_http)
+        .user_agent(format!(
+            "Airhand/{} ({})",
+            crate::config::VERSION,
+            std::env::consts::OS
+        ))
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .timeout_recv_response(Some(Duration::from_secs(8)))
+        .timeout_per_read(Some(Duration::from_secs(8)))
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .new_agent()
+}
+
+fn check_not_html<B>(resp: &ureq::http::Response<B>) -> Result<(), String> {
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok());
+    if is_html_content_type(ct) {
+        return Err("unexpected HTML response".into());
+    }
+    Ok(())
+}
+
 /// 给日志和界面看的错误（英文）
 fn describe(e: ureq::Error) -> String {
     match e {
@@ -125,8 +162,107 @@ fn describe(e: ureq::Error) -> String {
         ureq::Error::StatusCode(c @ (403 | 429)) => {
             format!("GitHub refused the request (HTTP {c}, rate limited?), try again later")
         }
-        ureq::Error::StatusCode(c) => format!("GitHub answered HTTP {c}"),
+        ureq::Error::StatusCode(c) => format!("HTTP {c}"),
         e => e.to_string(),
+    }
+}
+
+fn fetch_manifest(agent: &ureq::Agent, base: &str) -> Result<Manifest, String> {
+    let url = format!("{}/updates.json", base.trim().trim_end_matches('/'));
+    let mut resp = agent
+        .get(&url)
+        .header("Accept", "application/json")
+        .call()
+        .map_err(describe)?;
+    check_not_html(&resp)?;
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(4 << 20)
+        .read_to_string()
+        .map_err(describe)?;
+    let manifest: Manifest =
+        serde_json::from_str(&text).map_err(|e| format!("invalid manifest JSON: {e}"))?;
+    if manifest.schema != 1 {
+        return Err(format!("unsupported manifest schema {}", manifest.schema));
+    }
+    Ok(manifest)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_release(
+    gh_agent: &ureq::Agent,
+    mirror_agent: &ureq::Agent,
+    custom_agent: &ureq::Agent,
+    repo: Option<&str>,
+    builtin_mirror: Option<&str>,
+    source: UpdateSource,
+    custom_raw: &str,
+    channel: Channel,
+    current: &semver::Version,
+    suffix: &str,
+) -> Result<Option<Release>, String> {
+    match source {
+        UpdateSource::Github => {
+            let repo = repo.ok_or("GitHub update repository is not configured")?;
+            let list = releases(gh_agent, repo, channel)?;
+            Ok(pick(list, channel, current, repo, suffix))
+        }
+        UpdateSource::Auto => {
+            if let Some(mirror) = builtin_mirror {
+                match fetch_manifest(mirror_agent, mirror) {
+                    Ok(manifest) => {
+                        return Ok(pick_from_manifest(
+                            manifest,
+                            mirror,
+                            channel,
+                            current,
+                            repo,
+                            suffix,
+                            repo.is_some(),
+                        ));
+                    }
+                    Err(e) => warn!("mirror manifest check failed, falling back to GitHub: {e}"),
+                }
+            }
+            let repo = repo.ok_or("mirror unavailable and GitHub repository is not configured")?;
+            let list = releases(gh_agent, repo, channel)?;
+            Ok(pick(list, channel, current, repo, suffix))
+        }
+        UpdateSource::Custom => {
+            let custom = normalize_mirror_url(custom_raw, true)
+                .ok_or("invalid custom mirror URL")?;
+            let client = if custom.starts_with("http://") {
+                custom_agent
+            } else {
+                mirror_agent
+            };
+            if let Ok(manifest) = fetch_manifest(client, &custom) {
+                return Ok(pick_from_manifest(
+                    manifest,
+                    &custom,
+                    channel,
+                    current,
+                    repo,
+                    suffix,
+                    false,
+                ));
+            }
+            let repo = repo.ok_or("custom mirror has no valid updates.json")?;
+            let list = releases(gh_agent, repo, channel)?;
+            let Some(mut picked) = pick(list, channel, current, repo, suffix) else {
+                return Ok(None);
+            };
+            picked.asset.url = rewrite_proxy_url(&custom, &picked.asset.url);
+            picked.asset.sums = picked
+                .asset
+                .sums
+                .as_deref()
+                .map(|s| rewrite_proxy_url(&custom, s));
+            picked.asset.fallback_url = None;
+            picked.asset.fallback_sums = None;
+            Ok(Some(picked))
+        }
     }
 }
 
@@ -189,11 +325,39 @@ fn new_download_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// 下载 `asset`，边下边算 SHA-256，和发布时记下的对不上就不要。`progress(已收到, 总共)`
+/// 下载 `asset`，边下边算 SHA-256，和发布时记下的对不上就不要。
+/// auto 模式下若镜像下载或校验失败，自动回退 GitHub 原地址重试一次。
 pub(super) fn download(
-    agent: &ureq::Agent,
+    primary_agent: &ureq::Agent,
+    fallback_agent: &ureq::Agent,
     asset: &Asset,
     mut progress: impl FnMut(u64, u64),
+) -> Result<PathBuf, UpdateProblem> {
+    match download_from(primary_agent, asset, &asset.url, asset.sums.as_deref(), &mut progress) {
+        Ok(p) => Ok(p),
+        Err(first_err) => {
+            let Some(fb_url) = asset.fallback_url.as_deref() else {
+                return Err(first_err);
+            };
+            warn!(?first_err, "mirror download failed, falling back to GitHub");
+            progress(0, asset.size);
+            download_from(
+                fallback_agent,
+                asset,
+                fb_url,
+                asset.fallback_sums.as_deref().or(asset.sums.as_deref()),
+                &mut progress,
+            )
+        }
+    }
+}
+
+fn download_from(
+    agent: &ureq::Agent,
+    asset: &Asset,
+    url: &str,
+    sums_url: Option<&str>,
+    progress: &mut impl FnMut(u64, u64),
 ) -> Result<PathBuf, UpdateProblem> {
     use sha2::{Digest, Sha256};
     let net = |e: ureq::Error| UpdateProblem::Network {
@@ -202,10 +366,11 @@ pub(super) fn download(
     let io = |e: std::io::Error| UpdateProblem::Install {
         detail: format!("can't save the download: {e}"),
     };
-    let expected = match (asset.sha256, &asset.sums) {
+    let expected = match (asset.sha256, sums_url) {
         (Some(h), _) => h,
-        (None, Some(url)) => {
-            let mut r = agent.get(url).call().map_err(net)?;
+        (None, Some(s_url)) => {
+            let mut r = agent.get(s_url).call().map_err(net)?;
+            check_not_html(&r).map_err(|detail| UpdateProblem::Network { detail })?;
             let text = r
                 .body_mut()
                 .with_config()
@@ -219,17 +384,31 @@ pub(super) fn download(
     };
     let dir = new_download_dir().map_err(io)?;
     let path = dir.join(&asset.name);
-    let resp = agent.get(&asset.url).call().map_err(net)?;
+    let resp = match agent.get(url).call() {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(net(e));
+        }
+    };
+    if let Err(detail) = check_not_html(&resp) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(UpdateProblem::Network { detail });
+    }
     let total = resp
         .body()
         .content_length()
         .filter(|&n| n > 0)
         .unwrap_or(asset.size);
     if total > MAX_SIZE {
+        let _ = std::fs::remove_dir_all(&dir);
         return Err(UpdateProblem::Corrupted);
     }
     let mut reader = resp.into_body().into_reader();
-    let mut file = std::fs::File::create(&path).map_err(io)?;
+    let mut file = std::fs::File::create(&path).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&dir);
+        io(e)
+    })?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut received = 0u64;
@@ -239,6 +418,7 @@ pub(super) fn download(
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
                 return Err(UpdateProblem::Network {
                     detail: format!("download interrupted: {e}"),
                 });
@@ -246,13 +426,20 @@ pub(super) fn download(
         };
         received += n as u64;
         if received > MAX_SIZE {
+            let _ = std::fs::remove_dir_all(&dir);
             return Err(UpdateProblem::Corrupted);
         }
         hasher.update(&buf[..n]);
-        file.write_all(&buf[..n]).map_err(io)?;
+        if let Err(e) = file.write_all(&buf[..n]) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(io(e));
+        }
         progress(received, total.max(received));
     }
-    file.sync_all().map_err(io)?;
+    if let Err(e) = file.sync_all() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(io(e));
+    }
     drop(file);
     let got: [u8; 32] = hasher.finalize().into();
     if got != expected || (asset.size != 0 && received != asset.size) {

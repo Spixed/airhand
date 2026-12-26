@@ -281,11 +281,22 @@
     <string name="update_channel_stable_desc">Only released versions (recommended)</string>
     <string name="update_channel_prerelease">Pre-release</string>
     <string name="update_channel_prerelease_desc">Also versions being tested (-rc): new features sooner, may be unstable. Switching back to stable doesn\'t downgrade</string>
+    <string name="update_source">Update source</string>
+    <string name="update_source_auto">Auto (mirror first)</string>
+    <string name="update_source_auto_desc">Prefer the built-in mirror and fall back to GitHub automatically</string>
+    <string name="update_source_github">GitHub only</string>
+    <string name="update_source_github_desc">Only use the official GitHub API and downloads</string>
+    <string name="update_source_custom">Custom mirror</string>
+    <string name="update_source_custom_desc">Use a static mirror URL or GitHub proxy prefix</string>
+    <string name="update_mirror_url">Custom mirror URL</string>
+    <string name="update_mirror_url_empty">Not set</string>
+    <string name="update_mirror_url_hint">Supports a static mirror (e.g. https://dl.example.com/airhand) or a gh-proxy prefix (e.g. https://gh-proxy.org)</string>
+    <string name="update_mirror_url_invalid">Enter a valid https:// or http:// URL</string>
     <string name="update_auto">Check automatically</string>
     <string name="update_auto_desc">When Airhand opens, at most every 6 hours. Nothing is installed until you tap Update</string>
     <string name="update_found">Airhand %1$s is available</string>
     <string name="update_now">Update</string>
-    <string name="update_problem_network">can\'t reach GitHub (%1$s)</string>
+    <string name="update_problem_network">can\'t reach the update server (%1$s)</string>
     <string name="update_problem_corrupted">the download failed verification</string>
     <string name="update_problem_declined">installation was cancelled</string>
     <string name="update_problem_conflict">the new version is signed with a different key. Uninstall Airhand first, then install it from the release page</string>
@@ -742,4 +753,7 @@
     <string name="shortcuts_restore_defaults">Restore defaults</string>
     <string name="kb_page_fn_sym">Fn / Sym</string>
     <string name="kb_page_abc_123">ABC / 123</string>
+    <string name="kb_translucent_toggle">Translucent keyboard</string>
+    <string name="kb_translucent_on">Translucent mode on</string>
+    <string name="kb_translucent_off">Solid mode on</string>
 </resources>

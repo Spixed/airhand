@@ -24,6 +24,18 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// 更新源策略（设置里存的是 rawValue）
+enum UpdateSource: String, CaseIterable, Identifiable {
+    /// 优先使用内置镜像，失败时自动回退 GitHub（默认）
+    case auto
+    /// 强制仅走 GitHub 官方 API
+    case github
+    /// 使用用户配置的自定义镜像或反代前缀
+    case custom
+
+    var id: String { rawValue }
+}
+
 /// 版本号（`X.Y.Z`、`X.Y.Z-rc.N`），按语义化版本比较：rc.10 比 rc.9 新，正式版比同一版本的 rc 新
 struct AppVersion: Comparable, CustomStringConvertible {
     var major: Int
@@ -109,6 +121,81 @@ enum UpdateCheck {
         return best?.1
     }
 
+    /// 校验并归一化镜像地址：内置镜像只允许 `https://`，自定义镜像允许 `https://` 或 `http://`
+    static func normalizeMirrorUrl(_ raw: String?, allowHttp: Bool = false) -> String? {
+        guard let raw else { return nil }
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard !trimmed.isEmpty,
+              let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              let host = comps.host, !host.isEmpty else { return nil }
+        let okScheme = scheme == "https" || (allowHttp && scheme == "http")
+        guard okScheme, comps.query == nil, comps.fragment == nil else { return nil }
+        return trimmed
+    }
+
+    static func rewriteProxyUrl(_ customBase: String, _ githubUrl: String) -> String {
+        var base = customBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        return "\(base)/\(githubUrl)"
+    }
+
+    static func isHtmlContentType(_ contentType: String?) -> Bool {
+        guard let mime = contentType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() else { return false }
+        return mime == "text/html" || mime == "application/xhtml+xml"
+    }
+
+    static func isValidManifest(_ manifest: JSON) -> Bool {
+        (manifest["schema"] as? Int) == 1 && (manifest["releases"] as? [JSON]) != nil
+    }
+
+    private static func safeRelativePath(_ raw: String?) -> String? {
+        guard let p = raw?.trimmingCharacters(in: .whitespaces),
+              !p.isEmpty, !p.hasPrefix("/"), !p.contains("://"),
+              !p.contains("\\"), !p.contains("?"), !p.contains("#") else { return nil }
+        let parts = p.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        return p
+    }
+
+    /// 从镜像 `updates.json`（`schema == 1`）中挑出这个通道上比 `current` 新、有 IPA 的最新版本
+    static func pickFromManifest(
+        _ manifest: JSON,
+        mirrorBase: String,
+        channel: UpdateChannel,
+        current: AppVersion,
+        repo: String?,
+        suffix: String = assetSuffix
+    ) -> UpdateRelease? {
+        guard isValidManifest(manifest), let releases = manifest["releases"] as? [JSON] else { return nil }
+        var base = mirrorBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        let pages = repo.map { "https://github.com/\($0)/releases/" }
+        var best: (AppVersion, UpdateRelease)?
+        for r in releases {
+            guard let tag = r.str("tag"), tag.hasPrefix("v"), let v = AppVersion(tag) else { continue }
+            let pre = r.bool("prerelease") || v.prerelease
+            if (channel == .stable && pre) || v <= current { continue }
+            if let b = best, v <= b.0 { continue }
+            let name = "Airhand_\(v)_\(suffix)"
+            let assets = (r["assets"] as? [JSON]) ?? []
+            guard let ipa = assets.first(where: { $0.str("name") == name && safeRelativePath($0.str("path")) != nil }),
+                  let relPath = safeRelativePath(ipa.str("path")) else { continue }
+            let html = r.str("html_url") ?? ""
+            let page: String
+            if let pages, html.hasPrefix(pages) {
+                page = html
+            } else if let repo {
+                page = "https://github.com/\(repo)/releases/tag/\(tag)"
+            } else {
+                page = "\(base)/\(relPath)"
+            }
+            best = (v, UpdateRelease(version: v.description, prerelease: pre, page: page))
+        }
+        return best?.1
+    }
+
     /// `owner/repo`
     static func validRepo(_ s: String) -> Bool {
         let parts = s.split(separator: "/", omittingEmptySubsequences: false)
@@ -136,17 +223,26 @@ final class Updater {
     @ObservationIgnored private var lastAuto: Date?
     @ObservationIgnored private var announced: String?
 
-    /// 更新源：构建时的 AIRHAND_UPDATE_REPO，没有设置（或者格式不对）时为 nil：不检查更新
+    /// 更新源：构建时的 AIRHAND_UPDATE_REPO，没有设置（或者格式不对）时为 nil
     static let repo: String? = {
         let v = ((Bundle.main.object(forInfoDictionaryKey: "AirhandUpdateRepo") as? String) ?? "").trimmingCharacters(in: .whitespaces)
         return UpdateCheck.validRepo(v) ? v : nil
     }()
 
+    /// 构建期默认更新镜像地址（仅允许 `https://`），未设置或非法时为 nil
+    static let mirror: String? = {
+        let raw = ((Bundle.main.object(forInfoDictionaryKey: "AirhandUpdateMirror") as? String) ?? "").trimmingCharacters(in: .whitespaces)
+        guard !raw.hasPrefix("$(") else { return nil }
+        return UpdateCheck.normalizeMirrorUrl(raw, allowHttp: false)
+    }()
+
     static var current: AppVersion { AppVersion(AppModel.version) ?? AppVersion(major: 0, minor: 0, patch: 0) }
 
-    var enabled: Bool { Updater.repo != nil }
+    var enabled: Bool { Updater.repo != nil || Updater.mirror != nil }
 
     private var channel: UpdateChannel { UpdateChannel(rawValue: AppModel.shared.settings.updateChannel) ?? .stable }
+    private var source: UpdateSource { UpdateSource(rawValue: AppModel.shared.settings.updateSource) ?? .auto }
+    private var mirrorUrl: String { AppModel.shared.settings.updateMirrorUrl }
 
     /// 回到 Airhand 时调用：打开了自动检查、离上次自动检查超过 6 小时才检查
     func autoCheck() {
@@ -162,28 +258,38 @@ final class Updater {
         if state != .idle || AppModel.shared.settings.checkUpdates { check(manual: false) }
     }
 
+    /// 换了更新源或自定义镜像地址：检查过（或者打开了自动检查）的话重新检查
+    func sourceChanged() {
+        guard enabled, state != .checking else { return }
+        if state != .idle || AppModel.shared.settings.checkUpdates { check(manual: false) }
+    }
+
     /// 检查。`manual`：用户点的，失败了要说（不是的话失败了不打扰，之前的结果留着）；
     /// `auto`：定时的自动检查，找到了新版本提示一次
     func check(manual: Bool = true, auto: Bool = false) {
-        guard let repo = Updater.repo, state != .checking else { return }
+        guard enabled, state != .checking else { return }
         let before = state
         let channel = self.channel
+        let source = self.source
+        let mirrorUrl = self.mirrorUrl
         state = .checking
         Task {
             let result: Result<UpdateRelease?, Error>
             do {
-                let list = try await Updater.releases(repo, channel)
-                result = .success(UpdateCheck.pick(list, channel: channel, current: Updater.current, repo: repo))
+                let found = try await Updater.resolveRelease(source: source, customRaw: mirrorUrl, channel: channel)
+                result = .success(found)
             } catch {
                 result = .failure(error)
             }
-            await MainActor.run { self.finish(result, before: before, manual: manual, auto: auto, channel: channel) }
+            await MainActor.run {
+                self.finish(result, before: before, manual: manual, auto: auto, channel: channel, source: source, mirrorUrl: mirrorUrl)
+            }
         }
     }
 
-    private func finish(_ result: Result<UpdateRelease?, Error>, before: State, manual: Bool, auto: Bool, channel: UpdateChannel) {
-        // 检查期间换了通道：按新的通道再查一次
-        if channel != self.channel {
+    private func finish(_ result: Result<UpdateRelease?, Error>, before: State, manual: Bool, auto: Bool, channel: UpdateChannel, source: UpdateSource, mirrorUrl: String) {
+        // 检查期间换了通道或更新源：按新的设置再查一次
+        if channel != self.channel || source != self.source || mirrorUrl != self.mirrorUrl {
             state = before
             check(manual: manual, auto: auto)
             return
@@ -205,7 +311,8 @@ final class Updater {
 
     /// 在 Safari 里打开发布页面（找到了新版本时是它的页面）：iOS 上只能从那里下载、重新签名后安装
     func openPage() {
-        guard let repo = Updater.repo, let url = URL(string: state.release?.page ?? "https://github.com/\(repo)/releases") else { return }
+        let raw = state.release?.page ?? Updater.repo.map { "https://github.com/\($0)/releases" }
+        guard let raw, let url = URL(string: raw), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return }
         UIApplication.shared.open(url)
     }
 
@@ -214,14 +321,66 @@ final class Updater {
     private enum UpdateError: Error {
         case http(Int)
         case format
+        case invalidMirror
+        case noSource
     }
 
     private static func describe(_ e: Error) -> String {
         switch e {
         case UpdateError.http(let c) where c == 403 || c == 429: return "GitHub refused the request (HTTP \(c), rate limited?), try again later"
-        case UpdateError.http(let c): return "GitHub answered HTTP \(c)"
-        case UpdateError.format: return "unexpected answer from GitHub"
+        case UpdateError.http(let c): return "server answered HTTP \(c)"
+        case UpdateError.format: return "unexpected answer from update server"
+        case UpdateError.invalidMirror: return "invalid custom mirror URL"
+        case UpdateError.noSource: return "no update source configured"
         default: return e.localizedDescription
+        }
+    }
+
+    private static func fetchManifest(_ base: String) async throws -> JSON {
+        guard let url = URL(string: "\(base)/updates.json") else { throw UpdateError.invalidMirror }
+        var req = URLRequest(url: url)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Airhand/\(AppModel.version) (ios)", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 8
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let http = resp as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw UpdateError.http(code) }
+        if UpdateCheck.isHtmlContentType(http?.value(forHTTPHeaderField: "Content-Type")) {
+            throw UpdateError.format
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSON,
+              UpdateCheck.isValidManifest(obj) else {
+            throw UpdateError.format
+        }
+        return obj
+    }
+
+    private static func resolveRelease(source: UpdateSource, customRaw: String, channel: UpdateChannel) async throws -> UpdateRelease? {
+        switch source {
+        case .github:
+            guard let repo = Updater.repo else { throw UpdateError.noSource }
+            let list = try await releases(repo, channel)
+            return UpdateCheck.pick(list, channel: channel, current: Updater.current, repo: repo)
+        case .auto:
+            if let mirror = Updater.mirror {
+                if let manifest = try? await fetchManifest(mirror) {
+                    return UpdateCheck.pickFromManifest(manifest, mirrorBase: mirror, channel: channel, current: Updater.current, repo: Updater.repo)
+                }
+            }
+            guard let repo = Updater.repo else { throw UpdateError.noSource }
+            let list = try await releases(repo, channel)
+            return UpdateCheck.pick(list, channel: channel, current: Updater.current, repo: repo)
+        case .custom:
+            guard let custom = UpdateCheck.normalizeMirrorUrl(customRaw, allowHttp: true) else {
+                throw UpdateError.invalidMirror
+            }
+            if let manifest = try? await fetchManifest(custom) {
+                return UpdateCheck.pickFromManifest(manifest, mirrorBase: custom, channel: channel, current: Updater.current, repo: Updater.repo)
+            }
+            guard let repo = Updater.repo else { throw UpdateError.format }
+            let list = try await releases(repo, channel)
+            return UpdateCheck.pick(list, channel: channel, current: Updater.current, repo: repo)
         }
     }
 

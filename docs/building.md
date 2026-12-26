@@ -40,6 +40,8 @@ Which GitHub repository's Releases a client checks for [updates](usage.md#update
 
 Without it the client doesn't check for updates and has no update options: released packages have the publisher's relay server compiled in, so a client you built for your own server would end up connected to someone else's server after updating from the official releases. To publish updates for your own builds, run the release workflow in your fork (push a tag); clients look for `Airhand_<version>_<platform>` files (see the top of release.yml). A malformed value fails desktop and Android builds (iOS treats it as unset). Android updates must always be signed with the same key, or the system refuses to install them.
 
+Optionally, set `AIRHAND_UPDATE_MIRROR` to a valid `https://` URL (for example `https://dl.example.com/airhand`, trailing `/` is trimmed) to compile in a default update mirror for `auto` mode. Leave it empty to use GitHub Releases only. See [Deploy → Update mirror](deploy.md#update-mirror-cloudflare-r2--s3-compatible-storage) for the expected bucket layout and CI configuration.
+
 ### Build
 
 Windows (PowerShell):
@@ -121,7 +123,8 @@ export AIRHAND_SERVER_FP=<server certificate fingerprint>
 
 This produces `android/app/build/outputs/apk/release/Airhand-<version>-release.apk` (~12 MB, arm64-v8a / armeabi-v7a / x86_64).
 
-- One APK for phones and TVs (Android 7.0 or later); `-Pairhand.abis=arm64-v8a` builds just one CPU type, faster and smaller
+- Targets phones and tablets running **Android 12+** (`minSdk 31`); `-Pairhand.abis=arm64-v8a` (quote in PowerShell: `"-Pairhand.abis=arm64-v8a"`) builds just one CPU type, faster and smaller
+- Pass `-Pairhand.splitApks=true` (in PowerShell: `"-Pairhand.splitApks=true"`) to run `cargoBuild` once and split out four release APKs: `universal`, `arm64-v8a`, `armeabi-v7a`, and `x86_64`
 - **Signing**: with `AIRHAND_KEYSTORE` (plus `AIRHAND_KEYSTORE_PASSWORD`, `AIRHAND_KEY_ALIAS`, `AIRHAND_KEY_PASSWORD`) set, the APK is signed with your key; otherwise with this machine's debug key, which still installs fine. For APKs you hand out and update over time, always use the same key of your own
 - `./gradlew assembleDebug` builds a debug version (package `app.airhand.android.debug`, installable next to the release)
 - A malformed fingerprint fails the build (same rule as the desktop)

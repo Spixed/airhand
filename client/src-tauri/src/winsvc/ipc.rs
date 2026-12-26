@@ -111,10 +111,14 @@ pub enum ToAgent {
     SetLockOnEnd {
         on: bool,
     },
-    /// 托盘菜单、控制台里选的更新通道和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
+    /// 托盘菜单、控制台里选的更新通道、更新源和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
     /// 检查和安装由托盘做，服务里的被控端只管记下来
     SetUpdate {
         channel: crate::update::Channel,
+        #[serde(default)]
+        source: crate::update::UpdateSource,
+        #[serde(default)]
+        mirror_url: String,
         check: bool,
     },
     /// 控制台里改的中转服务器设置：写进 config.toml，被控端马上用新的设置重新连接，
@@ -507,11 +511,23 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             let _ =
                 tokio::task::spawn_blocking(move || crate::host::set_lock_on_end(&hub, on)).await;
         }
-        ToAgent::SetUpdate { channel, check } => {
-            let r = tokio::task::spawn_blocking(move || crate::config::save_update(channel, check))
-                .await;
+        ToAgent::SetUpdate {
+            channel,
+            source,
+            mirror_url,
+            check,
+        } => {
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::save_update(channel, source, &mirror_url, check)
+            })
+            .await;
             match r {
-                Ok(Ok(())) => info!(channel = channel.code(), check, "update settings saved"),
+                Ok(Ok(())) => info!(
+                    channel = channel.code(),
+                    source = source.code(),
+                    check,
+                    "update settings saved"
+                ),
                 Ok(Err(e)) => warn!("can't save the update settings: {e:#}"),
                 Err(e) => warn!("can't save the update settings: {e}"),
             }

@@ -650,7 +650,7 @@ mod win_impl {
         SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowDisplayAffinity,
         SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
     /// 创建浮窗首帧即开启 WS_EX_NOACTIVATE + WS_EX_LAYERED | WS_EX_TRANSPARENT，
@@ -760,16 +760,18 @@ mod win_impl {
             if !crate::dev_ui_test_enabled() {
                 let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             }
-            // 强制 TopMost，防止被远程操控方调起遮挡窗口盖住
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+            // 仅在尚未置顶时补设 TopMost，避免 2 秒巡检无条件重排 Z 序导致多置顶浮窗交替置顶
+            if (cur_style & (WS_EX_TOPMOST.0 as i32)) == 0 {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
         }
     }
 }

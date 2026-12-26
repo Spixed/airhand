@@ -6,6 +6,7 @@ struct SettingsView: View {
     @State private var server = ""
     @State private var fingerprint = ""
     @State private var name = ""
+    @State private var mirrorUrl = ""
     @State private var confirmNewCode = false
     @State private var confirmForget = false
     @State private var confirmClear = false
@@ -149,6 +150,27 @@ struct SettingsView: View {
                         Picker(L.t("update_channel"), selection: $app.settings.updateChannel) {
                             ForEach(UpdateChannel.allCases) { c in Text(L.t("update_channel_\(c.rawValue)")).tag(c.rawValue) }
                         }
+                        Picker(L.t("update_source"), selection: $app.settings.updateSource) {
+                            ForEach(UpdateSource.allCases) { s in Text(L.t("update_source_\(s.rawValue)")).tag(s.rawValue) }
+                        }
+                        if app.settings.updateSource == "custom" {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    TextField(L.t("update_mirror_url"), text: $mirrorUrl, prompt: Text("https://dl.example.com/airhand"))
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .keyboardType(.URL)
+                                        .onSubmit { saveMirror() }
+                                    Button(L.t("save")) { saveMirror() }
+                                        .disabled(mirrorError != nil)
+                                }
+                                if let e = mirrorError {
+                                    Text(e).font(.caption).foregroundStyle(Theme.bad)
+                                } else {
+                                    Text(L.t("update_mirror_url_hint")).font(.caption).foregroundStyle(Theme.sub)
+                                }
+                            }
+                        }
                         Toggle(isOn: $app.settings.checkUpdates) { labeled("update_auto", "update_auto_desc") }
                     }
                 } header: {
@@ -165,6 +187,8 @@ struct SettingsView: View {
         }
         .onAppear(perform: load)
         .onChange(of: app.settings.updateChannel) { _, _ in app.updater.channelChanged() }
+        .onChange(of: app.settings.updateSource) { _, _ in app.updater.sourceChanged() }
+        .onChange(of: app.settings.updateMirrorUrl) { _, _ in app.updater.sourceChanged() }
         .onChange(of: app.settings.checkUpdates) { _, on in if on { app.updater.autoCheck() } }
         .confirmationDialog(L.t("share_new_code_title"), isPresented: $confirmNewCode, titleVisibility: .visible) {
             Button(L.t("share_new_code"), role: .destructive) {
@@ -221,10 +245,29 @@ struct SettingsView: View {
         }
     }
 
+    private var mirrorError: String? {
+        let trimmed = mirrorUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        return UpdateCheck.normalizeMirrorUrl(trimmed, allowHttp: true) == nil ? L.t("update_mirror_url_invalid") : nil
+    }
+
+    private func saveMirror() {
+        let trimmed = mirrorUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            app.settings.updateMirrorUrl = ""
+            mirrorUrl = ""
+            return
+        }
+        guard let normalized = UpdateCheck.normalizeMirrorUrl(trimmed, allowHttp: true) else { return }
+        app.settings.updateMirrorUrl = normalized
+        mirrorUrl = normalized
+    }
+
     private func load() {
         server = app.settings.server
         fingerprint = app.settings.fingerprint
         name = app.settings.deviceName
+        mirrorUrl = app.settings.updateMirrorUrl
         hostCode = SavedHostCode.load()
         paired = PairingFile.pairedCount
     }

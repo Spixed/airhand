@@ -29,6 +29,8 @@ settings:
     AIRHAND_SERVER_FP: ""
     # 检查更新用的 GitHub 仓库（owner/repo，见 Airhand/Core/Updater.swift）。发布流程设成仓库自己；空的不检查更新
     AIRHAND_UPDATE_REPO: ""
+    # 构建期默认更新镜像地址（可选，如 https://dl.spixed.icu/airhand；空的不使用镜像）
+    AIRHAND_UPDATE_MIRROR: ""
     APP_GROUP: group.app.airhand.ios
 
 targets:
@@ -81,6 +83,7 @@ targets:
         AirhandBroadcastExtension: "$(PRODUCT_BUNDLE_IDENTIFIER).broadcast"
         AirhandVersion: "$(AIRHAND_VERSION)"
         AirhandUpdateRepo: "$(AIRHAND_UPDATE_REPO)"
+        AirhandUpdateMirror: "$(AIRHAND_UPDATE_MIRROR)"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.airhand.ios

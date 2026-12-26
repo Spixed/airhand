@@ -37,8 +37,8 @@ import app.airhand.android.ui.phone.ShareTabView
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
-import dev.spixed.motion.ChoiceRail
-import dev.spixed.motion.Overlay
+import dev.spixed.atelier.ChoiceRail
+import dev.spixed.atelier.Overlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
@@ -49,11 +49,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 手机 / 平板主界面（纯原生 Android Views + `dev.spixed.motion`）。
+ * 手机 / 平板主界面（纯原生 Android Views + `dev.spixed.atelier`）。
  *
  * 三个页签：**远程** / **共享本机** / **设置**。
  * - 根宿主 `rootHost` 关闭裁剪，统一承载 `Overlay` / `FormSheet` / `InputPrompt` / `Dock` / `Flyout` / `Notice`。
- * - 窄屏底部横向 `ChoiceRail`，宽屏（>= 600dp）自动切换为左侧纵向 `ChoiceRail(setVertical(true))`。
+ * - 窄屏底部横向 `ChoiceRail`，宽屏（>= 600dp）自动切换为左侧纵向 `ChoiceRail(setVertical(true))`；双列内容仅在 >= 840dp 启用。
  * - 返回键优先交给 `Overlay.dismissTop(rootHost)` 消费。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -62,7 +62,8 @@ class MainActivity : ComponentActivity() {
 
     private var currentTab: Int = TAB_CONNECT
     private var currentDark: Boolean = false
-    private var isWideLayout: Boolean = false
+    private var useNavRail: Boolean = false
+    private var useTwoColumn: Boolean = false
     private var safeTopPx: Int = 0
     private var safeBottomPx: Int = 0
     private var safeLeftPx: Int = 0
@@ -106,7 +107,8 @@ class MainActivity : ComponentActivity() {
             ?: intent?.getIntExtra(EXTRA_TAB, TAB_CONNECT)
             ?: TAB_CONNECT
         currentDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
-        isWideLayout = isWideConfig(resources.configuration)
+        useNavRail = usesNavRailConfig(resources.configuration)
+        useTwoColumn = usesTwoColumnConfig(resources.configuration)
 
         buildHierarchy()
         setContentView(rootHost)
@@ -143,11 +145,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val newWide = isWideConfig(newConfig)
-        if (newWide != isWideLayout) {
-            isWideLayout = newWide
-            rebuildShellForOrientation()
-            applyInsets()
+        val nextNavRail = usesNavRailConfig(newConfig)
+        val nextTwoColumn = usesTwoColumnConfig(newConfig)
+        val navChanged = nextNavRail != useNavRail
+        val colChanged = nextTwoColumn != useTwoColumn
+        if (navChanged || colChanged) {
+            useNavRail = nextNavRail
+            useTwoColumn = nextTwoColumn
+            if (navChanged) {
+                rebuildShellForOrientation()
+                applyInsets()
+            }
             syncWideLayoutToTabs()
         }
         val nextDark = QingwanPalette.isDark(this, app.settings.value.themeMode)
@@ -241,8 +249,10 @@ class MainActivity : ComponentActivity() {
         val dp = { v: Float -> NativeUi.dp(this, v) }
         shellContainer.removeAllViews()
 
-        if (isWideLayout) {
+        if (useNavRail) {
             shellContainer.orientation = LinearLayout.HORIZONTAL
+            navWrap.translationZ = dp(4f).toFloat()
+            navWrap.background = null
             navRail.setVertical(true)
             navRail.capsule(false)
             navRail.setHeightDp(72f)
@@ -251,6 +261,8 @@ class MainActivity : ComponentActivity() {
             shellContainer.addView(contentHost, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         } else {
             shellContainer.orientation = LinearLayout.VERTICAL
+            navWrap.translationZ = 0f
+            navWrap.setBackgroundColor(QingwanPalette.resolve(currentDark).background)
             navRail.setVertical(false)
             navRail.capsule(true)
             navRail.setHeightDp(58f)
@@ -265,7 +277,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyInsets() {
         val dp = { v: Float -> NativeUi.dp(this, v) }
-        if (isWideLayout) {
+        if (useNavRail) {
             navWrap.visibility = View.VISIBLE
             navWrap.setPadding(
                 safeLeftPx + dp(12f),
@@ -292,9 +304,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncWideLayoutToTabs() {
-        connectTab.setWideLayout(isWideLayout)
-        shareTab.setWideLayout(isWideLayout)
-        settingsTab.setWideLayout(isWideLayout)
+        val constrainSingle = useNavRail && !useTwoColumn
+        connectTab.setLayoutMode(useTwoColumn, constrainSingle)
+        shareTab.setLayoutMode(useTwoColumn, constrainSingle)
+        settingsTab.setLayoutMode(useTwoColumn, constrainSingle)
     }
 
     private fun applyTheme(dark: Boolean) {
@@ -305,11 +318,15 @@ class MainActivity : ComponentActivity() {
         rootHost.setBackgroundColor(scheme.background)
         contentHost.setBackgroundColor(scheme.background)
         shellContainer.setBackgroundColor(scheme.background)
-        navWrap.setBackgroundColor(scheme.background)
+        if (useNavRail) {
+            navWrap.background = null
+        } else {
+            navWrap.setBackgroundColor(scheme.background)
+        }
 
         refreshNavIcons()
         NativeUi.styleNavRail(navRail, scheme, theme)
-        navRail.capsule(!isWideLayout)
+        navRail.capsule(!useNavRail)
         navRail.stroke(scheme.border, 1f)
 
         connectTab.applyTheme(dark)
@@ -341,7 +358,7 @@ class MainActivity : ComponentActivity() {
 
     private fun noticeBottomSpace(): Int {
         val dp = { v: Float -> NativeUi.dp(this, v) }
-        return if (isWideLayout) {
+        return if (useNavRail) {
             safeBottomPx + dp(20f)
         } else {
             safeBottomPx + dp(84f)
@@ -459,7 +476,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun isWideConfig(cfg: Configuration): Boolean = cfg.screenWidthDp >= 600
+    private fun usesNavRailConfig(cfg: Configuration): Boolean = cfg.screenWidthDp >= 600
+    private fun usesTwoColumnConfig(cfg: Configuration): Boolean = cfg.screenWidthDp >= 840
 
     private data class SessionSnapshot(
         val session: RemoteSession?,

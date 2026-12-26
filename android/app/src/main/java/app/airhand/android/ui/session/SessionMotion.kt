@@ -13,11 +13,11 @@ import app.airhand.android.core.SystemAction
 import app.airhand.android.data.RadialAction
 import app.airhand.android.data.StatsMode
 import app.airhand.android.ui.phone.NativeUi
-import dev.spixed.motion.MotionSpec
+import dev.spixed.atelier.MotionSpec
 import kotlin.math.abs
 
 /**
- * 与 `dev.spixed.motion.MotionSpec(omega, zeta)` 同源的阻尼谐振子弹簧驱动器。
+ * 与 `dev.spixed.atelier.MotionSpec(omega, zeta)` 同源的阻尼谐振子弹簧驱动器。
  * 供贴边扇形选择盘、侧滑抽屉、胶囊淡入等自绘原生 View 复用。
  */
 internal class MotionSpring(

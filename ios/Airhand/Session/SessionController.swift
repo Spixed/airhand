@@ -797,6 +797,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             keyboard: keyboard,
             onSelectMode: { [weak self] next in self?.setKeyboardMode(next) },
             onClose: { [weak self] in self?.setKeyboardMode(.closed) },
+            onToggleTranslucent: { [weak self] _ in self?.view.setNeedsLayout() },
         ))
         panelHost.view.backgroundColor = .clear
         panelHost.sizingOptions = [.intrinsicContentSize]
@@ -1051,13 +1052,23 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         zoomPill.frame = CGRect(x: b.width - safe.right - pillSize.width - 36, y: safe.top + 8, width: pillSize.width, height: max(30, pillSize.height))
 
         // 底部键盘面板（完全消费触摸）
+        ui.viewportSize = b.size
         if ui.keyboardMode == .closed {
             panelBlocker.isHidden = true
         } else {
             panelBlocker.isHidden = false
+            let isPcMode = ui.keyboardMode == .pcKeyboard || ui.keyboardMode == .shortcuts
+            let bgAlpha: CGFloat = (isPcMode && app.settings.keyboardTranslucent) ? 0.80 : 1.0
+            panelBlocker.backgroundColor = UIColor(red: 14 / 255, green: 15 / 255, blue: 17 / 255, alpha: bgAlpha)
             let bottomOffset = ui.keyboardMode == .ime ? keyboardHeight : 0
+            let expectedPcH = PcKeyboardLayout.panelHeight(
+                width: b.width,
+                height: b.height,
+                landscape: landscape,
+                hasShortcuts: !app.settings.shortcuts.isEmpty
+            )
             let fit = panelHost.view.sizeThatFits(CGSize(width: b.width, height: b.height))
-            let panelH = max(fit.height, landscape ? 44 : 46)
+            let panelH = isPcMode ? max(expectedPcH, fit.height) : max(fit.height, landscape ? 44 : 46)
             let bottomPad = ui.keyboardMode == .ime && keyboardHeight > 0 ? 0 : safe.bottom
             panelBlocker.frame = CGRect(x: 0, y: b.height - bottomOffset - panelH - bottomPad, width: b.width, height: panelH + bottomPad)
             panelHost.view.frame = CGRect(x: 0, y: 0, width: b.width, height: panelH)
@@ -1093,7 +1104,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func currentBottomInset() -> CGFloat {
         let landscape = view.bounds.width > view.bounds.height
         let barH: CGFloat = landscape ? 44 : 46
-        let contentH: CGFloat = landscape ? 176 : 244
+        let contentH = PcKeyboardLayout.panelHeight(
+            width: view.bounds.width,
+            height: view.bounds.height,
+            landscape: landscape,
+            hasShortcuts: !app.settings.shortcuts.isEmpty
+        )
         switch ui.keyboardMode {
         case .closed:
             if let nav = navHost, !nav.view.isHidden {
@@ -1887,6 +1903,7 @@ final class SessionUIState {
     var isLandscape = false
     var imeKeyboardHeight: CGFloat = 0
     var zoomRatio: CGFloat = 1
+    var viewportSize: CGSize = .zero
 }
 
 final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {

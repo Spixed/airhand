@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -48,6 +50,19 @@ require(updateRepo.isEmpty() || Regex("""[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+""").mat
     "AIRHAND_UPDATE_REPO must be a GitHub repository like sqlpxc/airhand, got $updateRepo"
 }
 
+// 构建期默认更新镜像地址（可选，如 https://dl.spixed.icu/airhand；为空时仅使用 GitHub）
+val updateMirror = setting("airhand.updateMirror", "AIRHAND_UPDATE_MIRROR")?.trim()?.trimEnd('/') ?: ""
+require(updateMirror.isEmpty() || runCatching {
+    val u = URI(updateMirror)
+    u.scheme.equals("https", ignoreCase = true) && !u.host.isNullOrBlank() &&
+        '"' !in updateMirror && '\\' !in updateMirror
+}.getOrDefault(false)) {
+    "AIRHAND_UPDATE_MIRROR must be empty or a valid https:// URL, got $updateMirror"
+}
+
+// 是否按 ABI 拆包并同时生成 universal 包（CI 发布开启；本地调试默认关闭）
+val splitApks = setting("airhand.splitApks", "AIRHAND_SPLIT_APKS")?.toBoolean() == true
+
 // 编译哪些 ABI 的 Rust 库：默认手机 / 电视常见的三种；调试时可以只编一种（-Pairhand.abis=x86_64）
 val rustAbis = (setting("airhand.abis", "AIRHAND_ABIS") ?: "arm64-v8a,armeabi-v7a,x86_64")
     .split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -69,7 +84,21 @@ android {
         buildConfigField("String", "DEFAULT_SERVER", "\"${defaultServer.replace("\"", "")}\"")
         buildConfigField("String", "DEFAULT_SERVER_FP", "\"${defaultFingerprint.trim()}\"")
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
-        ndk { abiFilters += rustAbis }
+        buildConfigField("String", "UPDATE_MIRROR", "\"$updateMirror\"")
+        if (!splitApks) {
+            ndk { abiFilters += rustAbis }
+        }
+    }
+
+    if (splitApks) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include(*rustAbis.toTypedArray())
+                isUniversalApk = true
+            }
+        }
     }
 
     signingConfigs {
@@ -165,7 +194,7 @@ val cargoBuild by tasks.registering(Exec::class) {
 tasks.named("preBuild") { dependsOn(cargoBuild) }
 
 dependencies {
-    implementation(files("libs/motion-release.aar"))
+    implementation(files("libs/atelier-release.aar"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.lifecycle.process)

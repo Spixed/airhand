@@ -566,39 +566,67 @@ fn save_language(state: &AppState, lang: Lang) {
     });
 }
 
-/// 换更新通道 / 打开、关掉自动检查更新（托盘菜单、控制台），马上生效，记进 config.toml
-fn set_update_prefs(app: &AppHandle, channel: Option<update::Channel>, auto_check: Option<bool>) {
+/// 换更新通道 / 更新源 / 自定义镜像 / 打开、关掉自动检查更新（托盘菜单、控制台），马上生效，记进 config.toml
+fn set_update_prefs(
+    app: &AppHandle,
+    channel: Option<update::Channel>,
+    source: Option<update::UpdateSource>,
+    mirror_url: Option<String>,
+    auto_check: Option<bool>,
+) {
     let state = app.state::<AppState>();
     if let Some(u) = state.updater.get() {
         if let Some(c) = channel {
             u.set_channel(c);
         }
+        if let Some(s) = source {
+            u.set_source(s);
+        }
+        if let Some(url) = mirror_url {
+            u.set_mirror_url(url);
+        }
         if let Some(on) = auto_check {
             u.set_auto_check(on);
         }
-        let (channel, check) = {
+        let (channel, source, mirror_url, check) = {
             let st = state.hub.borrow();
-            (st.update.channel, st.update.auto_check)
+            (
+                st.update.channel,
+                st.update.source,
+                st.update.mirror_url.clone(),
+                st.update.auto_check,
+            )
         };
-        save_update_prefs(&state, channel, check);
+        save_update_prefs(&state, channel, source, mirror_url, check);
     }
     // 勾选项被点击时系统会自动翻转勾选状态：按现在的设置重建菜单
     state.hub.send_modify(|_| {});
 }
 
 /// 把更新的设置记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
-fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
+fn save_update_prefs(
+    state: &AppState,
+    channel: update::Channel,
+    source: update::UpdateSource,
+    mirror_url: String,
+    check: bool,
+) {
     #[cfg(windows)]
     if state.service_mode {
         if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
-            link.send(winsvc::ipc::ToAgent::SetUpdate { channel, check });
+            link.send(winsvc::ipc::ToAgent::SetUpdate {
+                channel,
+                source,
+                mirror_url,
+                check,
+            });
         }
         return;
     }
     #[cfg(not(windows))]
     let _ = state;
     std::thread::spawn(move || {
-        if let Err(e) = config::save_update(channel, check) {
+        if let Err(e) = config::save_update(channel, source, &mirror_url, check) {
             warn!("can't save the update settings: {e:#}");
         }
     });
@@ -645,11 +673,13 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                 }
             }
         }
-        "update_stable" => set_update_prefs(app, Some(update::Channel::Stable), None),
-        "update_prerelease" => set_update_prefs(app, Some(update::Channel::Prerelease), None),
+        "update_stable" => set_update_prefs(app, Some(update::Channel::Stable), None, None, None),
+        "update_prerelease" => {
+            set_update_prefs(app, Some(update::Channel::Prerelease), None, None, None)
+        }
         "update_auto" => {
             let on = !app.state::<AppState>().hub.borrow().update.auto_check;
-            set_update_prefs(app, None, Some(on));
+            set_update_prefs(app, None, None, None, Some(on));
         }
         "kick_all" | "new_code" => {
             let cmd = if id == "kick_all" {
@@ -2013,12 +2043,22 @@ fn update_open_page(state: tauri::State<'_, AppState>) {
 
 #[tauri::command]
 fn update_set_channel(app: AppHandle, channel: update::Channel) {
-    set_update_prefs(&app, Some(channel), None);
+    set_update_prefs(&app, Some(channel), None, None, None);
+}
+
+#[tauri::command]
+fn update_set_source(app: AppHandle, source: update::UpdateSource) {
+    set_update_prefs(&app, None, Some(source), None, None);
+}
+
+#[tauri::command]
+fn update_set_mirror_url(app: AppHandle, url: String) {
+    set_update_prefs(&app, None, None, Some(url), None);
 }
 
 #[tauri::command]
 fn update_set_auto_check(app: AppHandle, on: bool) {
-    set_update_prefs(&app, None, Some(on));
+    set_update_prefs(&app, None, None, None, Some(on));
 }
 
 #[tauri::command]
@@ -2172,6 +2212,8 @@ pub fn run() {
             update_install,
             update_open_page,
             update_set_channel,
+            update_set_source,
+            update_set_mirror_url,
             update_set_auto_check,
             host_state,
             host_set_allow_remote_assist,

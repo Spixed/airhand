@@ -5,6 +5,7 @@ import app.airhand.android.R
 import app.airhand.android.core.Preset
 import app.airhand.android.core.ThemeMode
 import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.UpdateSource
 import app.airhand.android.data.OrientationMode
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -86,9 +87,16 @@ fun updateChannelNameRes(c: UpdateChannel): Int = when (c) {
     UpdateChannel.PRERELEASE -> R.string.update_channel_prerelease
 }
 
+fun updateSourceNameRes(s: UpdateSource): Int = when (s) {
+    UpdateSource.AUTO -> R.string.update_source_auto
+    UpdateSource.GITHUB -> R.string.update_source_github
+    UpdateSource.CUSTOM -> R.string.update_source_custom
+}
+
 fun presetName(ctx: Context, p: Preset): String = ctx.getString(presetNameRes(p))
 fun touchModeName(ctx: Context, m: TouchMode): String = ctx.getString(touchModeNameRes(m))
 fun wheelModeName(ctx: Context, m: WheelMode): String = ctx.getString(wheelModeNameRes(m))
 fun orientationModeName(ctx: Context, m: OrientationMode): String = ctx.getString(orientationModeNameRes(m))
 fun themeName(ctx: Context, m: ThemeMode): String = ctx.getString(themeNameRes(m))
 fun updateChannelName(ctx: Context, c: UpdateChannel): String = ctx.getString(updateChannelNameRes(c))
+fun updateSourceName(ctx: Context, s: UpdateSource): String = ctx.getString(updateSourceNameRes(s))

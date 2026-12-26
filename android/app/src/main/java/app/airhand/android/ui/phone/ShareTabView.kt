@@ -36,15 +36,15 @@ import app.airhand.android.host.InputService
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
-import dev.spixed.motion.ChoiceRail
-import dev.spixed.motion.ComponentTheme
-import dev.spixed.motion.FormSheet
-import dev.spixed.motion.LensButton
-import dev.spixed.motion.OptionRow
-import dev.spixed.motion.Pane
+import dev.spixed.atelier.ChoiceRail
+import dev.spixed.atelier.ComponentTheme
+import dev.spixed.atelier.FormSheet
+import dev.spixed.atelier.LensButton
+import dev.spixed.atelier.OptionRow
+import dev.spixed.atelier.Pane
 
 /**
- * 「共享本机」页原生 View（使用 `dev.spixed.motion`）。
+ * 「共享本机」页原生 View（使用 `dev.spixed.atelier`）。
  * 顶层卡片（含「允许远程协助」开关）与主要结构永久复用，状态变更时仅就地更新对应插槽，避免截断开关弹簧动画。
  */
 internal class ShareTabView(
@@ -75,10 +75,11 @@ internal class ShareTabView(
     private var lastViewersKey: Any? = null
     private var lastPermsKey: Any? = null
     private var isWideLayout = false
+    private var constrainSingleColumn = false
 
     private lateinit var headerBar: LinearLayout
     private lateinit var headerDivider: View
-    private lateinit var bodySlot: LinearLayout
+    private lateinit var bodySlot: NativeUi.MaxWidthLinearLayout
 
     // 长期复用引用
     private lateinit var pageTitle: TextView
@@ -156,6 +157,7 @@ internal class ShareTabView(
         }
 
         container.orientation = LinearLayout.VERTICAL
+        container.gravity = Gravity.CENTER_HORIZONTAL
         container.clipChildren = true
         container.clipToPadding = true
         container.setPadding(0, 0, 0, NativeUi.dp(context, 32f))
@@ -266,7 +268,7 @@ internal class ShareTabView(
         permsCard.addView(permsSlot)
         container.addView(permsCard, cardMargins(dp, top = 0f, bottom = 8f))
 
-        bodySlot = LinearLayout(ctx).apply {
+        bodySlot = NativeUi.MaxWidthLinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
@@ -275,9 +277,10 @@ internal class ShareTabView(
         rebuildBodyLayout()
     }
 
-    fun setWideLayout(wide: Boolean) {
-        if (wide == isWideLayout) return
-        isWideLayout = wide
+    fun setLayoutMode(twoColumn: Boolean, constrainSingle: Boolean) {
+        if (twoColumn == isWideLayout && constrainSingle == constrainSingleColumn) return
+        isWideLayout = twoColumn
+        constrainSingleColumn = constrainSingle
         rebuildBodyLayout()
     }
 
@@ -300,6 +303,7 @@ internal class ShareTabView(
             }
 
         if (isWideLayout) {
+            bodySlot.maxWidthPx = 0
             bodySlot.orientation = LinearLayout.HORIZONTAL
             bodySlot.setPadding(dp(16f), dp(4f), dp(16f), 0)
             val leftCol = LinearLayout(context).apply {
@@ -326,6 +330,7 @@ internal class ShareTabView(
             })
             bodySlot.addView(rightCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         } else {
+            bodySlot.maxWidthPx = if (constrainSingleColumn) dp(680f) else 0
             bodySlot.orientation = LinearLayout.VERTICAL
             bodySlot.setPadding(0, 0, 0, 0)
             bodySlot.addView(assistCard, cardMargins(dp, top = 4f, bottom = 12f))

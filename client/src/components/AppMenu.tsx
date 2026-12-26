@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { AlertTriangle, Pencil, RefreshCw, Server } from "lucide-react";
 import { Check as CheckData, Copy as CopyData } from "lucide";
 import { AnimatePresence, motion } from "motion/react";
-import { api, toProblem, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type Problem, type ServerConfig, type UpdateChannel, type UpdateSource, type UpdateStatus } from "../lib/api";
 import { focusActive } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
@@ -35,9 +35,24 @@ function useMenu() {
 // ───────────────────────── 自动更新 ─────────────────────────
 
 const CHANNELS: UpdateChannel[] = ["stable", "prerelease"];
+const UPDATE_SOURCES: UpdateSource[] = ["auto", "github", "custom"];
+
+function validMirrorInput(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  try {
+    const u = new URL(trimmed);
+    if ((u.protocol === "https:" || u.protocol === "http:") && u.hostname) {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 /**
- * 自动更新（桌面版，有更新源的构建才有）：现在怎么样、一个按钮（检查 / 更新 / 重试）、更新通道、自动检查。
+ * 自动更新（桌面版，有更新源的构建才有）：现在怎么样、一个按钮（检查 / 更新 / 重试）、更新通道、更新源、自动检查。
  * 检查、下载、安装都在 Rust 里（托盘菜单里也有同样的选项），这里只显示和转达
  */
 export function UpdateGroup() {
@@ -45,10 +60,29 @@ export function UpdateGroup() {
   const u = useStore((s) => s.update);
   const updates = api.updates;
   const autoId = useId();
+  const mirrorInputId = useId();
+  const [mirrorDraft, setMirrorDraft] = useState(u?.mirrorUrl ?? "");
+  const [mirrorError, setMirrorError] = useState<string | null>(null);
+  useEffect(() => {
+    setMirrorDraft(u?.mirrorUrl ?? "");
+    setMirrorError(null);
+  }, [u?.mirrorUrl]);
   if (!u?.enabled || !updates) return null;
   const release = "release" in u ? u.release : null;
   const pct = u.state === "downloading" && u.total > 0 ? Math.min(100, Math.floor((u.received * 100) / u.total)) : 0;
   const showRestartHint = u.canInstall && (u.state === "available" || (u.state === "failed" && release));
+  const saveMirror = () => {
+    const normalized = validMirrorInput(mirrorDraft);
+    if (normalized === null) {
+      setMirrorError(t("update.mirrorUrlInvalid"));
+      return;
+    }
+    setMirrorError(null);
+    setMirrorDraft(normalized);
+    if (normalized !== u.mirrorUrl) {
+      void updates.setMirrorUrl(normalized);
+    }
+  };
   return (
     <div className="am-group">
       <div className="am-row am-stack">
@@ -88,6 +122,49 @@ export function UpdateGroup() {
           />
         </div>
         <div className="am-hint">{t(`update.channelHint.${u.channel}` as const)}</div>
+      </div>
+      <div className="am-row am-stack">
+        <div className="am-row-line">
+          <span className="am-label">{t("update.source")}</span>
+          <SegmentedControl
+            size="sm"
+            ariaLabel={t("update.source")}
+            value={u.source}
+            options={UPDATE_SOURCES.map((src) => ({
+              value: src,
+              label: t(`update.source.${src}` as const),
+            }))}
+            onChange={(src) => void updates.setSource(src)}
+          />
+        </div>
+        <div className="am-hint">{t(`update.sourceHint.${u.source}` as const)}</div>
+        {u.source === "custom" && (
+          <div className="mt-1.5 flex flex-col gap-1.5">
+            <div className="flex items-center gap-2">
+              <Input
+                id={mirrorInputId}
+                type="url"
+                value={mirrorDraft}
+                onChange={(e) => {
+                  setMirrorDraft(e.target.value);
+                  if (mirrorError) setMirrorError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") saveMirror();
+                }}
+                placeholder="https://dl.example.com/airhand"
+                aria-label={t("update.mirrorUrl")}
+                className="h-8 flex-1 text-[12.5px]"
+              />
+              <Button variant="secondary" size="sm" className="h-8 px-3 text-[12px]" onClick={saveMirror}>
+                {t("update.mirrorUrlSave")}
+              </Button>
+            </div>
+            <div className={cn("am-hint", mirrorError && "text-[var(--rose)]")}>
+              {mirrorError ?? t("update.mirrorUrlHint")}
+            </div>
+          </div>
+        )}
       </div>
       <div className="am-row" title={t("update.autoHint")}>
         <label className="am-label cursor-pointer" htmlFor={autoId}>

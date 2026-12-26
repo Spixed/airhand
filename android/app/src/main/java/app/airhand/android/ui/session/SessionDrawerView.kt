@@ -51,21 +51,24 @@ import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.MotionPresets
 import app.airhand.android.ui.theme.QingwanPalette
-import dev.spixed.motion.ChoiceRail
-import dev.spixed.motion.FormSheet
-import dev.spixed.motion.LensButton
-import dev.spixed.motion.Level
-import dev.spixed.motion.OptionRow
+import dev.spixed.atelier.ChoiceRail
+import dev.spixed.atelier.ComponentTheme
+import dev.spixed.atelier.EdgeDrawer
+import dev.spixed.atelier.FormSheet
+import dev.spixed.atelier.LensButton
+import dev.spixed.atelier.Level
+import dev.spixed.atelier.OptionRow
+import dev.spixed.atelier.Overlay
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * 纯原生双栏侧滑控制抽屉（零模糊、全实色 `#0E0F11` / `#1A1C1F` + `#3B82F6`、`MotionSpring` 弹簧位移）。
+ * 双栏镜像侧滑控制抽屉（骨架基于 `dev.spixed.atelier.EdgeDrawer`，零模糊、全实色）。
  *
- * - 外侧 `60dp` 纵向图标 Rail（常用 / 影音 / 操作 / 快捷按键 / 帮助），根据贴边把手左右边自动镜像；
+ * - 外侧 `64dp` 纵向图标 Rail（常用 / 影音 / 操作 / 快捷按键 / 帮助），根据贴边把手左右边自动镜像；
  * - 顶部显示远端设备名、实时延迟胶囊及紧凑圆形快捷动作行（红底退出带二次确认、旋转、静音、防窥、重连）；
- * - 内容区完整置于 `ScrollView` 内，小屏 / 横屏下完整滚动不裁切（覆盖上游 #291）。
+ * - `EdgeDrawer` 内置独立嵌套滚动、向外跟手滑动收起与弹簧惯性回弹。
  */
 @SuppressLint("ViewConstructor")
 internal class SessionDrawerView(
@@ -91,17 +94,12 @@ internal class SessionDrawerView(
     private var scheme = QingwanPalette.Dark
     private var theme = MotionPresets.darkComponentTheme
 
-    private val scrim = View(context)
-    private val drawerCard = LinearLayout(context)
-    private val railCol = LinearLayout(context)
-    private val railCloseBtn = FrameLayout(context)
-    private val railCloseIcon = View(context)
-    private val railCloseDivider = View(context)
-    private val mainCol = LinearLayout(context)
+    private var activeDrawer: EdgeDrawer? = null
+    private var activePickerHost: FrameLayout? = null
+    private var activePickerSheet: FormSheet? = null
+
     private val header = LinearLayout(context)
     private val headerDivider = View(context)
-    private val sideDivider = View(context)
-    private val contentScroll = DrawerScrollView(context)
     private val contentHost = LinearLayout(context)
 
     // 顶部状态元素
@@ -122,21 +120,6 @@ internal class SessionDrawerView(
         val label: TextView,
     )
 
-    // 外滑收起手势状态
-    private val dragTouchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private val dismissVelocityPx = maxOf(
-        ViewConfiguration.get(context).scaledMinimumFlingVelocity * 6f,
-        NativeUi.dpf(context, 500f),
-    )
-    private var velocityTracker: VelocityTracker? = null
-    private var dragDownX = 0f
-    private var dragDownY = 0f
-    private var dragAnchorX = 0f
-    private var dragStartProgress = 1f
-    private var dragActive = false
-    private var dragBlockedByControl = false
-    private val hitLocBuf = IntArray(2)
-
     private val railButtons = HashMap<Tab, FrameLayout>()
     private val railIcons = HashMap<Tab, View>()
     private val railLabels = HashMap<Tab, TextView>()
@@ -145,61 +128,14 @@ internal class SessionDrawerView(
     private var activeTab = Tab.COMMON
     private var atEnd = true
     private var isOpen = false
-    private var slideProgress = 0f
-    private var drawerWidthPx = 0
-    private var safeTop = 0
-    private var safeBottom = 0
-    private var safeLeft = 0
-    private var safeRight = 0
     private var lastDynamicSummaryTv: TextView? = null
     private var lastHeaderStatsRefreshMs = 0L
-
-    private val slideSpring = MotionSpring(this, MotionPresets.EXPAND_SPEC, 0f) { v ->
-        slideProgress = v.coerceIn(0f, 1.04f)
-        applySlideTransform()
-        if (!isOpen && v <= 0.005f) {
-            visibility = GONE
-        }
-    }
 
     init {
         visibility = GONE
         isClickable = false
         isFocusable = false
 
-        scrim.apply {
-            setBackgroundColor(QingwanPalette.withAlpha(0xFF000000.toInt(), if (scheme.dark) 0.60f else 0.25f))
-            alpha = 0f
-            setOnClickListener { close() }
-        }
-        addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-
-        drawerCard.apply {
-            orientation = LinearLayout.HORIZONTAL
-            isClickable = true
-            isFocusable = true
-        }
-
-        // 纵向 64dp 图标 Rail（顶部收起按钮 + 细分割线 + 5 个分类 Tab）
-        railCol.apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            val vp = NativeUi.dp(context, 10f)
-            setPadding(0, vp, 0, vp)
-        }
-        railCloseBtn.apply {
-            isClickable = true
-            isFocusable = true
-            contentDescription = context.getString(R.string.drawer_close_menu)
-            addView(railCloseIcon, LayoutParams(NativeUi.dp(context, 22f), NativeUi.dp(context, 22f), Gravity.CENTER))
-            setOnClickListener { close() }
-        }
-        railCol.addView(railCloseBtn, LinearLayout.LayoutParams(NativeUi.dp(context, 44f), NativeUi.dp(context, 44f)).apply {
-            bottomMargin = NativeUi.dp(context, 6f)
-        })
-        railCol.addView(railCloseDivider, LinearLayout.LayoutParams(NativeUi.dp(context, 32f), NativeUi.dp(context, 1f).coerceAtLeast(1)).apply {
-            bottomMargin = NativeUi.dp(context, 8f)
-        })
         val tabDefs = listOf(
             Triple(Tab.COMMON, SessionIcons.Glyph.QUICK, R.string.drawer_tab_common),
             Triple(Tab.MEDIA, SessionIcons.Glyph.MEDIA, R.string.drawer_tab_media),
@@ -246,19 +182,13 @@ internal class SessionDrawerView(
                 }
             }
             railButtons[tab] = item
-            railCol.addView(item, LinearLayout.LayoutParams(NativeUi.dp(context, 64f), NativeUi.dp(context, 56f)).apply {
-                bottomMargin = NativeUi.dp(context, 4f)
-            })
         }
-
-        // 右/左主内容栏（固定头部 + 可滚动主体）
-        mainCol.orientation = LinearLayout.VERTICAL
 
         // 顶部设备名 + 延迟胶囊
         header.apply {
             orientation = LinearLayout.VERTICAL
-            val hp = NativeUi.dp(context, 14f)
-            setPadding(hp, NativeUi.dp(context, 12f), hp, NativeUi.dp(context, 10f))
+            val hp = NativeUi.dp(context, 6f)
+            setPadding(hp, NativeUi.dp(context, 4f), hp, NativeUi.dp(context, 10f))
         }
         val titleRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -341,40 +271,38 @@ internal class SessionDrawerView(
             quickRow.addView(v, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
         header.addView(quickRow)
-        mainCol.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        mainCol.addView(headerDivider, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, NativeUi.dp(context, 1f).coerceAtLeast(1)))
 
         contentHost.apply {
             orientation = LinearLayout.VERTICAL
-            val hp = NativeUi.dp(context, 14f)
+            val hp = NativeUi.dp(context, 6f)
             setPadding(hp, NativeUi.dp(context, 10f), hp, NativeUi.dp(context, 24f))
         }
-        contentScroll.apply {
-            isVerticalScrollBarEnabled = true
-            isFillViewport = false
-            addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        }
-        mainCol.addView(contentScroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
-        addView(drawerCard, LayoutParams(drawerTargetWidth(), LayoutParams.MATCH_PARENT))
         applyTheme(true)
-        applySideLayout()
+    }
+
+    private fun buildDrawerTheme(): ComponentTheme {
+        val isPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        val desiredW = if (isPortrait) 376f else 344f
+        return theme.toBuilder()
+            .set(ComponentTheme.Key.FORM_MAX_WIDTH, desiredW)
+            .set(ComponentTheme.Key.RAIL_HEIGHT, 64f)
+            .set(ComponentTheme.Key.DOCK_CORNER, 24f)
+            .color(ComponentTheme.Color.FIELD_SURFACE, scheme.surface)
+            .color(ComponentTheme.Color.FIELD_TEXT_COLOR, scheme.textPrimary)
+            .color(ComponentTheme.Color.FIELD_ACCENT, scheme.accent)
+            .build()
+    }
+
+    private fun detachFromParent(v: View) {
+        (v.parent as? ViewGroup)?.removeView(v)
     }
 
     fun applyTheme(dark: Boolean) {
         scheme = QingwanPalette.resolve(dark)
         theme = MotionPresets.componentThemeFor(dark)
-        scrim.setBackgroundColor(QingwanPalette.withAlpha(0xFF000000.toInt(), if (dark) 0.60f else 0.25f))
-        drawerCard.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(scheme.surface)
-            setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
-        }
-        railCol.setBackgroundColor(scheme.background)
-        railCloseDivider.setBackgroundColor(scheme.border)
         header.setBackgroundColor(scheme.surface)
         headerDivider.setBackgroundColor(scheme.border)
-        sideDivider.setBackgroundColor(scheme.border)
         deviceTitleTv.setTextColor(scheme.textPrimary)
         safetyTv.setTextColor(scheme.textSecondary)
         latencyBadgeTv.background = GradientDrawable().apply {
@@ -383,33 +311,15 @@ internal class SessionDrawerView(
             setColor(scheme.surfaceTrack)
             setStroke(NativeUi.dp(context, 1f).coerceAtLeast(1), scheme.border)
         }
-        updateRailCloseButton()
+        activeDrawer?.surface()?.let { surf ->
+            surf.applyTheme(buildDrawerTheme())
+            surf.colors(scheme.surface, scheme.surface, 0)
+            surf.stroke(scheme.border, 1f)
+        }
         updateRailHighlight()
         refreshQuickActionStyles()
         refreshHeader()
         if (isOpen) rebuildContent()
-    }
-
-    private fun updateRailCloseButton() {
-        val iconRes = if (atEnd) R.drawable.ic_chevron_right else R.drawable.ic_chevron_left
-        val d = checkNotNull(ContextCompat.getDrawable(context, iconRes)).mutate()
-        DrawableCompat.setTint(d, scheme.textPrimary)
-        railCloseIcon.background = d
-        val mask = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = NativeUi.dpf(context, 12f)
-            setColor(Color.WHITE)
-        }
-        val base = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = NativeUi.dpf(context, 12f)
-            setColor(Color.TRANSPARENT)
-        }
-        railCloseBtn.background = RippleDrawable(
-            ColorStateList.valueOf(QingwanPalette.withAlpha(scheme.accent, if (scheme.dark) 0.24f else 0.16f)),
-            base,
-            mask,
-        )
     }
 
     private fun refreshQuickActionStyles() {
@@ -434,21 +344,18 @@ internal class SessionDrawerView(
 
     fun isOpen(): Boolean = isOpen
 
+    fun dismissTopPicker(): Boolean {
+        val sheet = activePickerSheet ?: return false
+        sheet.dismiss()
+        return true
+    }
+
     fun setSide(atEnd: Boolean) {
-        if (this.atEnd == atEnd) return
         this.atEnd = atEnd
-        applySideLayout()
-        applySlideTransform()
     }
 
     fun setSafeArea(left: Int, top: Int, right: Int, bottom: Int) {
-        safeLeft = left
-        safeTop = top
-        safeRight = right
-        safeBottom = bottom
-        railCol.setPadding(0, top + NativeUi.dp(context, 10f), 0, bottom + NativeUi.dp(context, 10f))
-        mainCol.setPadding(0, top, 0, bottom)
-        applySideLayout()
+        // EdgeDrawer 继承自 Overlay，内部自动消费系统栏与刘海安全区 Insets
     }
 
     fun open(initialTab: Tab? = null) {
@@ -456,143 +363,57 @@ internal class SessionDrawerView(
         refreshHeader()
         updateRailHighlight()
         rebuildContent()
-        isOpen = true
-        visibility = VISIBLE
-        isClickable = true
-        drawerCard.layoutParams = drawerCard.layoutParams.apply {
-            width = drawerTargetWidth()
-        }
-        applySideLayout()
-        onOpenStateChanged(true)
-        slideSpring.animateTo(1f)
-    }
 
-    fun close(initialVelocity: Float? = null) {
-        if (!isOpen && visibility == GONE) return
-        isOpen = false
-        isClickable = false
-        onOpenStateChanged(false)
-        slideSpring.animateTo(0f, initialVelocity)
-    }
-
-    override fun onDetachedFromWindow() {
-        recycleVelocityTracker()
-        super.onDetachedFromWindow()
-    }
-
-    private fun ensureVelocityTracker(): VelocityTracker =
-        velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
-
-    private fun recycleVelocityTracker() {
-        velocityTracker?.recycle()
-        velocityTracker = null
-    }
-
-    private fun isPointInView(view: View, rawX: Float, rawY: Float): Boolean {
-        view.getLocationOnScreen(hitLocBuf)
-        val l = hitLocBuf[0].toFloat()
-        val t = hitLocBuf[1].toFloat()
-        return rawX >= l && rawX <= l + view.width && rawY >= t && rawY <= t + view.height
-    }
-
-    private fun isTouchInsideHorizontalControl(view: View, rawX: Float, rawY: Float): Boolean {
-        if (view.visibility != View.VISIBLE) return false
-        if (view is SeekBar || view is ChoiceRail) {
-            return isPointInView(view, rawX, rawY)
-        }
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                if (isTouchInsideHorizontalControl(view.getChildAt(i), rawX, rawY)) return true
+        activeDrawer?.dismiss()
+        val drawer = EdgeDrawer(rootHost, buildDrawerTheme(), atEnd)
+        drawer.surface().colors(scheme.surface, scheme.surface, 0)
+        drawer.surface().stroke(scheme.border, 1f)
+        drawer.rail().apply {
+            removeAllViews()
+            listOf(Tab.COMMON, Tab.MEDIA, Tab.CONTROLS, Tab.SHORTCUTS, Tab.HELP).forEach { tab ->
+                railButtons[tab]?.let { btn ->
+                    detachFromParent(btn)
+                    addView(btn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, NativeUi.dp(context, 56f)).apply {
+                        bottomMargin = NativeUi.dp(context, 4f)
+                    })
+                }
             }
         }
-        return false
-    }
-
-    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (!isOpen) return super.onInterceptTouchEvent(ev)
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                dragActive = false
-                if (!isPointInView(drawerCard, ev.rawX, ev.rawY)) {
-                    dragBlockedByControl = true
-                    return false
-                }
-                dragBlockedByControl = isTouchInsideHorizontalControl(drawerCard, ev.rawX, ev.rawY)
-                dragDownX = ev.rawX
-                dragDownY = ev.rawY
-                if (!dragBlockedByControl) {
-                    val vt = ensureVelocityTracker()
-                    vt.clear()
-                    vt.addMovement(ev)
-                }
-                return false
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (dragBlockedByControl) return false
-                ensureVelocityTracker().addMovement(ev)
-                val dx = ev.rawX - dragDownX
-                val dy = ev.rawY - dragDownY
-                val outwardDx = if (atEnd) dx else -dx
-                if (outwardDx > dragTouchSlop && abs(dx) > abs(dy) * 1.25f) {
-                    dragActive = true
-                    dragAnchorX = ev.rawX
-                    dragStartProgress = slideProgress.coerceIn(0f, 1f)
-                    slideSpring.stop()
-                    return true
-                }
-                return false
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                dragActive = false
-                dragBlockedByControl = false
-                recycleVelocityTracker()
-            }
+        drawer.content().apply {
+            removeAllViews()
+            detachFromParent(header)
+            detachFromParent(headerDivider)
+            detachFromParent(contentHost)
+            addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(headerDivider, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, NativeUi.dp(context, 1f).coerceAtLeast(1)))
+            addView(contentHost, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        return false
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(ev: MotionEvent): Boolean {
-        if (!dragActive) return super.onTouchEvent(ev)
-        ensureVelocityTracker().addMovement(ev)
-        val w = (drawerCard.width.takeIf { it > 0 } ?: drawerWidthPx).toFloat().coerceAtLeast(1f)
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_MOVE -> {
-                val outwardDx = if (atEnd) ev.rawX - dragAnchorX else dragAnchorX - ev.rawX
-                slideProgress = (dragStartProgress - outwardDx / w).coerceIn(0f, 1f)
-                applySlideTransform()
-                return true
-            }
-            MotionEvent.ACTION_UP -> {
-                val vt = ensureVelocityTracker()
-                vt.computeCurrentVelocity(1000)
-                val vx = vt.xVelocity
-                val outwardVelocityPx = if (atEnd) vx else -vx
-                val totalOutward = if (atEnd) ev.rawX - dragDownX else dragDownX - ev.rawX
-                val progressVelocity = -outwardVelocityPx / w
-                dragActive = false
-                dragBlockedByControl = false
-                recycleVelocityTracker()
-                if (totalOutward > w * 0.25f || outwardVelocityPx > dismissVelocityPx) {
-                    close(initialVelocity = progressVelocity)
-                } else {
-                    slideSpring.animateTo(1f, progressVelocity)
-                }
-                return true
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                dragActive = false
-                dragBlockedByControl = false
-                recycleVelocityTracker()
+        drawer.onClosed {
+            if (activeDrawer === drawer) {
+                activeDrawer = null
                 if (isOpen) {
-                    slideSpring.animateTo(1f)
-                } else {
-                    slideSpring.animateTo(0f)
+                    isOpen = false
+                    onOpenStateChanged(false)
                 }
-                return true
             }
         }
-        return true
+        activeDrawer = drawer
+        isOpen = true
+        onOpenStateChanged(true)
+        drawer.show()
+    }
+
+    fun close() {
+        dismissTopPicker()
+        val drawer = activeDrawer
+        if (drawer != null) {
+            isOpen = false
+            onOpenStateChanged(false)
+            drawer.dismiss()
+        } else if (isOpen) {
+            isOpen = false
+            onOpenStateChanged(false)
+        }
     }
 
     fun refreshLive() {
@@ -610,134 +431,12 @@ internal class SessionDrawerView(
         rebuildContent()
     }
 
-    /** 纵向滚动优先容器：防止 LensButton / ChoiceRail 抢占纵向滑动，同时保留横向 SeekBar 拖动。 */
-    private class DrawerScrollView(context: Context) : ScrollView(context) {
-        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        private var downX = 0f
-        private var downY = 0f
-        private var touchOnSeekBar = false
-        private var seekBarHorizontalLock = false
-        private val locBuf = IntArray(2)
-
-        override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
-            // 仅在明确横向拖动 SeekBar 时锁定不拦截；普通按钮按压态允许父容器随时接管纵向翻页
-            if (disallowIntercept && !seekBarHorizontalLock) {
-                return
-            }
-            super.requestDisallowInterceptTouchEvent(disallowIntercept)
-        }
-
-        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = ev.x
-                    downY = ev.y
-                    touchOnSeekBar = isTouchInsideSeekBar(this, ev.rawX, ev.rawY)
-                    seekBarHorizontalLock = false
-                    return super.onInterceptTouchEvent(ev)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = abs(ev.x - downX)
-                    val dy = abs(ev.y - downY)
-                    if (touchOnSeekBar && !seekBarHorizontalLock && dx > touchSlop && dx > dy) {
-                        seekBarHorizontalLock = true
-                        super.requestDisallowInterceptTouchEvent(true)
-                        return false
-                    }
-                    if (seekBarHorizontalLock) {
-                        return false
-                    }
-                    if (dy > touchSlop && dy > dx * 1.15f) {
-                        // 强制接管滚动并让下层按钮收到 ACTION_CANCEL 释放按压态
-                        super.onInterceptTouchEvent(ev)
-                        return true
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    touchOnSeekBar = false
-                    seekBarHorizontalLock = false
-                }
-            }
-            return super.onInterceptTouchEvent(ev)
-        }
-
-        private fun isTouchInsideSeekBar(view: View, rawX: Float, rawY: Float): Boolean {
-            if (view.visibility != View.VISIBLE) return false
-            if (view is SeekBar) {
-                view.getLocationOnScreen(locBuf)
-                val l = locBuf[0].toFloat()
-                val t = locBuf[1].toFloat()
-                return rawX >= l && rawX <= l + view.width && rawY >= t && rawY <= t + view.height
-            }
-            if (view is ViewGroup) {
-                for (i in 0 until view.childCount) {
-                    if (isTouchInsideSeekBar(view.getChildAt(i), rawX, rawY)) return true
-                }
-            }
-            return false
-        }
-    }
-
-    private fun drawerTargetWidth(): Int {
-        val screenW = resources.displayMetrics.widthPixels
-        val isPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-        val desired = if (isPortrait) NativeUi.dp(context, 376f) else NativeUi.dp(context, 344f)
-        val margin = NativeUi.dp(context, if (isPortrait) 20f else 28f)
-        val maxW = (screenW - margin).coerceAtLeast(NativeUi.dp(context, 260f))
-        drawerWidthPx = desired.coerceAtMost(maxW)
-        return drawerWidthPx
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        val targetW = drawerTargetWidth()
-        if (drawerCard.layoutParams.width != targetW) {
-            drawerCard.layoutParams = drawerCard.layoutParams.apply { width = targetW }
-        }
-        applySideLayout()
-        applySlideTransform()
-    }
-
-    private fun applySideLayout() {
-        drawerCard.removeAllViews()
-        val lp = drawerCard.layoutParams as LayoutParams
-        sideDivider.setBackgroundColor(scheme.border)
-        if (atEnd) {
-            lp.gravity = Gravity.END
-            lp.rightMargin = 0
-            lp.leftMargin = 0
-            mainCol.setPadding(0, safeTop, 0, safeBottom)
-            railCol.setPadding(0, safeTop + NativeUi.dp(context, 10f), safeRight, safeBottom + NativeUi.dp(context, 10f))
-            drawerCard.addView(mainCol, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-            drawerCard.addView(sideDivider, LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT))
-            drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 64f) + safeRight, LayoutParams.MATCH_PARENT))
-        } else {
-            lp.gravity = Gravity.START
-            lp.leftMargin = 0
-            lp.rightMargin = 0
-            railCol.setPadding(safeLeft, safeTop + NativeUi.dp(context, 10f), 0, safeBottom + NativeUi.dp(context, 10f))
-            mainCol.setPadding(0, safeTop, 0, safeBottom)
-            drawerCard.addView(railCol, LinearLayout.LayoutParams(NativeUi.dp(context, 64f) + safeLeft, LayoutParams.MATCH_PARENT))
-            drawerCard.addView(sideDivider, LinearLayout.LayoutParams(NativeUi.dp(context, 1f).coerceAtLeast(1), LayoutParams.MATCH_PARENT))
-            drawerCard.addView(mainCol, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-        }
-        drawerCard.layoutParams = lp
-        updateRailCloseButton()
-    }
-
-    private fun applySlideTransform() {
-        val w = (drawerCard.width.takeIf { it > 0 } ?: drawerWidthPx).toFloat()
-        val dir = if (atEnd) 1f else -1f
-        drawerCard.translationX = dir * (1f - slideProgress) * w
-        scrim.alpha = slideProgress.coerceIn(0f, 1f)
-    }
-
     private fun selectTab(tab: Tab) {
         if (activeTab == tab) return
         activeTab = tab
         updateRailHighlight()
         rebuildContent()
-        contentScroll.scrollTo(0, 0)
+        (contentHost.parent as? ScrollView)?.scrollTo(0, 0)
     }
 
     private fun updateRailHighlight() {
@@ -1553,7 +1252,13 @@ internal class SessionDrawerView(
             addView(NativeUi.makeText(ctx, ctx.getString(slotRes), 13.5f, scheme.textPrimary), LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             addView(NativeUi.makeText(ctx, SessionLabels.radialLabel(ctx, current), 12.5f, scheme.accent, bold = true))
             setOnClickListener {
-                val sheet = FormSheet(rootHost, theme, ctx.getString(slotRes), scheme.surface, scheme.textPrimary, scheme.accent)
+                activePickerSheet?.dismiss()
+                val pickerHost = FrameLayout(ctx).apply {
+                    isClickable = false
+                    isFocusable = false
+                }
+                rootHost.addView(pickerHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                val sheet = FormSheet(pickerHost, theme, ctx.getString(slotRes), scheme.surface, scheme.textPrimary, scheme.accent)
                 sheet.fitContent(true)
                 RadialAction.entries.forEach { act ->
                     sheet.option(SessionLabels.radialLabel(ctx, act), OptionRow.Kind.RADIO, act == current) {
@@ -1561,6 +1266,17 @@ internal class SessionDrawerView(
                         onPick(act)
                     }
                 }
+                sheet.onClosed {
+                    if (activePickerSheet === sheet) {
+                        activePickerSheet = null
+                    }
+                    if (activePickerHost === pickerHost) {
+                        activePickerHost = null
+                    }
+                    (pickerHost.parent as? ViewGroup)?.removeView(pickerHost)
+                }
+                activePickerHost = pickerHost
+                activePickerSheet = sheet
                 sheet.show()
             }
         }

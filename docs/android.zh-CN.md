@@ -1,15 +1,17 @@
-# Android（手机 / 平板 / 电视）
+# Android（手机 / 平板）
 
 [← 返回 README](../README.zh-CN.md) · [English](android.md)
 
-一个 APK（`android/`，构建见[构建 → Android](building.zh-CN.md#androidapk)），装在手机、平板和电视上都可以。同一个应用按打开的方式显示不同的界面：
+需要 **Android 12+**（`minSdk 31`，源码在 `android/`，构建见[构建 → Android](building.zh-CN.md#androidapk)）。每个版本发布 4 个 APK，方便按设备架构下载体积最小的安装包：
 
-| 从哪里打开 | 界面 | 能做什么 |
+| 文件 | 架构 | 说明 |
 |---|---|---|
-| 手机 / 平板的桌面 | 手机界面（三个页签） | **控制别人**：看、操作电脑或别的手机<br>**被控**：共享这台手机的屏幕，让别人看、操作 |
-| 电视的桌面（Android TV / Google TV / 电视盒子） | 电视界面，全部用遥控器操作 | **只看画面**（电脑、手机都可以），不能操作，也不能被控 |
+| `Airhand_<版本>_android-arm64-v8a.apk` | `arm64-v8a` | 推荐，绝大多数现代手机 / 平板 |
+| `Airhand_<版本>_android.apk` | `universal` | 通用包（包含全部 ABI，不确定架构时选此项） |
+| `Airhand_<版本>_android-armeabi-v7a.apk` | `armeabi-v7a` | 旧款 32 位 ARM 设备（位于 Release 底部 **Assets**） |
+| `Airhand_<版本>_android-x86_64.apk` | `x86_64` | x86_64 模拟器 / 平板（位于 Release 底部 **Assets**） |
 
-电视上从手机桌面的入口打开也会自动转到电视界面。
+手机 / 平板界面包含三个页签：**控制别人**（看、操作电脑或别的手机）与**被控**（共享本机屏幕，让别人看、操作）。应用内自动更新会按 `Build.SUPPORTED_ABIS` 优先匹配对应架构包，未命中时自动回退到通用包 `android.apk`。
 
 ## 手机：远程
 
@@ -109,7 +111,8 @@
 和电脑一样从 GitHub Releases（[Spixed/airhand](https://github.com/Spixed/airhand/releases)）检查新版本，选项在设置 → 关于与数据（电视在设置页的最下面）：
 
 - **更新通道**：**正式版**（默认）只更新到正式发布的版本；**预发布版**也更新到正在测试的版本（`-rc.N`）。只往新版本升级，换回正式版不会降级
-- **自动检查更新**（默认打开）：打开 Airhand 时检查，最多 6 小时一次。找到了新版本，手机首页提示一次（点“更新”就装），电视设置按钮上写着
+- **更新源**：可选 **自动**（默认，优先内置镜像，失败回退 GitHub）、**仅 GitHub** 或 **自定义镜像**（静态 `updates.json` 镜像或 `gh-proxy` 类反代前缀）。自动更新优先按设备架构（`Build.SUPPORTED_ABIS`）匹配 APK，无匹配时回退到通用包 `android.apk`
+- **自动检查更新**（默认打开）：打开 Airhand 时检查，最多 6 小时一次。找到了新版本，手机首页提示一次（点“更新”就装）
 - **安装**：点“更新到 vX.Y.Z”下载 APK，按 GitHub 记下的 SHA-256 校验，交给系统安装：系统会问一次（第一次还要允许 Airhand“安装未知应用”，按提示打开就行；Android 12 起，上次就是 Airhand 自己更新的话可能不再问）。安装时 Airhand 会被关掉，正在进行的远程控制和屏幕共享会断开，装好后重新打开
 - 新的 APK 必须和装着的是同一个签名（发布的 APK 一直用同一个密钥签名）；自己用别的密钥构建的装不上，提示先卸载再从发布页面安装。调试版（包名多了 `.debug`）不能自己更新，只打开发布页面
 - 只有发布的 APK 检查更新，自己构建的默认没有这些选项，见[构建 → 自动更新](building.zh-CN.md#自动更新)

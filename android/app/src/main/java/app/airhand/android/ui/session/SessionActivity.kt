@@ -41,12 +41,13 @@ import app.airhand.android.host.SessionKeepAliveService
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.phone.NativeUi
 import app.airhand.android.ui.theme.QingwanPalette
+import dev.spixed.atelier.ConfirmSheet
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 /**
- * 远程画面（全屏，纯原生 Android View + `dev.spixed.motion` 弹簧动效）：
+ * 远程画面（全屏，纯原生 Android View + `dev.spixed.atelier` 弹簧动效）：
  * 贴边细线把手、3 扇区扇形选择盘、双栏侧滑抽屉、光标十字准星与波纹、缩放复位胶囊、
  * 2 行 OSD、原生键盘条、可选虚拟鼠标胶囊，以及纯原生快捷宏按键管理面板 / 布局编辑器 / 首次使用说明。
  */
@@ -77,7 +78,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private var gameOverlayHost: FrameLayout? = null
     private var macroManagerOverlay: GameManagerOverlay? = null
     private var gameEditOverlay: GameEditOverlayView? = null
-    private var confirmExitSheet: NativeUi.ConfirmSheet? = null
+    private var confirmExitSheet: ConfirmSheet? = null
 
     // 会话 UI 状态
     private var currentDark = true
@@ -282,6 +283,14 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 view.setKeyboardInset(if (panelMode == KeyboardPanelMode.CLOSED) 0f else h.toFloat())
                 syncAuxiliaryOverlays(s)
             },
+            onToggleTranslucent = { next ->
+                app.updateSettings { it.copy(keyboardTranslucent = next) }
+                Toast.makeText(
+                    this,
+                    if (next) R.string.kb_translucent_on else R.string.kb_translucent_off,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
         )
         keyboardView = kbView
         root.addView(kbView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
@@ -311,6 +320,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         // 11. 贴边细线把手 + 3 扇区扇形选择盘
         val radial = EdgeRadialMenuView(
             this,
+            rootHost = root,
             onOpenDrawer = { openDrawer() },
             onAction = { act -> executeRadialAction(s, act) },
             onPositionChanged = { atEnd, yFrac ->
@@ -319,6 +329,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             },
             isActionEnabled = { act -> isRadialActionEnabled(s, act) },
             onUnavailableAction = { act -> showUnavailableRadialHint(s, act) },
+            isActionActive = { act -> act == RadialAction.PRIVACY_MODE && s.privacyState.value?.active == true },
         )
         edgeMenu = radial
         root.addView(radial, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -396,6 +407,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                             closeGameOverlay()
                         }
                     }
+                    drawerView?.dismissTopPicker() == true -> Unit
                     drawerView?.isOpen() == true -> drawerView?.close()
                     edgeMenu?.isRadialOpen() == true -> edgeMenu?.closeRadialIfOpen()
                     panelMode != KeyboardPanelMode.CLOSED -> setPanelMode(KeyboardPanelMode.CLOSED)
@@ -544,6 +556,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         )
         drawerView?.setSide(st.edgeHandleAtEnd)
         keyboardView?.setShortcuts(st.shortcuts)
+        keyboardView?.setTranslucent(st.keyboardTranslucent)
         updateOsdAndHeader(s)
     }
 
