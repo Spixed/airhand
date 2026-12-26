@@ -348,7 +348,7 @@ final class SessionDrawerContainerView: UIView, UIGestureRecognizerDelegate {
         scrim.alpha = min(max(slideProgress, 0), 1)
     }
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard isOpen, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
         let v = pan.velocity(in: card)
         let outwardVx = atRightEdge ? v.x : -v.x

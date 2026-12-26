@@ -1360,7 +1360,7 @@ private struct PcKeyboardSwipeView: View {
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 9)
-                                    .frame(minWidth: 38, height: 26)
+                                    .frame(minWidth: 38, minHeight: 26, maxHeight: 26)
                                     .background(keyFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(KeyPalette.panelBorder, lineWidth: 1))
                             }
